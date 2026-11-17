@@ -1,0 +1,434 @@
+//! 配置模型与持久化
+//!
+//! 覆盖：LLM 双后端（OpenAI 兼容 / Ollama）、几何工具、网格软件、QFLUX 安装路径与工作目录。
+//! 所有可调默认值集中在文件顶部的常量区，便于统一修改。
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+// ---------------------------------------------------------------------------
+// 默认参数（统一在此修改）
+// ---------------------------------------------------------------------------
+/// DeepSeek 的 OpenAI 兼容接口默认地址
+pub const DEFAULT_OPENAI_BASE: &str = "https://api.deepseek.com/v1";
+/// 默认对话模型（api.deepseek.com 当前可用：deepseek-flash / deepseek-v4-pro）
+pub const DEFAULT_OPENAI_MODEL: &str = "deepseek-flash";
+/// 模型下拉预设：与 api.deepseek.com 的 /v1/models 返回保持一致，也允许手填其他模型名
+pub const MODEL_PRESETS: [&str; 2] = ["deepseek-flash", "deepseek-v4-pro"];
+/// 默认 Ollama 服务地址
+pub const DEFAULT_OLLAMA_BASE: &str = "http://127.0.0.1:11434";
+/// 默认 Ollama 模型（需支持工具调用）
+pub const DEFAULT_OLLAMA_MODEL: &str = "qwen2.5:7b";
+/// 默认推理后端：OpenAI 兼容接口（DeepSeek）；可在设置页切换为本地 Ollama
+pub const DEFAULT_PROVIDER: Provider = Provider::OpenAi;
+/// 默认求解核数
+pub const DEFAULT_CORES: u32 = 8;
+/// 几何工具默认参数模板（占位符：{exe} {script} {case_dir}）
+pub const DEFAULT_GEOMETRY_ARGS: &str = "\"{exe}\" \"{script}\"";
+/// 网格软件默认参数模板（占位符：{exe} {input} {output} {case_dir}）
+pub const DEFAULT_MESH_ARGS: &str = "\"{exe}\" -3 -o \"{output}\" \"{input}\"";
+/// 默认模型温度（CFD 场景偏确定性）
+pub const DEFAULT_TEMPERATURE: f32 = 0.2;
+/// 默认界面主题：QFLUX 风格（白色底 + 微软雅黑）
+pub const DEFAULT_THEME: Theme = Theme::Qflux;
+/// 默认是否展示中间过程（模型推理 / 工具调用）；关闭时只交付关键结果
+pub const DEFAULT_SHOW_PROCESS: bool = false;
+
+// ---------------------------------------------------------------------------
+// 界面主题
+// ---------------------------------------------------------------------------
+/// 界面风格
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    /// 深色（默认）
+    Dark,
+    /// QFLUX 风格：白色底 + 微软雅黑 + 蓝色点缀
+    Qflux,
+}
+
+impl Default for Theme {
+    fn default() -> Self {
+        DEFAULT_THEME
+    }
+}
+
+impl Theme {
+    pub fn label(self) -> &'static str {
+        match self {
+            Theme::Dark => "深色",
+            Theme::Qflux => "亮色",
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// LLM 配置
+// ---------------------------------------------------------------------------
+/// 推理后端类型
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Provider {
+    /// OpenAI 兼容接口（DeepSeek / 通义 / Kimi / vLLM 等）
+    OpenAi,
+    /// 本地 Ollama
+    Ollama,
+}
+
+impl Provider {
+    pub fn label(self) -> &'static str {
+        match self {
+            Provider::OpenAi => "OpenAI 兼容",
+            Provider::Ollama => "Ollama 本地",
+        }
+    }
+}
+
+/// LLM 连接参数
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LlmConfig {
+    /// 当前使用的后端
+    pub provider: Provider,
+    /// OpenAI 兼容接口 Base URL（需包含 /v1 等版本前缀）
+    pub base_url: String,
+    /// API Key（DeepSeek 等）
+    pub api_key: String,
+    /// OpenAI 兼容模型名
+    pub model: String,
+    /// 采样温度
+    pub temperature: f32,
+    /// Ollama 服务地址
+    pub ollama_base_url: String,
+    /// Ollama 模型名
+    pub ollama_model: String,
+    /// 追加到系统提示词的个性化要求
+    pub system_extra: String,
+}
+
+impl Default for LlmConfig {
+    fn default() -> Self {
+        Self {
+            provider: DEFAULT_PROVIDER,
+            base_url: DEFAULT_OPENAI_BASE.to_string(),
+            api_key: String::new(),
+            model: DEFAULT_OPENAI_MODEL.to_string(),
+            temperature: DEFAULT_TEMPERATURE,
+            ollama_base_url: DEFAULT_OLLAMA_BASE.to_string(),
+            ollama_model: DEFAULT_OLLAMA_MODEL.to_string(),
+            system_extra: String::new(),
+        }
+    }
+}
+
+impl LlmConfig {
+    /// 当前后端实际使用的模型名
+    pub fn active_model(&self) -> &str {
+        match self.provider {
+            Provider::OpenAi => &self.model,
+            Provider::Ollama => &self.ollama_model,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 外部工具配置（几何 / 网格）
+// ---------------------------------------------------------------------------
+/// 通用外部工具：名称、可执行文件、参数模板
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolPaths {
+    /// 工具显示名（FreeCAD / SolidWorks / Gmsh / ICEM CFD ...）
+    pub name: String,
+    /// 可执行文件路径或 PATH 中的命令名
+    pub exe: String,
+    /// 参数模板，支持占位符
+    pub args_template: String,
+}
+
+impl ToolPaths {
+    pub fn geometry_default() -> Self {
+        Self {
+            name: "FreeCAD".into(),
+            exe: "freecadcmd".into(),
+            args_template: DEFAULT_GEOMETRY_ARGS.into(),
+        }
+    }
+
+    pub fn mesh_default() -> Self {
+        Self {
+            name: "Gmsh".into(),
+            exe: "gmsh".into(),
+            args_template: DEFAULT_MESH_ARGS.into(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// QFLUX 配置
+// ---------------------------------------------------------------------------
+/// QFLUX 安装路径与各阶段可执行文件名
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QFluxConfig {
+    /// QFLUX 安装根目录（用于定位 bin 下的可执行文件）
+    pub root: String,
+    /// qfx → case 转换工具
+    pub ui_to_core: String,
+    /// 网格分区工具
+    pub partition: String,
+    /// 求解器
+    pub qcore: String,
+    /// 结果合并工具
+    pub recombine: String,
+    /// MPI 启动器（如 mpiexec；留空表示直接串行启动 qcore）
+    pub mpi: String,
+    /// 默认并行核数
+    pub cores: u32,
+    /// 环境脚本（Windows 下 .bat，Linux 下 .sh；用于加载许可证/运行时环境）
+    pub env_script: String,
+    /// 追加到 qcore 的额外参数
+    pub extra_solve_args: String,
+    /// MCP 控制类工具执行前，若检测到 QFLUX 宿主未运行，自动以 `QFLUX.exe --lc` 拉起宿主
+    pub auto_host: bool,
+}
+
+impl Default for QFluxConfig {
+    fn default() -> Self {
+        Self {
+            root: String::new(),
+            ui_to_core: "uiToCore".into(),
+            partition: "partition".into(),
+            qcore: "qcore".into(),
+            recombine: "recombine".into(),
+            mpi: "mpiexec".into(),
+            cores: DEFAULT_CORES,
+            env_script: String::new(),
+            extra_solve_args: String::new(),
+            auto_host: true,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 技能（Skill）与 MCP
+// ---------------------------------------------------------------------------
+/// 外部 MCP 服务器（stdio 传输）
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpServer {
+    /// 服务器标识（用于拼装工具名 mcp__{name}__{tool}）
+    pub name: String,
+    /// 启动命令（如 npx / python / 可执行文件路径）
+    pub command: String,
+    /// 命令参数
+    pub args: Vec<String>,
+    /// 环境变量，每项格式 "KEY=VALUE"
+    pub env: Vec<String>,
+    /// 是否启用（设置页勾选）
+    pub enabled: bool,
+}
+
+impl Default for McpServer {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            command: String::new(),
+            args: Vec::new(),
+            env: Vec::new(),
+            // 新建的服务器默认启用，装完即可用
+            enabled: true,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 顶层配置
+// ---------------------------------------------------------------------------
+/// 智能体全部可持久化配置
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub llm: LlmConfig,
+    pub geometry: ToolPaths,
+    pub mesh: ToolPaths,
+    pub qflux: QFluxConfig,
+    /// 工作目录：案例都创建在这里
+    pub workspace: String,
+    /// 悬浮窗是否置顶
+    pub always_on_top: bool,
+    /// 界面风格（深色 / 亮色）
+    pub theme: Theme,
+    /// 对话区是否展示中间过程（模型推理与工具调用）
+    pub show_process: bool,
+    /// 已启用技能的目录名（对应 %APPDATA%\QFluxAgent\skills\<name>）
+    pub enabled_skills: Vec<String>,
+    /// 外部 MCP 服务器列表
+    pub mcp_servers: Vec<McpServer>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            llm: LlmConfig::default(),
+            geometry: ToolPaths::geometry_default(),
+            mesh: ToolPaths::mesh_default(),
+            qflux: QFluxConfig::default(),
+            workspace: default_workspace().to_string_lossy().to_string(),
+            always_on_top: true,
+            theme: DEFAULT_THEME,
+            show_process: DEFAULT_SHOW_PROCESS,
+            enabled_skills: Vec::new(),
+            mcp_servers: Vec::new(),
+        }
+    }
+}
+
+impl Config {
+    /// 配置文件完整路径（Windows 用 %APPDATA%，其他平台用 ~/.config）
+    pub fn path() -> PathBuf {
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            return PathBuf::from(appdata).join("QFluxAgent").join("config.json");
+        }
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home_dir().join(".config"));
+        base.join("qflux-agent").join("config.json")
+    }
+
+    /// 读取配置；文件缺失或损坏时回退默认值，并返回提示信息
+    pub fn load_or_default() -> (Self, Option<String>) {
+        let path = Self::path();
+        if !path.is_file() {
+            return (Self::default(), None);
+        }
+        match std::fs::read_to_string(&path) {
+            Ok(text) => match serde_json::from_str::<Config>(&text) {
+                Ok(cfg) => (cfg, None),
+                Err(e) => (
+                    Self::default(),
+                    Some(format!("配置文件解析失败，已使用默认配置：{e}")),
+                ),
+            },
+            Err(e) => (
+                Self::default(),
+                Some(format!("读取配置文件失败，已使用默认配置：{e}")),
+            ),
+        }
+    }
+
+    /// 写入配置文件
+    pub fn save(&self) -> Result<()> {
+        let path = Self::path();
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)
+                .with_context(|| format!("无法创建配置目录: {}", dir.display()))?;
+        }
+        let text = serde_json::to_string_pretty(self)?;
+        std::fs::write(&path, text).with_context(|| format!("写入配置失败: {}", path.display()))?;
+        Ok(())
+    }
+
+    /// 供系统提示词使用的配置摘要（敏感字段脱敏）
+    pub fn summary(&self) -> String {
+        let key_state = if self.llm.api_key.trim().is_empty() {
+            "未填写"
+        } else {
+            "已填写"
+        };
+        format!(
+            "- 模型后端: {} / {} (API Key: {})\n\
+             - 几何工具: {} (exe: {})\n\
+             - 网格软件: {} (exe: {})\n\
+             - QFLUX 根目录: {}\n\
+             - QFLUX 命令: uiToCore={}, partition={}, qcore={}, recombine={}, mpi={}, 核数={}\n\
+             - 环境脚本: {}\n\
+             - 工作目录: {}\n\
+             - 交付目录: 01_geometry / 02_mesh / 03_project / 04_results\n\
+             - 已启用技能: {}；已启用 MCP: {}",
+            self.llm.provider.label(),
+            self.llm.active_model(),
+            key_state,
+            blank(&self.geometry.name, "未配置"),
+            blank(&self.geometry.exe, "未配置"),
+            blank(&self.mesh.name, "未配置"),
+            blank(&self.mesh.exe, "未配置"),
+            blank(&self.qflux.root, "未配置"),
+            self.qflux.ui_to_core,
+            self.qflux.partition,
+            self.qflux.qcore,
+            self.qflux.recombine,
+            blank(&self.qflux.mpi, "串行"),
+            self.qflux.cores,
+            blank(&self.qflux.env_script, "无"),
+            self.workspace,
+            if self.enabled_skills.is_empty() {
+                "无".to_string()
+            } else {
+                self.enabled_skills.join(", ")
+            },
+            {
+                let names: Vec<&str> = self
+                    .mcp_servers
+                    .iter()
+                    .filter(|s| s.enabled && !s.command.trim().is_empty())
+                    .map(|s| s.name.as_str())
+                    .collect();
+                if names.is_empty() {
+                    "无".to_string()
+                } else {
+                    names.join(", ")
+                }
+            },
+        )
+    }
+}
+
+fn blank(s: &str, alt: &str) -> String {
+    if s.trim().is_empty() {
+        alt.to_string()
+    } else {
+        s.to_string()
+    }
+}
+
+/// 用户主目录
+pub fn home_dir() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// 默认工作目录：~/QFluxCases
+pub fn default_workspace() -> PathBuf {
+    home_dir().join("QFluxCases")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_roundtrip() {
+        let cfg = Config::default();
+        let text = serde_json::to_string_pretty(&cfg).unwrap();
+        let back: Config = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.geometry.name, "FreeCAD");
+        assert_eq!(back.mesh.name, "Gmsh");
+        assert_eq!(back.qflux.cores, DEFAULT_CORES);
+        assert!(back.always_on_top);
+    }
+
+    #[test]
+    fn missing_fields_fall_back() {
+        let text = r#"{"llm":{"api_key":"sk-test"}}"#;
+        let cfg: Config = serde_json::from_str(text).unwrap();
+        assert_eq!(cfg.llm.api_key, "sk-test");
+        assert_eq!(cfg.llm.provider, DEFAULT_PROVIDER);
+        assert_eq!(cfg.llm.provider, Provider::OpenAi);
+        assert_eq!(cfg.qflux.qcore, "qcore");
+        assert_eq!(cfg.geometry.name, "FreeCAD");
+    }
+}

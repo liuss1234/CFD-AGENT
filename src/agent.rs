@@ -1,0 +1,783 @@
+//! Agent 主循环（运行在独立线程）
+//!
+//! UI 线程通过 mpsc 发送用户消息，Agent 线程完成「LLM → 工具调用 → LLM」多轮循环，
+//! 并把流式文本、工具进度、阶段变化回传 UI。
+
+use crate::config::Config;
+use crate::llm::{self, Msg};
+use crate::mcp::McpRegistry;
+use crate::prompt;
+use crate::store;
+use crate::tools::{self, ToolCtx, ToolEv};
+use crate::workflow::Workflow;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+
+/// 发送给 Agent 的命令
+pub enum AgentCmd {
+    /// 用户消息：文本 + 图片（截图）路径 + 其它附件路径
+    User {
+        text: String,
+        images: Vec<PathBuf>,
+        files: Vec<PathBuf>,
+    },
+    /// 设置面板保存的新配置
+    Config(Config),
+    /// 载入历史案例并继续对话（案例目录 + session.jsonl 路径）
+    Resume { case_dir: String, session: String },
+}
+
+/// Agent 回传 UI 的事件
+#[derive(Clone, Debug)]
+pub enum AgentEv {
+    Busy(bool),
+    /// 新的助手消息开始
+    AssistantStart,
+    /// 流式文本增量
+    Delta(String),
+    /// 助手消息结束
+    AssistantEnd,
+    /// 工具开始执行
+    ToolStart { name: String, detail: String },
+    /// 工具输出行
+    ToolLog(String),
+    /// 工具结束
+    ToolEnd {
+        name: String,
+        ok: bool,
+        summary: String,
+    },
+    /// 配置被工具修改
+    Config(Config),
+    /// 工作流阶段变化
+    Stage(String),
+    Error(String),
+    Toast(String),
+}
+
+/// 启动 Agent 线程，返回命令通道、事件通道与停止标志
+pub fn spawn(cfg: Config) -> (Sender<AgentCmd>, Receiver<AgentEv>, Arc<AtomicBool>) {
+    let (cmd_tx, cmd_rx) = channel();
+    let (ev_tx, ev_rx) = channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel_ret = Arc::clone(&cancel);
+
+    std::thread::spawn(move || {
+        // MCP 启动可能较慢，放在 Agent 线程里避免卡住界面
+        let (mcp, notes) = McpRegistry::new(&cfg.mcp_servers);
+        for note in notes {
+            let _ = ev_tx.send(AgentEv::Toast(note));
+        }
+        let mut agent = Agent {
+            cfg,
+            wf: Workflow::default(),
+            history: Vec::new(),
+            cancel,
+            ev: ev_tx,
+            cmd_rx,
+            mcp,
+            host_tried: false,
+        };
+        agent.reset_history();
+        agent.run();
+    });
+
+    (cmd_tx, ev_rx, cancel_ret)
+}
+
+struct Agent {
+    cfg: Config,
+    wf: Workflow,
+    history: Vec<Msg>,
+    cancel: Arc<AtomicBool>,
+    ev: Sender<AgentEv>,
+    cmd_rx: Receiver<AgentCmd>,
+    /// 外部 MCP 工具注册表
+    mcp: McpRegistry,
+    /// 本轮是否已尝试自动拉起 QFLUX 宿主（每轮只试一次，避免重复开进程）
+    host_tried: bool,
+}
+
+impl Agent {
+    fn run(&mut self) {
+        while let Ok(cmd) = self.cmd_rx.recv() {
+            match cmd {
+                AgentCmd::User { text, images, files } => {
+                    if text.trim().is_empty() && images.is_empty() && files.is_empty() {
+                        continue;
+                    }
+                    self.host_tried = false;
+                    self.turn(&text, &images, &files);
+                }
+                AgentCmd::Resume { case_dir, session } => {
+                    // 切到历史案例：恢复工作流状态，再把过往问答载入上下文
+                    self.wf.reset(case_dir.clone());
+                    store::load_state_into(&mut self.wf, Path::new(&case_dir));
+                    self.history.clear();
+                    self.history
+                        .push(Msg::system(prompt::build(&self.cfg, &self.wf)));
+                    for m in store::load_session(Path::new(&session)) {
+                        match m.role.as_str() {
+                            "user" => self.history.push(Msg::user(m.text)),
+                            "assistant" if !m.text.trim().is_empty() => {
+                                self.history.push(Msg::assistant(m.text))
+                            }
+                            _ => {}
+                        }
+                    }
+                    self.trim_history();
+                    self.refresh_system();
+                    let _ = self.ev.send(AgentEv::Stage(self.wf.stage.label().to_string()));
+                    let _ = self.ev.send(AgentEv::Toast("已载入历史对话，可继续提问".into()));
+                }
+                AgentCmd::Config(cfg) => {
+                    self.cfg = cfg;
+                    // 配置变更后重建 MCP 连接（启用的服务器可能变化）
+                    let (mcp, notes) = McpRegistry::new(&self.cfg.mcp_servers);
+                    self.mcp = mcp;
+                    for n in notes {
+                        let _ = self.ev.send(AgentEv::Toast(n));
+                    }
+                    self.refresh_system();
+                }
+            }
+        }
+    }
+
+    fn reset_history(&mut self) {
+        self.history.clear();
+        self.history
+            .push(Msg::system(prompt::build(&self.cfg, &self.wf)));
+    }
+
+    fn refresh_system(&mut self) {
+        let sys = Msg::system(prompt::build(&self.cfg, &self.wf));
+        if self.history.is_empty() {
+            self.history.push(sys);
+        } else {
+            self.history[0] = sys;
+        }
+    }
+
+    /// 确保 QFLUX 原生宿主（qflux.exe --lc）已注册
+    ///
+    /// 只在「调用 qflux-mcp 控制类工具」前触发，且每轮最多尝试一次：
+    /// 先查 list_qflux_hosts，已有宿主直接复用；为空才拉起新进程，避免重复开宿主。
+    fn ensure_qflux_host(&mut self) {
+        if self.host_tried || !self.cfg.qflux.auto_host {
+            return;
+        }
+        self.host_tried = true;
+        let list_tool = "mcp__qflux-mcp__list_qflux_hosts";
+        if let Ok(content) = self.mcp.call(list_tool, "{}") {
+            if content.contains("host_id") {
+                return; // 已有宿主，直接复用
+            }
+        }
+        let Some(exe) = find_host_exe(&self.cfg.qflux.root) else {
+            let _ = self.ev.send(AgentEv::ToolLog(
+                "未在 QFLUX 安装目录找到 QFLUX.exe，跳过自动启动宿主".into(),
+            ));
+            return;
+        };
+        let _ = self.ev.send(AgentEv::ToolLog(format!(
+            "QFLUX 宿主未运行，自动启动：{} --lc",
+            exe.display()
+        )));
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.arg("--lc");
+        if !self.cfg.qflux.root.trim().is_empty() {
+            cmd.current_dir(self.cfg.qflux.root.trim());
+        }
+        // 独立进程启动，不阻塞 Agent 线程；失败的退出码由轮询结果体现
+        let spawned = cmd.spawn();
+        if let Err(e) = spawned {
+            let _ = self.ev.send(AgentEv::ToolLog(format!("启动 QFLUX 宿主失败：{e}")));
+            return;
+        }
+        // 最多等 15 秒，宿主注册后可被 MCP 列出
+        for _ in 0..15 {
+            if self.cancel.load(Ordering::SeqCst) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1000));
+            if let Ok(content) = self.mcp.call(list_tool, "{}") {
+                if content.contains("host_id") {
+                    let _ = self
+                        .ev
+                        .send(AgentEv::ToolLog("QFLUX 宿主已就绪".into()));
+                    return;
+                }
+            }
+        }
+        let _ = self.ev.send(AgentEv::ToolLog(
+            "宿主启动后 15 秒内未注册，可能该版本不支持 --lc 或仍在加载；后续工具可能返回空宿主列表"
+                .into(),
+        ));
+    }
+
+    /// 单轮对话：反复「模型 → 工具 → 模型」直到模型给出最终文本
+    fn turn(&mut self, text: &str, images: &[PathBuf], files: &[PathBuf]) {
+        self.cancel.store(false, Ordering::SeqCst);
+        // 本轮会话记录：用户原话 + 工具时间线 + 最终回答，结束时落到案例目录
+        let turn_ts = store::now_text();
+        let turn_text = text.trim().to_string();
+        let stage_at_start = self.wf.stage;
+        let mut session_events: Vec<serde_json::Value> = Vec::new();
+        let mut final_text: Option<String> = None;
+        let (body, uris) = self.compose_message(text, images, files);
+        self.history.push(Msg::user_with_images(body, uris));
+        self.trim_history();
+        self.refresh_system();
+
+        let _ = self.ev.send(AgentEv::Busy(true));
+
+        let mut rounds = 0usize;
+        loop {
+            // 每轮独立开一条助手气泡：UI 才能在工具介入时把该轮文本标记为「中间过程」
+            let _ = self.ev.send(AgentEv::AssistantStart);
+            self.refresh_system();
+            let mut tools = tools::defs();
+            tools.extend(self.mcp.defs());
+            let ev_tx = self.ev.clone();
+            let mut streamed = String::new();
+
+            let out = llm::chat(&self.cfg.llm, &self.history, &tools, &mut |delta| {
+                streamed.push_str(delta);
+                let _ = ev_tx.send(AgentEv::Delta(delta.to_string()));
+            });
+
+            let out = match out {
+                Ok(o) => o,
+                Err(e) => {
+                    let _ = self.ev.send(AgentEv::Error(format!("{e:#}")));
+                    break;
+                }
+            };
+
+            if out.tool_calls.is_empty() {
+                let content = if out.content.trim().is_empty() {
+                    streamed
+                } else {
+                    out.content
+                };
+                if content.trim().is_empty() {
+                    let _ = self
+                        .ev
+                        .send(AgentEv::Error("模型没有返回内容，请重试或检查模型配置".into()));
+                } else {
+                    final_text = Some(content.clone());
+                    self.history.push(Msg::assistant(content));
+                }
+                break;
+            }
+
+            // 记录带工具调用的助手消息
+            let assistant_text = if out.content.trim().is_empty() {
+                None
+            } else {
+                Some(out.content.clone())
+            };
+            self.history
+                .push(Msg::assistant_with_calls(assistant_text, out.tool_calls.clone()));
+
+            let mut cancelled_before: Option<usize> = None;
+            for (idx, call) in out.tool_calls.iter().enumerate() {
+                if self.cancel.load(Ordering::SeqCst) {
+                    cancelled_before = Some(idx);
+                    let _ = self.ev.send(AgentEv::Toast("已停止执行".into()));
+                    break;
+                }
+                let _ = self.ev.send(AgentEv::ToolStart {
+                    name: call.name.clone(),
+                    detail: summarize_call(call),
+                });
+
+                let ev_tx = self.ev.clone();
+                let mut emit = |e: ToolEv| match e {
+                    ToolEv::Log(line) => {
+                        let _ = ev_tx.send(AgentEv::ToolLog(line));
+                    }
+                    ToolEv::Stage(s) => {
+                        let _ = ev_tx.send(AgentEv::Stage(s));
+                    }
+                };
+                let result = if call.name.starts_with("mcp__") {
+                    // 控制 QFLUX 前先确保宿主存在（宿主缺失时 qflux-mcp 只会返回空列表）
+                    if call.name.starts_with("mcp__qflux-mcp__")
+                        && !call.name.ends_with("list_qflux_hosts")
+                    {
+                        self.ensure_qflux_host();
+                    }
+                    // 外部 MCP 工具
+                    match self.mcp.call(&call.name, &call.arguments) {
+                        Ok(content) => tools::ToolOut { ok: true, content },
+                        Err(e) => tools::ToolOut {
+                            ok: false,
+                            content: format!("MCP 调用失败：{e:#}"),
+                        },
+                    }
+                } else {
+                    let mut ctx = ToolCtx {
+                        cfg: &mut self.cfg,
+                        wf: &mut self.wf,
+                        cancel: &self.cancel,
+                        emit: &mut emit,
+                    };
+                    tools::execute(&call.name, &call.arguments, &mut ctx)
+                };
+
+                let summary = first_line(&result.content, 160);
+                let _ = self.ev.send(AgentEv::ToolEnd {
+                    name: call.name.clone(),
+                    ok: result.ok,
+                    summary: summary.clone(),
+                });
+
+                // 每次工具结束即按规则回写案例状态（不调用模型）
+                let case = self.wf.case_dir.trim().to_string();
+                if !case.is_empty() {
+                    let root = PathBuf::from(&case);
+                    if root.is_dir() {
+                        store::write_state(&root, &self.wf, None, None);
+                        // 环节推进时同步刷新 summary.md
+                        if self.wf.stage != stage_at_start {
+                            store::write_summary(&root, &self.wf);
+                        }
+                        session_events.push(serde_json::json!({
+                            "ts": store::now_text(),
+                            "role": "tool",
+                            "name": call.name,
+                            "ok": result.ok,
+                            "summary": summary,
+                        }));
+                    }
+                }
+
+                if call.name == "configure" {
+                    let _ = self.ev.send(AgentEv::Config(self.cfg.clone()));
+                }
+                let _ = self
+                    .ev
+                    .send(AgentEv::Stage(self.wf.stage.label().to_string()));
+
+                self.history
+                    .push(Msg::tool(call, result.content.clone()));
+            }
+
+            // 取消时补齐未执行工具的占位结果，保证消息序列完整
+            if let Some(idx) = cancelled_before {
+                for call in &out.tool_calls[idx..] {
+                    self.history
+                        .push(Msg::tool(call, "用户已取消，工具未执行"));
+                }
+            }
+
+            if self.cancel.load(Ordering::SeqCst) {
+                break;
+            }
+            rounds += 1;
+            // 不按固定轮次自动中断：只要模型还在推进就继续，由模型自己判断何时收敛或询问用户。
+            // 仅保留极高的安全上限，防止模型陷入自身死循环而无限空转。
+            if rounds >= 300 {
+                let _ = self.ev.send(AgentEv::Toast(
+                    "工具调用已达 300 轮，为避免空转先暂停；请把问题拆小或告诉我下一步"
+                        .into(),
+                ));
+                break;
+            }
+        }
+
+        // 本轮结束：更新状态 / 摘要，并把用户原话、工具时间线、最终回答追加到会话文件
+        let case = self.wf.case_dir.trim().to_string();
+        if !case.is_empty() {
+            let root = PathBuf::from(&case);
+            if root.is_dir() {
+                store::write_state(&root, &self.wf, Some(&turn_text), final_text.as_deref());
+                store::write_summary(&root, &self.wf);
+                let log_text = if turn_text.is_empty() {
+                    "（图片消息）".to_string()
+                } else {
+                    turn_text.clone()
+                };
+                store::append_session(
+                    &root,
+                    &serde_json::json!({
+                        "ts": turn_ts,
+                        "role": "user",
+                        "text": log_text,
+                    }),
+                );
+                for event in &session_events {
+                    store::append_session(&root, event);
+                }
+                if let Some(text) = &final_text {
+                    store::append_session(
+                        &root,
+                        &serde_json::json!({
+                            "ts": store::now_text(),
+                            "role": "assistant",
+                            "text": text,
+                        }),
+                    );
+                }
+            }
+        }
+
+        let _ = self.ev.send(AgentEv::AssistantEnd);
+        let _ = self.ev.send(AgentEv::Busy(false));
+        self.cancel.store(false, Ordering::SeqCst);
+    }
+
+    /// 组装用户消息：图片转 Data URI；附件复制到案例交付目录并附上摘要
+    fn compose_message(
+        &mut self,
+        text: &str,
+        images: &[PathBuf],
+        files: &[PathBuf],
+    ) -> (String, Vec<String>) {
+        let mut body = text.trim().to_string();
+        let mut uris: Vec<String> = Vec::new();
+
+        for p in images {
+            match crate::media::data_uri(p) {
+                Ok(u) => uris.push(u),
+                Err(e) => body.push_str(&format!("\n（图片读取失败：{e:#}）")),
+            }
+        }
+        if !uris.is_empty() {
+            body.push_str(&format!(
+                "\n\n[本轮附带 {} 张图片（截图/图像），请直接查看图像内容]",
+                uris.len()
+            ));
+        }
+
+        if files.is_empty() {
+            return (body, uris);
+        }
+
+        body.push_str("\n\n# 用户附件\n");
+        let case = self.wf.case_dir.trim().to_string();
+        for p in files {
+            let name = p
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "附件".into());
+            let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+
+            // 图片类附件同样作为多模态输入
+            if crate::media::is_image(p) {
+                match crate::media::data_uri(p) {
+                    Ok(u) => {
+                        uris.push(u);
+                        body.push_str(&format!("- {name}：已作为图像输入\n"));
+                    }
+                    Err(e) => body.push_str(&format!("- {name}：图片读取失败：{e:#}\n")),
+                }
+                continue;
+            }
+
+            body.push_str(&format!("- {name}（{}）\n", human_size(size)));
+            let mut placed: Option<PathBuf> = None;
+            if !case.is_empty() {
+                let root = PathBuf::from(&case);
+                if root.is_dir() {
+                    match tools::import_attachment(&root, p) {
+                        Ok(dest) => placed = Some(dest),
+                        Err(e) => body.push_str(&format!("  复制到案例目录失败：{e:#}\n")),
+                    }
+                }
+            }
+            match &placed {
+                Some(dest) => {
+                    let rel = dest
+                        .strip_prefix(&case)
+                        .map(|r| r.display().to_string())
+                        .unwrap_or_else(|_| dest.display().to_string());
+                    body.push_str(&format!("  已放入交付目录：{rel}（原路径：{}）\n", p.display()));
+                }
+                None => body.push_str(&format!(
+                    "  原路径：{}（尚未创建案例，创建后请让我导入到对应交付目录）\n",
+                    p.display()
+                )),
+            }
+            // 文本类附件（含 STEP/IGES 等文本几何）附上前段内容，便于模型理解
+            if crate::media::is_text_like(p) && size <= 4 * 1024 * 1024 {
+                if let Ok(t) = std::fs::read_to_string(p) {
+                    body.push_str("  内容预览（截断）：\n```\n");
+                    body.push_str(&preview(&t, 4000));
+                    body.push_str("\n```\n");
+                }
+            }
+        }
+        body.push_str("\n（已创建案例的附件按类型归入 01_geometry / 02_mesh / 03_project / 04_results）\n");
+        (body, uris)
+    }
+
+    /// 控制上下文长度：保留系统消息 + 最近 40 条，避免从 tool 消息开始
+    fn trim_history(&mut self) {
+        if self.history.len() <= 45 {
+            return;
+        }
+        let sys = self.history[0].clone();
+        let start = self.history.len() - 40;
+        let mut start = start;
+        while start < self.history.len() && self.history[start].role == "tool" {
+            start += 1;
+        }
+        let mut new_hist = vec![sys];
+        new_hist.extend_from_slice(&self.history[start..]);
+        self.history = new_hist;
+    }
+}
+
+/// 在 QFLUX 安装根目录中定位宿主可执行文件（大小写不敏感，兼容 QFLUX.exe / qflux.exe）
+fn find_host_exe(root: &str) -> Option<PathBuf> {
+    let root = root.trim();
+    if root.is_empty() {
+        return None;
+    }
+    let dir = Path::new(root);
+    for name in ["QFLUX.exe", "qflux.exe"] {
+        let p = dir.join(name);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let rd = std::fs::read_dir(dir).ok()?;
+    rd.flatten().map(|e| e.path()).find(|p| {
+        p.file_name()
+            .map(|n| n.to_string_lossy().eq_ignore_ascii_case("qflux.exe"))
+            .unwrap_or(false)
+    })
+}
+
+/// 工具调用的一行摘要（显示在消息卡片上）
+fn summarize_call(call: &llm::ToolCall) -> String {
+    let args: serde_json::Value = serde_json::from_str(&call.arguments).unwrap_or_default();
+    match call.name.as_str() {
+        "configure" => {
+            let keys: Vec<String> = args
+                .as_object()
+                .map(|o| o.keys().cloned().collect())
+                .unwrap_or_default();
+            format!("更新配置：{}", keys.join(", "))
+        }
+        "qflux_run" => format!(
+            "阶段：{}",
+            args.get("stage").and_then(|v| v.as_str()).unwrap_or("-")
+        ),
+        "run_geometry" | "run_mesh" => args
+            .get("script")
+            .or_else(|| args.get("input"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("自动识别输入")
+            .to_string(),
+        "run_command" => format!(
+            "{}",
+            args.get("program").and_then(|v| v.as_str()).unwrap_or("-")
+        ),
+        "write_file" | "read_file" | "list_files" => args
+            .get("path")
+            .and_then(|v| v.as_str())
+            .unwrap_or("-")
+            .to_string(),
+        _ => String::new(),
+    }
+}
+
+fn first_line(s: &str, max: usize) -> String {
+    let line = s.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    let mut out: String = line.chars().take(max).collect();
+    if line.chars().count() > max {
+        out.push('…');
+    }
+    out
+}
+
+/// 人类可读的文件大小
+fn human_size(n: u64) -> String {
+    if n >= 1 << 20 {
+        format!("{:.1}MB", n as f64 / (1u64 << 20) as f64)
+    } else if n >= 1 << 10 {
+        format!("{:.1}KB", n as f64 / (1u64 << 10) as f64)
+    } else {
+        format!("{n}B")
+    }
+}
+
+/// 截取文本前 max 个字符
+fn preview(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let cut: String = s.chars().take(max).collect();
+    format!("{cut}\n…（已截断）")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::llm::ToolCall;
+
+    #[test]
+    fn summarize_qflux_stage() {
+        let call = ToolCall {
+            id: "1".into(),
+            name: "qflux_run".into(),
+            arguments: r#"{"stage":"solve"}"#.into(),
+        };
+        assert!(summarize_call(&call).contains("solve"));
+    }
+
+    #[test]
+    fn first_line_truncates() {
+        assert_eq!(first_line("a\nb", 10), "a");
+        assert_eq!(first_line("123456", 3), "123…");
+    }
+
+    /// 端到端：本地模拟 OpenAI 兼容 SSE 服务，验证流式解析、工具调用与文件落盘
+    #[test]
+    fn end_to_end_with_mock_llm() {
+        use crate::config::{Config, Provider};
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::time::{Duration, Instant};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let server = std::thread::spawn(move || {
+            for round in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                // 读取完整 HTTP 请求（headers + content-length 指定的 body）
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                loop {
+                    let n = stream.read(&mut tmp).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = find_subslice(&buf, b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&buf[..pos]).to_ascii_lowercase();
+                        let len = head
+                            .lines()
+                            .find_map(|l| {
+                                l.strip_prefix("content-length:")
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        if buf.len() >= pos + 4 + len {
+                            break;
+                        }
+                    }
+                }
+
+                let body = if round == 0 {
+                    // 同一分片内的两个工具调用
+                    concat!(
+                        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[",
+                        "{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"create_case\",\"arguments\":\"{\\\"name\\\":\\\"demo\\\"}\"}},",
+                        "{\"index\":1,\"id\":\"c2\",\"function\":{\"name\":\"write_file\",\"arguments\":\"{\\\"path\\\":\\\"geo.py\\\",\\\"content\\\":\\\"# mock geometry\\\"}\"}}",
+                        "]}}]}\n\n",
+                        "data: [DONE]\n\n"
+                    )
+                } else {
+                    concat!(
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"已创建案例\"}}]}\n\n",
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"并写入脚本。\"}}]}\n\n",
+                        "data: [DONE]\n\n"
+                    )
+                };
+                let _ = stream.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}"
+                    )
+                    .as_bytes(),
+                );
+                let _ = stream.flush();
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("qfa-e2e-{port}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cfg = Config::default();
+        cfg.llm.provider = Provider::OpenAi; // 测试用 mock 走 OpenAI 兼容协议
+        cfg.workspace = dir.to_string_lossy().to_string();
+        cfg.llm.base_url = format!("http://127.0.0.1:{port}/v1");
+        cfg.llm.model = "mock".into();
+        cfg.llm.api_key = "test-key".into();
+
+        let (tx, rx, _cancel) = spawn(cfg);
+        tx.send(AgentCmd::User {
+            text: "创建 demo 案例并写脚本".into(),
+            images: Vec::new(),
+            files: Vec::new(),
+        })
+        .unwrap();
+
+        let mut text = String::new();
+        let mut busy_seen = false;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                panic!("等待 Agent 超时，已收到文本：{text}");
+            }
+            match rx.recv_timeout(left) {
+                Ok(AgentEv::Delta(d)) => text.push_str(&d),
+                Ok(AgentEv::Busy(b)) => {
+                    if b {
+                        busy_seen = true;
+                    } else if busy_seen {
+                        break;
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => panic!("事件通道异常：{e}，文本：{text}"),
+            }
+        }
+
+        assert!(text.contains("已创建案例"), "未收到最终文本：{text}");
+        // 案例目录现在带时间前缀（YYYYMMDD-HHMM_demo），按显示名定位
+        let case = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| {
+                p.is_dir()
+                    && p.file_name()
+                        .map(|n| store::display_name(&n.to_string_lossy()) == "demo")
+                        .unwrap_or(false)
+            })
+            .expect("未找到 demo 案例目录");
+        let file = case.join("geo.py");
+        assert!(file.is_file(), "工具未写入文件：{}", file.display());
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "# mock geometry"
+        );
+        // 会话与状态应落在 00_agent/
+        let agent_dir = case.join(store::DIR_AGENT);
+        assert!(agent_dir.join(store::SESSION_FILE).is_file());
+        assert!(agent_dir.join(store::STATE_FILE).is_file());
+        assert!(agent_dir.join(store::SUMMARY_FILE).is_file());
+        let msgs = store::load_session(&agent_dir.join(store::SESSION_FILE));
+        assert!(msgs.iter().any(|m| m.role == "user"));
+        assert!(msgs
+            .iter()
+            .any(|m| m.role == "tool" && m.name == "write_file" && m.ok));
+
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+        haystack
+            .windows(needle.len())
+            .position(|w| w == needle)
+    }
+}
