@@ -1,0 +1,561 @@
+//! 外部工具适配层
+//!
+//! 将配置中的「几何工具 / 网格软件 / QFLUX 阶段」翻译为可执行命令。
+//! 参数模板支持占位符，便于自由扩展任意工具（可插拔适配器）：
+//! - 几何：{exe} {script} {case_dir}
+//! - 网格：{exe} {input} {output} {case_dir}
+
+use crate::config::{Config, DEFAULT_GEOMETRY_ARGS, DEFAULT_MESH_ARGS};
+use crate::process::CmdSpec;
+use anyhow::{bail, Result};
+use std::path::{Path, PathBuf};
+
+/// QFLUX 流程阶段
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QStage {
+    Preprocess,
+    Partition,
+    Solve,
+    Recombine,
+}
+
+impl QStage {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "preprocess" | "前处理" | "uitocore" => Some(Self::Preprocess),
+            "partition" | "分区" => Some(Self::Partition),
+            "solve" | "求解" => Some(Self::Solve),
+            "recombine" | "后处理" | "合并" => Some(Self::Recombine),
+            _ => None,
+        }
+    }
+
+}
+
+/// 解析命令行参数（支持双引号、单引号，空格分隔）
+pub fn split_args(input: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut has_token = false;
+    let mut chars = input.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) => {
+                if c == q {
+                    quote = None;
+                } else if c == '\\' && q == '"' {
+                    // 仅把 \" 与 \\ 视为转义，Windows 路径中的反斜杠保持原样
+                    match chars.peek().copied() {
+                        Some(n) if n == '"' || n == '\\' => {
+                            chars.next();
+                            cur.push(n);
+                        }
+                        _ => cur.push('\\'),
+                    }
+                } else {
+                    cur.push(c);
+                }
+            }
+            None => match c {
+                '"' | '\'' => {
+                    quote = Some(c);
+                    has_token = true;
+                }
+                c if c.is_whitespace() => {
+                    if has_token {
+                        out.push(std::mem::take(&mut cur));
+                        has_token = false;
+                    }
+                }
+                _ => {
+                    cur.push(c);
+                    has_token = true;
+                }
+            },
+        }
+    }
+    if has_token {
+        out.push(cur);
+    }
+    out
+}
+
+/// 占位符替换（返回完整命令行字符串）
+fn render_string(template: &str, vars: &[(&str, String)]) -> String {
+    let mut s = template.to_string();
+    for (k, v) in vars {
+        s = s.replace(&format!("{{{k}}}"), v);
+    }
+    s
+}
+
+/// 依据模板构造命令；若模板首项就是 exe，则作为程序名，否则程序固定为 exe
+fn spec_from_template(
+    exe: &str,
+    template: &str,
+    vars: &[(&str, String)],
+    cwd: Option<PathBuf>,
+) -> CmdSpec {
+    let rendered = render_string(template, vars);
+    let mut parts = split_args(&rendered);
+    let program = if let Some(first) = parts.first() {
+        if same_program(first, exe) {
+            parts.remove(0)
+        } else {
+            exe.to_string()
+        }
+    } else {
+        exe.to_string()
+    };
+    CmdSpec {
+        program,
+        args: parts,
+        cwd,
+        env: Vec::new(),
+    }
+}
+
+fn same_program(first: &str, exe: &str) -> bool {
+    let a = Path::new(first).file_name().map(|s| s.to_string_lossy().to_string());
+    let b = Path::new(exe).file_name().map(|s| s.to_string_lossy().to_string());
+    match (a, b) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(&b),
+        _ => false,
+    }
+}
+
+/// 几何建模命令
+pub fn geometry_cmd(cfg: &Config, case_dir: &Path, script: &Path) -> Result<CmdSpec> {
+    if cfg.geometry.exe.trim().is_empty() {
+        bail!("尚未配置几何工具可执行文件。可在聊天里说「几何工具用 FreeCAD，路径是 …」，或在设置中填写。");
+    }
+    // 配置的是安装目录时，自动在目录内定位真正的可执行文件
+    let exe = resolve_tool_exe(cfg.geometry.exe.trim(), GEOMETRY_EXE_NAMES)?;
+    let tpl = if cfg.geometry.args_template.trim().is_empty() {
+        DEFAULT_GEOMETRY_ARGS
+    } else {
+        cfg.geometry.args_template.as_str()
+    };
+    let vars = vec![
+        ("exe", exe.clone()),
+        ("script", script.to_string_lossy().to_string()),
+        ("case_dir", case_dir.to_string_lossy().to_string()),
+    ];
+    let mut spec = spec_from_template(&exe, tpl, &vars, Some(case_dir.to_path_buf()));
+    spec.env = default_env();
+    Ok(spec)
+}
+
+/// 把「目录」解析成目录内的可执行文件；已是文件则原样返回
+fn resolve_tool_exe(configured: &str, names: &[&str]) -> Result<String> {
+    let raw = configured.trim();
+    if Path::new(raw).is_dir() {
+        if let Some(found) = detect_exe(raw, names) {
+            return Ok(found.to_string_lossy().to_string());
+        }
+        bail!(
+            "配置的是目录，但其中未找到可执行文件（候选：{}）：{}\n请在设置页改选可执行文件，例如 {}\\{}",
+            names.join(" / "),
+            raw,
+            raw,
+            names.first().copied().unwrap_or("")
+        );
+    }
+    Ok(raw.to_string())
+}
+
+/// 网格划分命令
+pub fn mesh_cmd(cfg: &Config, case_dir: &Path, input: &Path, output: &Path) -> Result<CmdSpec> {
+    if cfg.mesh.exe.trim().is_empty() {
+        bail!("尚未配置网格软件可执行文件。可在聊天里说「网格用 Gmsh，路径是 …」，或在设置中填写。");
+    }
+    // 配的是安装目录时，自动定位目录内的 gmsh 可执行文件
+    let exe = resolve_tool_exe(cfg.mesh.exe.trim(), MESH_EXE_NAMES)?;
+    let tpl = if cfg.mesh.args_template.trim().is_empty() {
+        DEFAULT_MESH_ARGS
+    } else {
+        cfg.mesh.args_template.as_str()
+    };
+    let vars = vec![
+        ("exe", exe.clone()),
+        ("input", input.to_string_lossy().to_string()),
+        ("output", output.to_string_lossy().to_string()),
+        ("case_dir", case_dir.to_string_lossy().to_string()),
+    ];
+    let mut spec = spec_from_template(&exe, tpl, &vars, Some(case_dir.to_path_buf()));
+    spec.env = default_env();
+    Ok(spec)
+}
+
+/// QFLUX 各阶段命令
+pub fn qflux_cmd(
+    cfg: &Config,
+    stage: QStage,
+    case_dir: &Path,
+    case_name: &str,
+    qfx: Option<&Path>,
+) -> Result<CmdSpec> {
+    let q = &cfg.qflux;
+    if q.root.trim().is_empty() {
+        // 根目录为空时允许依赖 PATH，但给出明确提示路径在命令解析失败时更有帮助
+    }
+    let cores = q.cores.max(1).to_string();
+    let mut spec = match stage {
+        QStage::Preprocess => {
+            let qfx = qfx
+                .ok_or_else(|| anyhow::anyhow!("前处理需要 .qfx 工程文件，但案例目录中未找到"))?;
+            let exe = resolve_qflux_exe(&q.root, &q.ui_to_core)?;
+            let mut s = CmdSpec::new(exe);
+            s.args = vec![qfx.to_string_lossy().to_string()];
+            s
+        }
+        QStage::Partition => {
+            let exe = resolve_qflux_exe(&q.root, &q.partition)?;
+            let mut s = CmdSpec::new(exe);
+            s.args = vec!["-n".into(), cores, "-t".into(), "0".into(), case_name.to_string()];
+            s
+        }
+        QStage::Solve => {
+            let qcore = resolve_qflux_exe(&q.root, &q.qcore)?;
+            let mut extra = split_args(&q.extra_solve_args);
+            let mut args: Vec<String> = Vec::new();
+            let program = if q.mpi.trim().is_empty() {
+                qcore.clone()
+            } else {
+                args.push("-n".into());
+                args.push(cores);
+                args.push(qcore);
+                q.mpi.trim().to_string()
+            };
+            args.push(case_name.to_string());
+            args.push("-p".into());
+            args.push("--partall".into());
+            args.push("2".into());
+            args.append(&mut extra);
+            let mut s = CmdSpec::new(program);
+            s.args = args;
+            s
+        }
+        QStage::Recombine => {
+            let exe = resolve_qflux_exe(&q.root, &q.recombine)?;
+            let mut s = CmdSpec::new(exe);
+            s.args = vec![case_name.to_string()];
+            s
+        }
+    };
+    spec.cwd = Some(case_dir.to_path_buf());
+    spec.env = default_env();
+    Ok(wrap_env_script(spec, q.env_script.trim()))
+}
+
+/// 在 QFLUX 安装目录中定位可执行文件（root、root/bin，自动补 .exe）
+pub fn resolve_qflux_exe(root: &str, name: &str) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        bail!("QFLUX 可执行文件名未配置");
+    }
+    if name.contains('/') || name.contains('\\') {
+        return Ok(name.to_string());
+    }
+    let root = root.trim();
+    if root.is_empty() {
+        // 未配置根目录：交给系统 PATH 解析
+        return Ok(name.to_string());
+    }
+    let root_path = Path::new(root);
+    let mut cands: Vec<PathBuf> = Vec::new();
+    for dir in [root_path.to_path_buf(), root_path.join("bin")] {
+        cands.push(dir.join(name));
+        if !name.to_ascii_lowercase().ends_with(".exe") {
+            cands.push(dir.join(format!("{name}.exe")));
+        }
+    }
+    for c in &cands {
+        if c.is_file() {
+            return Ok(c.to_string_lossy().to_string());
+        }
+    }
+    bail!(
+        "在 QFLUX 根目录 {} 下未找到 {}。已尝试：{}。请检查安装路径或可执行文件名。",
+        root,
+        name,
+        cands
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join("；")
+    )
+}
+
+/// 通过环境脚本（.bat/.sh）加载许可证与运行时环境后执行命令
+fn wrap_env_script(spec: CmdSpec, env_script: &str) -> CmdSpec {
+    if env_script.is_empty() {
+        return spec;
+    }
+    let args = spec
+        .args
+        .iter()
+        .map(|a| quote_win(a))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let cmdline = format!("{} {}", quote_win(&spec.program), args);
+
+    #[cfg(windows)]
+    {
+        let mut s = CmdSpec::new("cmd.exe");
+        s.args = vec![
+            "/C".into(),
+            format!("call \"{env_script}\" && {cmdline}"),
+        ];
+        s.cwd = spec.cwd;
+        s.env = spec.env;
+        s
+    }
+    #[cfg(not(windows))]
+    {
+        let mut s = CmdSpec::new("bash");
+        s.args = vec![
+            "-lc".into(),
+            format!("source \"{env_script}\" && {cmdline}"),
+        ];
+        s.cwd = spec.cwd;
+        s.env = spec.env;
+        s
+    }
+}
+
+fn quote_win(s: &str) -> String {
+    if s.contains(' ') || s.contains('"') {
+        format!("\"{}\"", s.replace('"', "\\\""))
+    } else {
+        s.to_string()
+    }
+}
+
+/// 统一 UTF-8 输出，减少中文乱码
+fn default_env() -> Vec<(String, String)> {
+    vec![
+        ("PYTHONIOENCODING".into(), "utf-8".into()),
+        ("PYTHONUTF8".into(), "1".into()),
+    ]
+}
+
+/// 在目录中查找第一个指定后缀的文件（不递归）
+pub fn find_first(dir: &Path, exts: &[&str]) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut best: Option<PathBuf> = None;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let ext = p
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if exts.iter().any(|e| e.eq_ignore_ascii_case(&ext)) {
+            // 优先短文件名，保证结果稳定
+            match &best {
+                Some(b) if b.file_name() <= p.file_name() => {}
+                _ => best = Some(p),
+            }
+        }
+    }
+    best
+}
+
+// ---------------------------------------------------------------------------
+// 路径自动关联（选中目录即可自动找到可执行文件）
+// ---------------------------------------------------------------------------
+/// 几何建模候选可执行文件名（按优先级）
+pub const GEOMETRY_EXE_NAMES: &[&str] = &[
+    "freecadcmd.exe",
+    "FreeCADCmd.exe",
+    "freecadcmd",
+    "freecad.exe",
+    "FreeCAD.exe",
+    "freecad",
+];
+
+/// 网格软件候选可执行文件名（按优先级）
+pub const MESH_EXE_NAMES: &[&str] = &["gmsh.exe", "gmsh"];
+
+/// 在用户选中的路径里定位可执行文件
+///
+/// - 选中文件：直接返回该文件
+/// - 选中目录：依次在本目录、本目录/bin、一级子目录及其 bin 中按候选名查找（大小写不敏感）
+pub fn detect_exe(path: &str, names: &[&str]) -> Option<PathBuf> {
+    let p = Path::new(path.trim());
+    if p.is_file() {
+        return Some(p.to_path_buf());
+    }
+    if !p.is_dir() {
+        return None;
+    }
+    let mut dirs = vec![p.to_path_buf(), p.join("bin")];
+    if let Ok(entries) = std::fs::read_dir(p) {
+        for e in entries.flatten() {
+            let sub = e.path();
+            if sub.is_dir() {
+                dirs.push(sub.clone());
+                dirs.push(sub.join("bin"));
+            }
+        }
+    }
+    for dir in &dirs {
+        if !dir.is_dir() {
+            continue;
+        }
+        for name in names {
+            let cand = dir.join(name);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+        // Windows 下大小写不敏感兜底：直接比对目录项
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for e in entries.flatten() {
+                if !e.path().is_file() {
+                    continue;
+                }
+                let fname = e.file_name().to_string_lossy().to_string();
+                if names.iter().any(|n| fname.eq_ignore_ascii_case(n)) {
+                    return Some(e.path());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// QFLUX 命令自动探测结果（均为去掉 .exe 的文件名，供 resolve_qflux_exe 再补扩展名）
+#[derive(Clone, Debug, Default)]
+pub struct QFluxDetect {
+    pub ui_to_core: Option<String>,
+    pub partition: Option<String>,
+    pub qcore: Option<String>,
+    pub recombine: Option<String>,
+    /// 许可证 / 运行时环境脚本（.bat / .sh）
+    pub env_script: Option<String>,
+}
+
+impl QFluxDetect {
+    /// 是否至少探测到一个阶段命令
+    pub fn any(&self) -> bool {
+        self.ui_to_core.is_some()
+            || self.partition.is_some()
+            || self.qcore.is_some()
+            || self.recombine.is_some()
+    }
+}
+
+/// 在 QFLUX 安装目录中探测各阶段可执行文件与环境脚本
+pub fn detect_qflux(root: &str) -> QFluxDetect {
+    let mut out = QFluxDetect::default();
+    let root_path = Path::new(root.trim());
+    if !root_path.is_dir() {
+        return out;
+    }
+    let dirs = [root_path.to_path_buf(), root_path.join("bin")];
+    let mut stems: Vec<String> = Vec::new();
+    for dir in &dirs {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if !p.is_file() {
+                    continue;
+                }
+                let ext = p
+                    .extension()
+                    .map(|x| x.to_string_lossy().to_ascii_lowercase())
+                    .unwrap_or_default();
+                if ext == "exe" || ext.is_empty() {
+                    if let Some(stem) = p.file_stem() {
+                        stems.push(stem.to_string_lossy().to_string());
+                    }
+                } else if (ext == "bat" || ext == "sh") && out.env_script.is_none() {
+                    out.env_script = Some(p.to_string_lossy().to_string());
+                }
+            }
+        }
+    }
+    let find = |want: &str| -> Option<String> {
+        stems
+            .iter()
+            .find(|s| s.trim().eq_ignore_ascii_case(want))
+            .cloned()
+    };
+    out.ui_to_core = find("uiToCore");
+    out.partition = find("partition");
+    out.qcore = find("qcore");
+    out.recombine = find("recombine");
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_args_basic() {
+        assert_eq!(split_args("a b  c"), vec!["a", "b", "c"]);
+        assert_eq!(split_args("\"C:\\my tools\\gmsh.exe\" -3"), vec!["C:\\my tools\\gmsh.exe", "-3"]);
+        assert_eq!(split_args("'x y' z"), vec!["x y", "z"]);
+        assert!(split_args("   ").is_empty());
+    }
+
+    #[test]
+    fn template_keeps_quoted_path() {
+        let exe = r"C:\Program Files\FreeCAD\bin\freecadcmd.exe";
+        let tpl = "\"{exe}\" \"{script}\"";
+        let vars = vec![
+            ("exe", exe.to_string()),
+            ("script", "C:\\cases\\a b\\geo.py".to_string()),
+        ];
+        let spec = spec_from_template(exe, tpl, &vars, None);
+        assert_eq!(spec.program, exe);
+        assert_eq!(spec.args, vec!["C:\\cases\\a b\\geo.py"]);
+    }
+
+    #[test]
+    fn resolve_exe_finds_bin() {
+        let dir = std::env::temp_dir().join(format!("qfa-test-{}", std::process::id()));
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join(if cfg!(windows) { "qcore.exe" } else { "qcore" });
+        std::fs::write(&exe, b"").unwrap();
+        let got = resolve_qflux_exe(dir.to_str().unwrap(), "qcore").unwrap();
+        assert!(got.ends_with(if cfg!(windows) { "qcore.exe" } else { "qcore" }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolves_directory_to_exe() {
+        let dir = std::env::temp_dir().join(format!("qfa-geo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("FreeCADCmd.exe");
+        std::fs::write(&exe, b"").unwrap();
+        let got = resolve_tool_exe(dir.to_str().unwrap(), GEOMETRY_EXE_NAMES).unwrap();
+        // Windows 大小写不敏感，返回名可能是候选里的任意大小写
+        let name = std::path::Path::new(&got)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_lowercase();
+        assert_eq!(name, "freecadcmd.exe");
+        assert!(std::path::Path::new(&got).is_file());
+        // 已经是文件时保持原样
+        let got = resolve_tool_exe(&exe.to_string_lossy(), GEOMETRY_EXE_NAMES).unwrap();
+        assert_eq!(got, exe.to_string_lossy());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stage_parse() {
+        assert_eq!(QStage::parse("solve"), Some(QStage::Solve));
+        assert_eq!(QStage::parse("后处理"), Some(QStage::Recombine));
+        assert_eq!(QStage::parse("unknown"), None);
+    }
+}

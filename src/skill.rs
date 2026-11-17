@@ -1,0 +1,457 @@
+//! 技能（Skill）管理
+//!
+//! - 技能安装目录：%APPDATA%\QFluxAgent\skills\<name>\（目录内含 SKILL.md）
+//! - 支持从 GitHub 仓库地址一键安装（git clone --depth 1）
+//! - 启用状态保存在 Config::enabled_skills，启用后正文注入系统提示词
+
+use crate::config::{home_dir, Config};
+use anyhow::{bail, Context, Result};
+use std::path::{Path, PathBuf};
+
+/// 每个技能正文注入提示词时的最大字符数，避免系统提示词过长
+const MAX_BODY_CHARS: usize = 4000;
+
+/// 已安装技能的元信息
+#[derive(Clone, Debug)]
+pub struct SkillMeta {
+    /// 目录名（作为技能标识，也用于 enabled_skills）
+    pub name: String,
+    /// frontmatter 中的显示名
+    pub title: String,
+    /// 一句话描述
+    pub description: String,
+    /// 技能目录
+    pub path: PathBuf,
+}
+
+/// 技能根目录
+pub fn skills_root() -> PathBuf {
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        return PathBuf::from(appdata).join("QFluxAgent").join("skills");
+    }
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".config"));
+    base.join("qflux-agent").join("skills")
+}
+
+/// 扫描已安装技能（按目录名排序）
+pub fn list() -> Vec<SkillMeta> {
+    let root = skills_root();
+    let mut out: Vec<SkillMeta> = Vec::new();
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return out;
+    };
+    for e in entries.flatten() {
+        let path = e.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let name = e.file_name().to_string_lossy().to_string();
+        let (title, description) = read_frontmatter(&path);
+        out.push(SkillMeta {
+            title: if title.is_empty() {
+                name.clone()
+            } else {
+                title
+            },
+            description,
+            name,
+            path,
+        });
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// 从 GitHub 地址安装技能，返回安装后的技能名（目录名）
+pub fn install_github(url: &str) -> Result<String> {
+    let url = url.trim();
+    if url.is_empty() {
+        bail!("请输入 GitHub 仓库地址，例如 https://github.com/owner/skill-repo");
+    }
+    if !(url.starts_with("https://") || url.starts_with("git@") || url.starts_with("http://")) {
+        bail!("地址需以 https:// 或 git@ 开头：{url}");
+    }
+
+    let root = skills_root();
+    std::fs::create_dir_all(&root)
+        .with_context(|| format!("无法创建技能目录：{}", root.display()))?;
+
+    let stamp = chrono::Local::now().format("%Y%m%d%H%M%S");
+    let tmp = std::env::temp_dir().join(format!("qfa-skill-{}-{stamp}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    let out = git_command(&["clone", "--depth", "1", url, &tmp.to_string_lossy()])?;
+    if !out.status.success() {
+        let msg = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+        bail!("git clone 失败：{}", tail(&msg, 600));
+    }
+
+    // 仓库根目录或一级子目录中的 SKILL.md 即为技能内容
+    let src = find_skill_dir(&tmp).unwrap_or_else(|| tmp.clone());
+    let dir_name = src
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "skill".into());
+    let (title, _) = read_frontmatter(&src);
+    let name = sanitize_name(if title.is_empty() { &dir_name } else { &title });
+
+    let dest = root.join(&name);
+    if dest.exists() {
+        let _ = std::fs::remove_dir_all(&dest);
+    }
+    copy_dir(&src, &dest)?;
+    let _ = std::fs::remove_dir_all(&tmp);
+    Ok(name)
+}
+
+/// 删除已安装技能（同时从配置里移除启用项）
+pub fn remove(name: &str) -> Result<()> {
+    let dir = skills_root().join(name);
+    if dir.is_dir() {
+        std::fs::remove_dir_all(&dir)
+            .with_context(|| format!("删除技能目录失败：{}", dir.display()))?;
+    }
+    Ok(())
+}
+
+/// 速查卡总字符上限（常驻系统提示词，避免每轮把 references 全文带进去）
+const MAX_QUICK_CHARS: usize = 2600;
+/// 单个 reference 文件最多提取的条目数
+const QUICK_LINES_PER_FILE: usize = 6;
+/// 单条速查文字的字符上限
+const QUICK_LINE_CHARS: usize = 110;
+
+/// 生成启用技能的速查卡：从 references/*.md 中抽取命令行与关键约束
+///
+/// 只保留可执行命令与「必须/不要」类约束，正文细节仍由模型按需 read_file 原文；
+/// `stage` 为当前工作流环节，用于提示优先阅读哪部分。
+pub fn quickref(cfg: &Config, stage: &str) -> String {
+    let mut out = String::new();
+    for meta in list() {
+        if !cfg.enabled_skills.iter().any(|n| n == &meta.name) {
+            continue;
+        }
+        let refs = meta.path.join("references");
+        let Ok(rd) = std::fs::read_dir(&refs) else {
+            continue;
+        };
+        let mut files: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension()
+                    .map(|x| x.to_string_lossy().eq_ignore_ascii_case("md"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        files.sort();
+        if files.is_empty() {
+            continue;
+        }
+        out.push_str(&format!(
+            "\n## 技能速查：{}（当前环节：{}）\n",
+            meta.title, stage
+        ));
+        out.push_str("以下为命令与约束摘要，细节以 references 原文为准，需要时用 read_file 读取。\n");
+        for f in files {
+            let stem = f
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let Ok(text) = std::fs::read_to_string(&f) else {
+                continue;
+            };
+            let picks = extract_key_lines(&text, QUICK_LINES_PER_FILE);
+            let outline = section_outline(&text, 4);
+            if picks.is_empty() && outline.is_empty() {
+                continue;
+            }
+            out.push_str(&format!("- references/{stem}.md\n"));
+            if !outline.is_empty() {
+                out.push_str(&format!("  - 章节：{}\n", outline.join(" / ")));
+            }
+            for l in picks {
+                out.push_str(&format!("  - {l}\n"));
+            }
+        }
+    }
+    truncate_chars(&out, MAX_QUICK_CHARS)
+}
+
+/// 提取二级标题作为章节索引（帮助模型决定 read_file 哪份文档）
+fn section_outline(text: &str, max: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if let Some(h) = t.strip_prefix("## ") {
+            let h = h.trim();
+            if !h.is_empty() && !out.iter().any(|x| x == h) {
+                out.push(h.to_string());
+                if out.len() >= max {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 从 reference 正文中抽取命令行与关键约束（去重、截断）
+fn extract_key_lines(text: &str, max: usize) -> Vec<String> {
+    // 判定为「可执行命令/文件名」的特征词
+    const CMD_MARKS: &[&str] = &[
+        "FreeCADCmd", "gmsh", "uiToCore", "qcore", "recombine", "partition", "mpiexec", "python",
+        "--lc", ".exe", "qfxPyApi", "ICmdSet", "getActiveModel",
+    ];
+    // 命令行首词（避免把讲解句误判成命令）
+    const CMD_HEADS: &[&str] = &[
+        "$", "&", "python", "gmsh", "FreeCADCmd", "Copy-Item", "uiToCore", "qcore", "partition",
+        "mpiexec", "recombine",
+    ];
+    // 判定为「约束/注意事项」的特征词
+    const WARN_MARKS: &[&str] = &["必须", "不要", "不能", "不得", "禁止", "避免"];
+    let mut seen: Vec<String> = Vec::new();
+    let mut warns = 0usize;
+    for raw in text.lines() {
+        let mut t = raw.trim();
+        if t.is_empty() || t.starts_with('#') || t.starts_with("```") {
+            continue;
+        }
+        // 表格分隔行、纯表头不取
+        if t.starts_with('|') {
+            continue;
+        }
+        if let Some(v) = t.strip_prefix("- ") {
+            t = v.trim();
+        }
+        t = t.trim_matches('*').trim();
+        if t.is_empty() {
+            continue;
+        }
+        let is_cmd = CMD_MARKS.iter().any(|m| t.contains(m))
+            && CMD_HEADS.iter().any(|h| t.starts_with(h));
+        // 约束句只取第一句，超过 120 字符的长段落不留
+        let is_warn = warns < 3
+            && WARN_MARKS.iter().any(|m| t.contains(m))
+            && t.chars().count() <= 120;
+        if !is_cmd && !is_warn {
+            continue;
+        }
+        if is_warn && !is_cmd {
+            warns += 1;
+        }
+        let one = t.split('。').next().unwrap_or(t).trim();
+        let line = truncate_chars(one, QUICK_LINE_CHARS);
+        if seen.iter().any(|s| s == &line) {
+            continue;
+        }
+        seen.push(line);
+        if seen.len() >= max {
+            break;
+        }
+    }
+    seen
+}
+
+pub fn enabled_prompt(cfg: &Config) -> String {
+    let mut out = String::new();
+    for meta in list() {
+        if !cfg.enabled_skills.iter().any(|n| n == &meta.name) {
+            continue;
+        }
+        let Some(body) = read_body(&meta.path) else {
+            continue;
+        };
+        out.push_str(&format!(
+            "\n## 技能：{}（{}）\n{}\n",
+            meta.title,
+            meta.name,
+            truncate_chars(&body, MAX_BODY_CHARS)
+        ));
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// 文件与文本辅助
+// ---------------------------------------------------------------------------
+/// 读取 SKILL.md 的 frontmatter（name / description），失败返回空串
+fn read_frontmatter(dir: &Path) -> (String, String) {
+    let Some(text) = read_body(dir) else {
+        return (String::new(), String::new());
+    };
+    let mut lines = text.lines();
+    let mut title = String::new();
+    let mut desc = String::new();
+    if !matches!(lines.next().map(str::trim), Some("---")) {
+        return (String::new(), String::new());
+    }
+    let mut in_desc_block = false;
+    for line in lines {
+        let t = line.trim();
+        if t == "---" {
+            break;
+        }
+        if in_desc_block {
+            // description: | 或 > 形式的续行
+            if line.starts_with(' ') || line.starts_with('\t') {
+                desc.push(' ');
+                desc.push_str(t);
+                continue;
+            }
+            in_desc_block = false;
+        }
+        if let Some(v) = t.strip_prefix("name:") {
+            title = v.trim().trim_matches('"').trim_matches('\'').to_string();
+        } else if let Some(v) = t.strip_prefix("description:") {
+            let v = v.trim();
+            if v == "|" || v == ">" || v.is_empty() {
+                in_desc_block = true;
+            } else {
+                desc = v.trim_matches('"').trim_matches('\'').to_string();
+            }
+        }
+    }
+    (title, desc)
+}
+
+/// 读取 SKILL.md 全文（优先根目录，其次任意一级子目录）
+fn read_body(dir: &Path) -> Option<String> {
+    let p = dir.join("SKILL.md");
+    if p.is_file() {
+        return std::fs::read_to_string(p).ok();
+    }
+    let lower = dir.join("skill.md");
+    if lower.is_file() {
+        return std::fs::read_to_string(lower).ok();
+    }
+    None
+}
+
+/// 在克隆结果中定位技能目录（仓库根或一级子目录包含 SKILL.md）
+fn find_skill_dir(root: &Path) -> Option<PathBuf> {
+    if read_body(root).is_some() {
+        return Some(root.to_path_buf());
+    }
+    let entries = std::fs::read_dir(root).ok()?;
+    let mut subs: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    subs.sort();
+    subs.into_iter().find(|p| read_body(p).is_some())
+}
+
+/// 目录名合法化：只保留字母数字与少量符号
+fn sanitize_name(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.trim().chars() {
+        if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+            out.push(c);
+        } else if c.is_whitespace() {
+            out.push('-');
+        }
+    }
+    let out = out.trim_matches('-').to_string();
+    if out.is_empty() {
+        "skill".into()
+    } else {
+        out
+    }
+}
+
+/// 递归复制目录
+fn copy_dir(src: &Path, dest: &Path) -> Result<()> {
+    std::fs::create_dir_all(dest)?;
+    for e in std::fs::read_dir(src)?.flatten() {
+        let from = e.path();
+        let to = dest.join(e.file_name());
+        if from.is_dir() {
+            copy_dir(&from, &to)?;
+        } else {
+            std::fs::copy(&from, &to)
+                .with_context(|| format!("复制失败：{}", from.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// 调用 git（Windows 下不弹控制台）
+fn git_command(args: &[&str]) -> Result<std::process::Output> {
+    let mut cmd = std::process::Command::new("git");
+    cmd.args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.output()
+        .context("未找到 git，请先安装 Git 并加入 PATH")
+}
+
+fn truncate_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let cut: String = s.chars().take(max).collect();
+    format!("{cut}\n…（技能正文已截断）")
+}
+
+fn tail(s: &str, max: usize) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let start = chars.len().saturating_sub(max);
+    chars[start..].iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize() {
+        assert_eq!(sanitize_name("My Skill!"), "My-Skill");
+        assert_eq!(sanitize_name("  "), "skill");
+    }
+
+    #[test]
+    fn frontmatter_parse() {
+        let dir = std::env::temp_dir().join(format!("qfa-skill-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("SKILL.md"),
+            "---\nname: mesh-helper\ndescription: 网格脚本助手\n---\n正文\n",
+        )
+        .unwrap();
+        let (t, d) = read_frontmatter(&dir);
+        assert_eq!(t, "mesh-helper");
+        assert_eq!(d, "网格脚本助手");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn quickref_extracts_commands_and_limits() {
+        let text = "# 标题\n\n\
+            这是一段普通说明，不包含命令。\n\n\
+            | 名称 | 值 |\n|---|---|\n| a | b |\n\n\
+            FreeCADCmd -c geo.py\n\n\
+            gmsh mesh.geo -3 -o mesh.msh\n\n\
+            多区网格必须显式声明网格区名称。\n\n\
+            不要为了显示多个网格区而创建多个求解计算域。\n";
+        let picks = extract_key_lines(text, 4);
+        assert!(picks.iter().any(|l| l.contains("FreeCADCmd")));
+        assert!(picks.iter().any(|l| l.contains("gmsh")));
+        assert!(picks.iter().any(|l| l.contains("必须")));
+        assert!(!picks.iter().any(|l| l.starts_with('|')));
+        assert!(picks.len() <= 4);
+    }
+}

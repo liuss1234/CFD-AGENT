@@ -1,0 +1,1211 @@
+//! 工具定义与执行
+//!
+//! 模型通过 Function Calling 调用这里注册的工具，完成几何、网格、QFLUX 全流程操作。
+//! 所有文件读写限制在工作目录 / 案例目录 / 软件安装目录内。
+
+use crate::adapters::{self, QStage};
+use crate::config::Config;
+use crate::llm::ToolDef;
+use crate::process::CmdSpec;
+use crate::workflow::{Stage, Workflow};
+use anyhow::{bail, Context, Result};
+use serde_json::{json, Value};
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+/// 执行过程中回传给界面的信息
+pub enum ToolEv {
+    /// 子进程输出行
+    Log(String),
+    /// 阶段变化（用于顶部进度条）
+    Stage(String),
+}
+
+// ---------------------------------------------------------------------------
+// 交付目录结构（案例目录下固定四个子目录）
+// ---------------------------------------------------------------------------
+/// 几何：脚本与 STEP/IGES/BREP/STL 等
+pub const DIR_GEOMETRY: &str = "01_geometry";
+/// 网格：.geo 源文件与 .msh 网格
+pub const DIR_MESH: &str = "02_mesh";
+/// 工程文件：.qfx、.case 与求解工作目录
+pub const DIR_PROJECT: &str = "03_project";
+/// 求解结果：dat / plt / vtk / 残差曲线等
+pub const DIR_RESULTS: &str = "04_results";
+
+/// 所有交付子目录
+pub const CASE_SUBDIRS: [&str; 4] = [DIR_GEOMETRY, DIR_MESH, DIR_PROJECT, DIR_RESULTS];
+
+/// 案例目录内建四个交付子目录
+fn ensure_case_dirs(root: &Path) -> Result<()> {
+    for sub in CASE_SUBDIRS {
+        std::fs::create_dir_all(root.join(sub))
+            .with_context(|| format!("创建交付目录失败：{}", root.join(sub).display()))?;
+    }
+    Ok(())
+}
+
+/// 按后缀决定附件应放入的交付子目录
+pub fn dir_for_ext(ext: &str) -> &'static str {
+    match ext.to_ascii_lowercase().as_str() {
+        "step" | "stp" | "iges" | "igs" | "brep" | "stl" | "x_t" | "x_b" | "sldprt" | "catpart"
+        | "3dm" | "fcmacro" | "py" | "bas" | "swp" | "scr" | "dxf" | "dwg" | "obj" => {
+            DIR_GEOMETRY
+        }
+        "geo" | "msh" | "cgns" | "nas" | "unv" | "neu" => DIR_MESH,
+        "dat" | "res" | "plt" | "vtk" | "csv" | "tec" | "out" | "ens" | "chk" => DIR_RESULTS,
+        _ => DIR_PROJECT,
+    }
+}
+
+/// 把用户附件复制到案例目录对应子目录，返回目标路径
+pub fn import_attachment(root: &Path, src: &Path) -> Result<PathBuf> {
+    if !src.is_file() {
+        bail!("附件不存在：{}", src.display());
+    }
+    let ext = src
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let dir = root.join(dir_for_ext(&ext));
+    std::fs::create_dir_all(&dir)?;
+    let file_name = src
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "attachment".into());
+    let mut dest = dir.join(&file_name);
+    // 同名文件已存在时自动加序号，避免覆盖历史产物
+    if dest.exists() {
+        let stem = Path::new(&file_name)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "attachment".into());
+        let suffix = Path::new(&file_name)
+            .extension()
+            .map(|e| format!(".{}", e.to_string_lossy()))
+            .unwrap_or_default();
+        for i in 2..1000 {
+            let cand = dir.join(format!("{stem}-{i}{suffix}"));
+            if !cand.exists() {
+                dest = cand;
+                break;
+            }
+        }
+    }
+    std::fs::copy(src, &dest)
+        .with_context(|| format!("复制附件失败：{}", src.display()))?;
+    Ok(dest)
+}
+
+/// 把案例根目录下的散落产物归集到指定子目录（仅处理给定后缀、不递归）
+fn collect_into(root: &Path, target: &Path, exts: &[&str]) -> Vec<String> {
+    let mut moved = Vec::new();
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return moved;
+    };
+    if std::fs::create_dir_all(target).is_err() {
+        return moved;
+    }
+    for e in entries.flatten() {
+        let p = e.path();
+        if !p.is_file() {
+            continue;
+        }
+        let ext = p
+            .extension()
+            .map(|x| x.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if !exts.iter().any(|x| x.eq_ignore_ascii_case(&ext)) {
+            continue;
+        }
+        let Some(name) = p.file_name().map(|s| s.to_string_lossy().to_string()) else {
+            continue;
+        };
+        let dest = target.join(&name);
+        if dest.exists() {
+            continue;
+        }
+        // 优先重命名，跨盘等失败时回退为复制
+        if std::fs::rename(&p, &dest).is_err() {
+            if std::fs::copy(&p, &dest).is_err() {
+                continue;
+            }
+            let _ = std::fs::remove_file(&p);
+        }
+        moved.push(name);
+    }
+    moved
+}
+
+/// 把求解结果（从工程目录 / 案例根）复制到 04_results
+fn collect_results(src_dir: &Path, results: &Path) -> Vec<String> {
+    let mut copied = Vec::new();
+    let Ok(entries) = std::fs::read_dir(src_dir) else {
+        return copied;
+    };
+    if std::fs::create_dir_all(results).is_err() {
+        return copied;
+    }
+    for e in entries.flatten() {
+        let p = e.path();
+        if !p.is_file() {
+            continue;
+        }
+        let ext = p
+            .extension()
+            .map(|x| x.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if !matches!(
+            ext.as_str(),
+            "dat" | "res" | "plt" | "vtk" | "csv" | "tec" | "out" | "ens" | "chk"
+        ) {
+            continue;
+        }
+        let Some(name) = p.file_name().map(|s| s.to_string_lossy().to_string()) else {
+            continue;
+        };
+        if results.join(&name).exists() {
+            continue;
+        }
+        if std::fs::copy(&p, results.join(&name)).is_ok() {
+            copied.push(name);
+        }
+    }
+    copied
+}
+
+/// 工具执行上下文
+pub struct ToolCtx<'a> {
+    pub cfg: &'a mut Config,
+    pub wf: &'a mut Workflow,
+    pub cancel: &'a Arc<AtomicBool>,
+    pub emit: &'a mut dyn FnMut(ToolEv),
+}
+
+/// 工具结果
+pub struct ToolOut {
+    pub ok: bool,
+    pub content: String,
+}
+
+struct RunReport {
+    ok: bool,
+    content: String,
+}
+
+// ---------------------------------------------------------------------------
+// 工具 Schema
+// ---------------------------------------------------------------------------
+pub fn defs() -> Vec<ToolDef> {
+    vec![
+        ToolDef {
+            name: "configure".into(),
+            description: "修改智能体配置。只传需要修改的字段。用于设置几何工具、网格软件、QFLUX 路径/可执行文件名、核数、工作目录、LLM 提供商与模型。".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "geometry_tool": {"type": "string", "description": "几何工具名称，如 FreeCAD、SolidWorks、SpaceClaim"},
+                    "geometry_exe": {"type": "string", "description": "几何工具可执行文件完整路径或命令名"},
+                    "geometry_args": {"type": "string", "description": "几何脚本运行参数模板，占位符 {exe} {script} {case_dir}"},
+                    "mesh_tool": {"type": "string", "description": "网格软件名称，如 Gmsh、ICEM CFD、Pointwise"},
+                    "mesh_exe": {"type": "string", "description": "网格软件可执行文件完整路径或命令名"},
+                    "mesh_args": {"type": "string", "description": "网格参数模板，占位符 {exe} {input} {output} {case_dir}"},
+                    "qflux_path": {"type": "string", "description": "QFLUX 安装根目录"},
+                    "qflux_ui_to_core": {"type": "string", "description": "qfx 转 case 的可执行文件名"},
+                    "qflux_partition": {"type": "string", "description": "分区可执行文件名"},
+                    "qflux_qcore": {"type": "string", "description": "求解器可执行文件名"},
+                    "qflux_recombine": {"type": "string", "description": "结果合并可执行文件名"},
+                    "qflux_mpi": {"type": "string", "description": "MPI 启动器，如 mpiexec；留空表示串行"},
+                    "qflux_env_script": {"type": "string", "description": "加载许可证/环境变量的脚本路径（.bat/.sh）"},
+                    "cores": {"type": "integer", "description": "并行核数"},
+                    "case_dir": {"type": "string", "description": "当前案例目录"},
+                    "workspace": {"type": "string", "description": "工作目录（案例根目录）"},
+                    "llm_provider": {"type": "string", "enum": ["openai", "ollama"], "description": "模型后端"},
+                    "llm_base_url": {"type": "string", "description": "OpenAI 兼容接口 Base URL"},
+                    "llm_api_key": {"type": "string", "description": "API Key"},
+                    "llm_model": {"type": "string", "description": "当前后端的模型名"}
+                }
+            }),
+        },
+        ToolDef {
+            name: "get_state".into(),
+            description: "查看当前配置、CFD 工作流进度、案例目录文件列表和最近命令输出。执行任何操作前可先调用以确认路径。".into(),
+            parameters: json!({"type": "object", "properties": {}}),
+        },
+        ToolDef {
+            name: "create_case".into(),
+            description: "在工作目录下创建 CFD 案例目录（自动加时间前缀 YYYYMMDD-HHMM_），并切换工作流到该案例；同名案例已存在时复用原目录（续做），不会重复新建。".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {"name": {"type": "string", "description": "案例名，如 airfoil-01，不能包含路径分隔符"}},
+                "required": ["name"]
+            }),
+        },
+        ToolDef {
+            name: "write_file".into(),
+            description: "向案例目录写入文件（脚本、几何参数、网格配置等），自动创建父目录。路径相对于案例目录，或使用工作目录内的绝对路径。交付目录约定：01_geometry/ 放几何脚本与 STEP，02_mesh/ 放 .geo/.msh，03_project/ 放 .qfx/.case，04_results/ 放结果。".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "文件路径，如 geometry.py 或 mesh.geo"},
+                    "content": {"type": "string", "description": "完整文件内容"}
+                },
+                "required": ["path", "content"]
+            }),
+        },
+        ToolDef {
+            name: "read_file".into(),
+            description: "读取案例目录内的文本文件（脚本、日志、参数文件）。".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "文件路径"},
+                    "max_bytes": {"type": "integer", "description": "最大读取字节数，默认 50000"}
+                },
+                "required": ["path"]
+            }),
+        },
+        ToolDef {
+            name: "list_files".into(),
+            description: "列出案例目录（或指定子目录）中的文件与子目录，包含大小。".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {"path": {"type": "string", "description": "相对案例目录的路径，缺省为案例根目录"}}
+            }),
+        },
+        ToolDef {
+            name: "run_geometry".into(),
+            description: "运行几何建模脚本（FreeCAD 用 .py/.fcmacro，SolidWorks 用宏，自定义工具按其参数模板）。脚本需先用 write_file 写入案例目录。".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {"script": {"type": "string", "description": "脚本相对路径；留空则自动查找案例目录中的 .py/.fcmacro/.bas 文件"}}
+            }),
+        },
+        ToolDef {
+            name: "run_mesh".into(),
+            description: "运行网格划分。Gmsh 典型用法：输入 01_geometry/ 下的 .step 或 02_mesh/ 下的 .geo，输出默认 02_mesh/mesh.msh。参数由网格适配器的参数模板决定。".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "input": {"type": "string", "description": "输入文件相对路径；留空自动查找 .geo/.step/.stp/.brep/.iges"},
+                    "output": {"type": "string", "description": "输出文件相对路径，默认 mesh.msh"}
+                }
+            }),
+        },
+        ToolDef {
+            name: "qflux_run".into(),
+            description: "执行 QFLUX 阶段。stage 取值：preprocess（qfx→case）、partition（网格分区）、solve（求解）、recombine（合并结果）。必须按顺序执行；solve 可能长时间运行。".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "stage": {"type": "string", "enum": ["preprocess", "partition", "solve", "recombine"]},
+                    "case": {"type": "string", "description": "QFLUX case 名称（不含 .case 后缀），默认取案例目录名"},
+                    "qfx": {"type": "string", "description": "前处理用的 .qfx 文件相对路径；留空则自动查找"}
+                },
+                "required": ["stage"]
+            }),
+        },
+        ToolDef {
+            name: "run_command".into(),
+            description: "执行任意命令（仅在专用工具不适用时使用，如检查许可证、调用其他前后处理工具）。执行前请确认命令安全。".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "program": {"type": "string", "description": "可执行文件或命令"},
+                    "args": {"type": "array", "items": {"type": "string"}, "description": "参数列表"},
+                    "cwd": {"type": "string", "description": "工作目录，默认案例目录"}
+                },
+                "required": ["program"]
+            }),
+        },
+        ToolDef {
+            name: "stop_process".into(),
+            description: "停止当前正在运行的外部进程（几何、网格或求解）。".into(),
+            parameters: json!({"type": "object", "properties": {}}),
+        },
+        ToolDef {
+            name: "get_output".into(),
+            description: "查看最近命令的输出末尾若干行，用于检查残差、报错或网格统计。".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {"lines": {"type": "integer", "description": "行数，默认 60，最多 300"}}
+            }),
+        },
+    ]
+}
+
+// ---------------------------------------------------------------------------
+// 执行入口
+// ---------------------------------------------------------------------------
+pub fn execute(name: &str, raw_args: &str, ctx: &mut ToolCtx) -> ToolOut {
+    let args: Value = if raw_args.trim().is_empty() {
+        json!({})
+    } else {
+        match serde_json::from_str(raw_args) {
+            Ok(v) => v,
+            Err(e) => {
+                return ToolOut {
+                    ok: false,
+                    content: format!("工具参数不是合法 JSON：{e}"),
+                }
+            }
+        }
+    };
+
+    let res = match name {
+        "configure" => tool_configure(&args, ctx),
+        "get_state" => tool_get_state(ctx),
+        "create_case" => tool_create_case(&args, ctx),
+        "write_file" => tool_write_file(&args, ctx),
+        "read_file" => tool_read_file(&args, ctx),
+        "list_files" => tool_list_files(&args, ctx),
+        "run_geometry" => tool_run_geometry(&args, ctx),
+        "run_mesh" => tool_run_mesh(&args, ctx),
+        "qflux_run" => tool_qflux_run(&args, ctx),
+        "run_command" => tool_run_command(&args, ctx),
+        "stop_process" => tool_stop(ctx),
+        "get_output" => tool_get_output(&args, ctx),
+        _ => Err(anyhow::anyhow!("未知工具：{name}")),
+    };
+
+    match res {
+        Ok(s) => ToolOut {
+            ok: true,
+            content: s,
+        },
+        Err(e) => ToolOut {
+            ok: false,
+            content: format!("执行失败：{e:#}"),
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 各工具实现
+// ---------------------------------------------------------------------------
+fn tool_configure(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
+    let cfg = &mut *ctx.cfg;
+    if let Some(v) = get_str(args, "geometry_tool") {
+        cfg.geometry.name = v;
+    }
+    if let Some(v) = get_str(args, "geometry_exe") {
+        cfg.geometry.exe = v;
+    }
+    if let Some(v) = get_str(args, "geometry_args") {
+        cfg.geometry.args_template = v;
+    }
+    if let Some(v) = get_str(args, "mesh_tool") {
+        cfg.mesh.name = v;
+    }
+    if let Some(v) = get_str(args, "mesh_exe") {
+        cfg.mesh.exe = v;
+    }
+    if let Some(v) = get_str(args, "mesh_args") {
+        cfg.mesh.args_template = v;
+    }
+    if let Some(v) = get_str(args, "qflux_path") {
+        cfg.qflux.root = v;
+    }
+    if let Some(v) = get_str(args, "qflux_ui_to_core") {
+        cfg.qflux.ui_to_core = v;
+    }
+    if let Some(v) = get_str(args, "qflux_partition") {
+        cfg.qflux.partition = v;
+    }
+    if let Some(v) = get_str(args, "qflux_qcore") {
+        cfg.qflux.qcore = v;
+    }
+    if let Some(v) = get_str(args, "qflux_recombine") {
+        cfg.qflux.recombine = v;
+    }
+    if let Some(v) = get_str(args, "qflux_mpi") {
+        cfg.qflux.mpi = v;
+    }
+    if let Some(v) = get_str(args, "qflux_env_script") {
+        cfg.qflux.env_script = v;
+    }
+    if let Some(n) = args.get("cores").and_then(|v| v.as_u64()) {
+        cfg.qflux.cores = (n as u32).clamp(1, 4096);
+    }
+    if let Some(v) = get_str(args, "workspace") {
+        cfg.workspace = v;
+    }
+    if let Some(v) = get_str(args, "case_dir") {
+        ctx.wf.case_dir = v;
+    }
+    if let Some(v) = get_str(args, "llm_provider") {
+        cfg.llm.provider = match v.to_ascii_lowercase().as_str() {
+            "ollama" => crate::config::Provider::Ollama,
+            _ => crate::config::Provider::OpenAi,
+        };
+    }
+    if let Some(v) = get_str(args, "llm_base_url") {
+        match cfg.llm.provider {
+            crate::config::Provider::Ollama => cfg.llm.ollama_base_url = v,
+            crate::config::Provider::OpenAi => cfg.llm.base_url = v,
+        }
+    }
+    if let Some(v) = get_str(args, "llm_api_key") {
+        cfg.llm.api_key = v;
+    }
+    if let Some(v) = get_str(args, "llm_model") {
+        match cfg.llm.provider {
+            crate::config::Provider::Ollama => cfg.llm.ollama_model = v,
+            crate::config::Provider::OpenAi => cfg.llm.model = v,
+        }
+    }
+
+    Ok(format!("配置已更新：\n{}", cfg.summary()))
+}
+
+fn tool_get_state(ctx: &mut ToolCtx) -> Result<String> {
+    let case_root = case_root(ctx);
+    let mut out = String::new();
+    out.push_str("# 当前配置\n");
+    out.push_str(&ctx.cfg.summary());
+    out.push_str("\n\n# 工作流状态\n");
+    out.push_str(&ctx.wf.status_text());
+    out.push_str("\n\n# 最近步骤\n");
+    out.push_str(&ctx.wf.steps_text());
+    out.push_str("\n\n# 案例目录文件\n");
+    if case_root.is_dir() {
+        out.push_str(&format!("{}\n", case_root.display()));
+        out.push_str(&list_dir_text(&case_root, 60));
+    } else {
+        out.push_str(&format!("目录不存在：{}\n", case_root.display()));
+    }
+    let tail = ctx.wf.tail(30);
+    if !tail.trim().is_empty() {
+        out.push_str("\n# 最近输出\n");
+        out.push_str(&tail);
+        out.push('\n');
+    }
+    Ok(cap(out, 6000))
+}
+
+fn tool_create_case(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
+    let name = get_str(args, "name").ok_or_else(|| anyhow::anyhow!("缺少参数 name"))?;
+    if name.contains('/') || name.contains('\\') || name.contains("..") {
+        bail!("案例名不能包含路径分隔符：{name}");
+    }
+    let base = PathBuf::from(ctx.cfg.workspace.trim());
+    if ctx.cfg.workspace.trim().is_empty() {
+        bail!("未配置工作目录");
+    }
+    // 新案例目录自动加时间前缀（YYYYMMDD-HHMM_），同名已有案例则复用原目录
+    let (dir, created) = crate::store::prepare_case(&base, &name);
+    std::fs::create_dir_all(&dir)?;
+    ensure_case_dirs(&dir)?;
+    crate::store::ensure_agent_dir(&dir)?;
+    ctx.wf.reset(dir.to_string_lossy().to_string());
+    let _ = (ctx.emit)(ToolEv::Stage(Stage::Idle.label().to_string()));
+    let head = if created {
+        "案例已创建"
+    } else {
+        "复用已有案例目录（续做）"
+    };
+    Ok(format!(
+        "{head}：{}\n交付目录已就绪：\n{}\n智能体记录目录：{}/（session.jsonl / case_state.json / summary.md）\n工作流已切换到该案例。",
+        dir.display(),
+        CASE_SUBDIRS
+            .iter()
+            .map(|s| format!("- {s}/"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        crate::store::DIR_AGENT
+    ))
+}
+
+fn tool_write_file(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
+    let path = get_str(args, "path").ok_or_else(|| anyhow::anyhow!("缺少参数 path"))?;
+    let content = args
+        .get("content")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow::anyhow!("缺少参数 content"))?;
+    let full = resolve_path(ctx, &path)?;
+    if let Some(parent) = full.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&full, content)?;
+    Ok(format!(
+        "已写入 {}（{} 字节）",
+        full.display(),
+        content.as_bytes().len()
+    ))
+}
+
+fn tool_read_file(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
+    let path = get_str(args, "path").ok_or_else(|| anyhow::anyhow!("缺少参数 path"))?;
+    let max = args
+        .get("max_bytes")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(50_000)
+        .min(500_000) as usize;
+    let full = resolve_path(ctx, &path)?;
+    let bytes = std::fs::read(&full)?;
+    let slice = &bytes[..bytes.len().min(max)];
+    let text = String::from_utf8_lossy(slice).to_string();
+    let suffix = if bytes.len() > max { "\n…（已截断）" } else { "" };
+    Ok(format!("文件：{}\n{}\n{}", full.display(), text, suffix))
+}
+
+fn tool_list_files(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
+    let root = case_root(ctx);
+    let dir = match get_str(args, "path") {
+        Some(p) => resolve_path(ctx, &p)?,
+        None => root,
+    };
+    if !dir.is_dir() {
+        bail!("目录不存在：{}", dir.display());
+    }
+    Ok(format!("{}\n{}", dir.display(), list_dir_text(&dir, 100)))
+}
+
+fn tool_run_geometry(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
+    let root = case_root(ctx);
+    let script = match get_str(args, "script") {
+        Some(p) => resolve_path(ctx, &p)?,
+        None => find_first_in_dirs(
+            &root,
+            &[DIR_GEOMETRY],
+            &["py", "fcmacro", "bas", "swp", "scr"],
+        )
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "案例目录中没有可运行的几何脚本，请先用 write_file 写入 {DIR_GEOMETRY}/"
+            )
+        })?,
+    };
+    if !script.is_file() {
+        bail!("脚本不存在：{}", script.display());
+    }
+    let spec = adapters::geometry_cmd(ctx.cfg, &root, &script)?;
+    let mut rep = run_and_report(ctx, &spec, "几何建模", Stage::Geometry)?;
+    if rep.ok {
+        ctx.wf.geometry_done = true;
+        if ctx.wf.stage == Stage::Failed {
+            ctx.wf.stage = Stage::Geometry;
+        }
+        // 几何工具可能把 STEP 导出到案例根目录，统一归集到 01_geometry
+        let moved = collect_into(
+            &root,
+            &root.join(DIR_GEOMETRY),
+            &["step", "stp", "iges", "igs", "brep", "stl", "x_t", "x_b"],
+        );
+        if !moved.is_empty() {
+            rep.content.push_str(&format!(
+                "\n已归集几何产物到 {DIR_GEOMETRY}/：{}",
+                moved.join("、")
+            ));
+        }
+    }
+    Ok(rep.content)
+}
+
+fn tool_run_mesh(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
+    let root = case_root(ctx);
+    let input = match get_str(args, "input") {
+        Some(p) => resolve_path(ctx, &p)?,
+        None => find_first_in_dirs(
+            &root,
+            &[DIR_GEOMETRY, DIR_MESH],
+            &["geo", "step", "stp", "brep", "iges", "igs", "msh"],
+        )
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "未找到网格输入文件（{DIR_GEOMETRY}/ 下无 .step/.iges，且无 .geo），请先完成几何或指定 input"
+            )
+        })?,
+    };
+    if !input.is_file() {
+        bail!("网格输入文件不存在：{}", input.display());
+    }
+    let output = match get_str(args, "output") {
+        Some(p) => resolve_path(ctx, &p)?,
+        None => root.join(DIR_MESH).join("mesh.msh"),
+    };
+    if let Some(parent) = output.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let spec = adapters::mesh_cmd(ctx.cfg, &root, &input, &output)?;
+    let mut rep = run_and_report(ctx, &spec, "网格划分", Stage::Mesh)?;
+    if rep.ok {
+        ctx.wf.mesh_done = true;
+        if ctx.wf.stage == Stage::Failed {
+            ctx.wf.stage = Stage::Mesh;
+        }
+        rep.content.push_str(&format!(
+            "\n网格输出：{}",
+            output
+                .strip_prefix(&root)
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| output.display().to_string())
+        ));
+    }
+    Ok(rep.content)
+}
+
+fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
+    let stage_s = get_str(args, "stage").ok_or_else(|| anyhow::anyhow!("缺少参数 stage"))?;
+    let stage = QStage::parse(&stage_s)
+        .ok_or_else(|| anyhow::anyhow!("stage 必须是 preprocess / partition / solve / recombine"))?;
+    let root = case_root(ctx);
+    if !root.is_dir() {
+        bail!("案例目录不存在：{}", root.display());
+    }
+    let case_name = match get_str(args, "case") {
+        Some(c) => c.trim_end_matches(".case").to_string(),
+        None => root
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "case".into()),
+    };
+    let qfx = if stage == QStage::Preprocess {
+        match get_str(args, "qfx") {
+            Some(p) => Some(resolve_path(ctx, &p)?),
+            None => adapters::find_first(&root.join(DIR_PROJECT), &["qfx"])
+                .or_else(|| adapters::find_first(&root, &["qfx"])),
+        }
+    } else {
+        None
+    };
+    if stage == QStage::Preprocess && qfx.is_none() {
+        bail!(
+            "没有 .qfx 工程文件，请把工程文件放到 {DIR_PROJECT}/ 或指定 qfx 参数"
+        );
+    }
+
+    // 工程文件与 QFLUX case 统一在 03_project 目录中运行
+    let project = root.join(DIR_PROJECT);
+    let cwd = if project.is_dir() {
+        project.clone()
+    } else {
+        root.clone()
+    };
+    let spec = adapters::qflux_cmd(ctx.cfg, stage, &cwd, &case_name, qfx.as_deref())?;
+    let (title, ui_stage) = match stage {
+        QStage::Preprocess => ("前处理（uiToCore）", Stage::Preprocess),
+        QStage::Partition => ("网格分区", Stage::Partition),
+        QStage::Solve => ("QFLUX 求解", Stage::Solve),
+        QStage::Recombine => ("结果合并", Stage::Post),
+    };
+    let mut rep = run_and_report(ctx, &spec, title, ui_stage)?;
+    if rep.ok {
+        match stage {
+            QStage::Preprocess => {
+                ctx.wf.preprocess_done = true;
+                ctx.wf.stage = Stage::Preprocess;
+            }
+            QStage::Partition => {
+                ctx.wf.partition_done = true;
+                ctx.wf.stage = Stage::Partition;
+            }
+            QStage::Solve => {
+                ctx.wf.solve_done = true;
+                ctx.wf.stage = Stage::Post;
+            }
+            QStage::Recombine => {
+                ctx.wf.post_done = true;
+                ctx.wf.stage = Stage::Done;
+            }
+        }
+        let _ = (ctx.emit)(ToolEv::Stage(ctx.wf.stage.label().to_string()));
+        // 求解 / 合并完成后，把结果文件复制到 04_results 作为交付物
+        if matches!(stage, QStage::Solve | QStage::Recombine) {
+            let results = root.join(DIR_RESULTS);
+            let copied = collect_results(&cwd, &results);
+            if !copied.is_empty() {
+                let mut shown = copied.clone();
+                shown.truncate(8);
+                rep.content.push_str(&format!(
+                    "\n已归档结果到 {DIR_RESULTS}/：{}{}",
+                    shown.join("、"),
+                    if copied.len() > shown.len() {
+                        format!(" 等 {} 个文件", copied.len())
+                    } else {
+                        String::new()
+                    }
+                ));
+            }
+        }
+    }
+    Ok(rep.content)
+}
+
+fn tool_run_command(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
+    let program = get_str(args, "program").ok_or_else(|| anyhow::anyhow!("缺少参数 program"))?;
+    if is_dangerous(&program, args) {
+        bail!("命令被安全策略拦截：{program}");
+    }
+    let mut parts: Vec<String> = args
+        .get("args")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    // 兼容模型把参数写成单个字符串的情况
+    if let Some(s) = args.get("args").and_then(|v| v.as_str()) {
+        parts = adapters::split_args(s);
+    }
+    let cwd = match get_str(args, "cwd") {
+        Some(p) => Some(resolve_path(ctx, &p)?),
+        None => {
+            let r = case_root(ctx);
+            if r.is_dir() {
+                Some(r)
+            } else {
+                None
+            }
+        }
+    };
+    let spec = CmdSpec {
+        program,
+        args: parts,
+        cwd,
+        env: Vec::new(),
+    };
+    // 通用命令（如直接跑 python 脚本）也要推进进度条：按程序/参数特征推断环节
+    if let Some(st) = infer_stage(&spec.program, &spec.args) {
+        if stage_rank(ctx.wf.stage) < stage_rank(st) {
+            ctx.wf.stage = st;
+        }
+    }
+    let cur_stage = ctx.wf.stage;
+    let rep = run_and_report(ctx, &spec, "执行命令", cur_stage)?;
+    Ok(rep.content)
+}
+
+/// 按命令特征推断所处环节（用于 run_command，避免进度条长期停在「待开始」）
+fn infer_stage(program: &str, args: &[String]) -> Option<Stage> {
+    let joined = format!("{} {}", program, args.join(" ")).to_lowercase();
+    let stage = if joined.contains("gmsh") {
+        Stage::Mesh
+    } else if joined.contains("freecad") || joined.contains(".fcmacro") {
+        Stage::Geometry
+    } else if joined.contains("qsolver") || joined.contains("qcore") {
+        Stage::Solve
+    } else if joined.contains("uitocore") {
+        Stage::Preprocess
+    } else if joined.contains("partition") {
+        Stage::Partition
+    } else if joined.contains("recombine") {
+        Stage::Post
+    } else if joined.contains("mesh.py") || joined.contains("mesh.geo") {
+        Stage::Mesh
+    } else if joined.contains("solve.py") || joined.contains("qsolver") {
+        Stage::Solve
+    } else if joined.contains("geometry.py") || joined.contains("geo.py") {
+        Stage::Geometry
+    } else {
+        return None;
+    };
+    Some(stage)
+}
+
+/// 环节序号（用于「只前进不后退」的推进判断）
+fn stage_rank(s: Stage) -> u8 {
+    match s {
+        Stage::Idle => 0,
+        Stage::Geometry => 1,
+        Stage::Mesh => 2,
+        Stage::Preprocess => 3,
+        Stage::Partition => 4,
+        Stage::Solve => 5,
+        Stage::Post => 6,
+        Stage::Done => 7,
+        Stage::Failed => 0,
+    }
+}
+
+fn tool_stop(ctx: &mut ToolCtx) -> Result<String> {
+    ctx.cancel.store(true, Ordering::SeqCst);
+    Ok("已发送停止信号，当前外部进程将被结束。".into())
+}
+
+fn tool_get_output(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
+    let n = args
+        .get("lines")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(60)
+        .clamp(1, 300) as usize;
+    let tail = ctx.wf.tail(n);
+    if tail.trim().is_empty() {
+        Ok("（暂无输出）".into())
+    } else {
+        Ok(cap(tail, 8000))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 命令执行与日志
+// ---------------------------------------------------------------------------
+fn run_and_report(
+    ctx: &mut ToolCtx,
+    spec: &CmdSpec,
+    title: &str,
+    stage: Stage,
+) -> Result<RunReport> {
+    let idx = ctx.wf.begin_step(stage, title.to_string());
+    let _ = (ctx.emit)(ToolEv::Stage(stage.label().to_string()));
+    ctx.cancel.store(false, Ordering::SeqCst);
+
+    ctx.wf.push_log(&format!("$ {}", spec.display()));
+    let log_path = match log_file_path(ctx) {
+        Some(p) => p,
+        None => PathBuf::new(),
+    };
+    let mut log_file = if log_path.as_os_str().is_empty() {
+        None
+    } else {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+            .ok()
+    };
+    if let Some(f) = &mut log_file {
+        let _ = writeln!(f, "\n===== {} | {} =====", title, spec.display());
+    }
+
+    let cancel = Arc::clone(ctx.cancel);
+    let wf = &mut *ctx.wf;
+    let emit = &mut *ctx.emit;
+    let outcome = crate::process::run(spec, &cancel, |is_err, line| {
+        wf.push_log(line);
+        emit(ToolEv::Log(line.to_string()));
+        if let Some(f) = &mut log_file {
+            let prefix = if is_err { "!" } else { "" };
+            let _ = writeln!(f, "{prefix}{line}");
+        }
+    })?;
+
+    let ok = outcome.success;
+    let code_text = if outcome.cancelled {
+        "已取消".to_string()
+    } else {
+        match outcome.code {
+            Some(c) => format!("退出码 {c}"),
+            None => "无退出码".to_string(),
+        }
+    };
+
+    // 汇总输出末尾，供模型判读
+    let tail_start = outcome.tail.len().saturating_sub(40);
+    let tail = outcome.tail[tail_start..].join("\n");
+    let mut content = format!(
+        "命令：{}\n结果：{}\n输出行数：{}\n--- 输出末尾 ---\n{}",
+        spec.display(),
+        code_text,
+        outcome.total_lines,
+        if tail.trim().is_empty() {
+            "（无输出）".to_string()
+        } else {
+            tail
+        }
+    );
+    if !ok && !outcome.cancelled {
+        content.push_str("\n提示：请检查路径、许可证/环境脚本，或改用配置项修正后重试。");
+    }
+    content = cap(content, 5000);
+
+    let note = format!("{}，{}", code_text, format!("共 {} 行", outcome.total_lines));
+    ctx.wf.end_step(idx, ok, note);
+    Ok(RunReport { ok, content })
+}
+
+fn log_file_path(ctx: &ToolCtx) -> Option<PathBuf> {
+    let root = case_root(ctx);
+    if root.as_os_str().is_empty() {
+        return None;
+    }
+    let dir = root.join("logs");
+    std::fs::create_dir_all(&dir).ok()?;
+    let name = format!("agent-{}.log", chrono::Local::now().format("%Y%m%d-%H%M%S"));
+    Some(dir.join(name))
+}
+
+// ---------------------------------------------------------------------------
+// 路径与文本工具
+// ---------------------------------------------------------------------------
+fn case_root(ctx: &ToolCtx) -> PathBuf {
+    if !ctx.wf.case_dir.trim().is_empty() {
+        PathBuf::from(ctx.wf.case_dir.trim())
+    } else if !ctx.cfg.workspace.trim().is_empty() {
+        PathBuf::from(ctx.cfg.workspace.trim())
+    } else {
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    }
+}
+
+/// 按子目录优先级查找指定后缀的文件（先查子目录，再查案例根目录）
+fn find_first_in_dirs(root: &Path, dirs: &[&str], exts: &[&str]) -> Option<PathBuf> {
+    for d in dirs {
+        if let Some(p) = adapters::find_first(&root.join(d), exts) {
+            return Some(p);
+        }
+    }
+    adapters::find_first(root, exts)
+}
+
+/// 解析并校验路径，只允许工作目录/案例目录内
+fn resolve_path(ctx: &ToolCtx, p: &str) -> Result<PathBuf> {
+    let raw = PathBuf::from(p);
+    let base = case_root(ctx);
+    let joined = if raw.is_absolute() { raw } else { base.join(raw) };
+    let norm = normalize(&joined);
+    let mut allowed: Vec<PathBuf> = Vec::new();
+    if !ctx.cfg.workspace.trim().is_empty() {
+        allowed.push(normalize(Path::new(ctx.cfg.workspace.trim())));
+    }
+    if !ctx.wf.case_dir.trim().is_empty() {
+        allowed.push(normalize(Path::new(ctx.wf.case_dir.trim())));
+    }
+    // 软件安装目录：允许读取 QFLUX、几何/网格工具与技能目录
+    allowed.extend(installed_dirs(ctx.cfg));
+    if allowed.is_empty() || allowed.iter().any(|r| norm.starts_with(r)) {
+        Ok(norm)
+    } else {
+        bail!(
+            "路径超出允许范围（仅限案例目录与软件安装目录）：{}",
+            norm.display()
+        )
+    }
+}
+
+/// 软件安装目录清单（QFLUX 根目录、几何/网格程序所在目录、技能目录）
+fn installed_dirs(cfg: &Config) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    let mut push_dir = |p: &str| {
+        let t = p.trim();
+        if t.is_empty() {
+            return;
+        }
+        let pb = PathBuf::from(t);
+        // 只填了程序名（走 PATH 查找）时没有安装目录可放行
+        if !pb.is_absolute() {
+            return;
+        }
+        let dir = if pb.is_dir() {
+            pb
+        } else {
+            match pb.parent() {
+                Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+                _ => return,
+            }
+        };
+        out.push(normalize(&dir));
+    };
+    push_dir(&cfg.qflux.root);
+    push_dir(&cfg.geometry.exe);
+    push_dir(&cfg.mesh.exe);
+    push_dir(&crate::skill::skills_root().to_string_lossy());
+    out
+}
+
+/// 词法归一化：处理 . 与 ..，不要求路径已存在
+fn normalize(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn list_dir_text(dir: &Path, limit: usize) -> String {
+    let mut entries: Vec<(String, bool, u64)> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            let is_dir = p.is_dir();
+            let size = e.metadata().map(|m| m.len()).unwrap_or(0);
+            entries.push((e.file_name().to_string_lossy().to_string(), is_dir, size));
+        }
+    }
+    entries.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let mut lines = Vec::new();
+    for (name, is_dir, size) in entries.into_iter().take(limit) {
+        if is_dir {
+            lines.push(format!("[DIR]  {name}/"));
+        } else {
+            lines.push(format!("{:<10} {name}", human_size(size)));
+        }
+    }
+    if lines.is_empty() {
+        "（空目录）".to_string()
+    } else {
+        lines.join("\n")
+    }
+}
+
+fn human_size(n: u64) -> String {
+    if n >= 1 << 30 {
+        format!("{:.1}G", n as f64 / (1u64 << 30) as f64)
+    } else if n >= 1 << 20 {
+        format!("{:.1}M", n as f64 / (1u64 << 20) as f64)
+    } else if n >= 1 << 10 {
+        format!("{:.1}K", n as f64 / (1u64 << 10) as f64)
+    } else {
+        format!("{n}B")
+    }
+}
+
+fn get_str(v: &Value, key: &str) -> Option<String> {
+    v.get(key)
+        .and_then(|x| x.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// 危险命令黑名单（防误触破坏系统）
+fn is_dangerous(program: &str, args: &Value) -> bool {
+    let p = program.to_ascii_lowercase();
+    let bad_programs = ["format", "diskpart", "shutdown", "reboot", "mkfs"];
+    if bad_programs.contains(&p.as_str()) {
+        return true;
+    }
+    let text = args.to_string().to_ascii_lowercase();
+    let bad_patterns = [
+        "format c:",
+        "del /s",
+        "rd /s",
+        "rm -rf /",
+        "rm -rf c:",
+        "shutdown /",
+        "mkfs.",
+    ];
+    bad_patterns.iter().any(|b| text.contains(b))
+}
+
+fn cap(mut s: String, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s;
+    }
+    s = s.chars().take(max).collect();
+    s.push_str("\n…（已截断）");
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    fn ctx_setup() -> (Config, Workflow, Arc<AtomicBool>) {
+        let dir = std::env::temp_dir().join(format!("qfa-tools-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cfg = Config::default();
+        cfg.workspace = dir.to_string_lossy().to_string();
+        let mut wf = Workflow::default();
+        wf.reset(dir.to_string_lossy().to_string());
+        (cfg, wf, Arc::new(AtomicBool::new(false)))
+    }
+
+    #[test]
+    fn write_and_read_within_workspace() {
+        let (mut cfg, mut wf, cancel) = ctx_setup();
+        let mut emit = |_e: ToolEv| {};
+        let mut ctx = ToolCtx {
+            cfg: &mut cfg,
+            wf: &mut wf,
+            cancel: &cancel,
+            emit: &mut emit,
+        };
+        let out = execute(
+            "write_file",
+            r#"{"path":"geo.py","content":"print(1)"}"#,
+            &mut ctx,
+        );
+        assert!(out.ok, "{}", out.content);
+        let out = execute("read_file", r#"{"path":"geo.py"}"#, &mut ctx);
+        assert!(out.ok);
+        assert!(out.content.contains("print(1)"));
+    }
+
+    #[test]
+    fn rejects_escape_paths() {
+        let (mut cfg, mut wf, cancel) = ctx_setup();
+        let mut emit = |_e: ToolEv| {};
+        let mut ctx = ToolCtx {
+            cfg: &mut cfg,
+            wf: &mut wf,
+            cancel: &cancel,
+            emit: &mut emit,
+        };
+        let out = execute(
+            "write_file",
+            r#"{"path":"../../evil.txt","content":"x"}"#,
+            &mut ctx,
+        );
+        assert!(!out.ok);
+    }
+
+    #[test]
+    fn configure_updates_fields() {
+        let (mut cfg, mut wf, cancel) = ctx_setup();
+        let mut emit = |_e: ToolEv| {};
+        let mut ctx = ToolCtx {
+            cfg: &mut cfg,
+            wf: &mut wf,
+            cancel: &cancel,
+            emit: &mut emit,
+        };
+        let out = execute(
+            "configure",
+            r#"{"qflux_path":"D:/QFLUX","cores":128,"mesh_exe":"gmsh"}"#,
+            &mut ctx,
+        );
+        assert!(out.ok, "{}", out.content);
+        assert_eq!(ctx.cfg.qflux.root, "D:/QFLUX");
+        assert_eq!(ctx.cfg.qflux.cores, 128);
+    }
+
+    /// 附件按后缀归入对应交付子目录（STEP→01_geometry、msh→02_mesh、qfx→03_project、dat→04_results）
+    #[test]
+    fn attachment_lands_in_delivery_subdir() {
+        let src_dir = std::env::temp_dir().join(format!("qfa-attach-src-{}", std::process::id()));
+        std::fs::create_dir_all(&src_dir).unwrap();
+        let root = std::env::temp_dir().join(format!("qfa-attach-case-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let cases = [
+            ("wing.step", DIR_GEOMETRY),
+            ("fluid.msh", DIR_MESH),
+            ("case.qfx", DIR_PROJECT),
+            ("residual.dat", DIR_RESULTS),
+        ];
+        for (name, want) in cases {
+            let src = src_dir.join(name);
+            std::fs::write(&src, b"demo").unwrap();
+            let dest = import_attachment(&root, &src).unwrap();
+            assert!(
+                dest.starts_with(root.join(want)),
+                "{name} 应归入 {want}，实际 {}",
+                dest.display()
+            );
+            assert!(dest.is_file());
+        }
+
+        // 同名文件重复导入时自动加序号，不覆盖
+        let src = src_dir.join("wing.step");
+        let first = import_attachment(&root, &src).unwrap();
+        let second = import_attachment(&root, &src).unwrap();
+        assert_ne!(first, second);
+        assert!(first.file_name().unwrap().to_string_lossy().contains("wing-2"));
+        assert!(second.file_name().unwrap().to_string_lossy().contains("wing-3"));
+
+        let _ = std::fs::remove_dir_all(&src_dir);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
