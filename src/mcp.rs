@@ -383,7 +383,8 @@ impl McpRegistry {
         self.clients.iter().flat_map(|c| c.defs.clone()).collect()
     }
 
-    /// 工具总数
+    /// 工具总数（状态栏展示用）
+    #[allow(dead_code)]
     pub fn tool_count(&self) -> usize {
         self.clients.iter().map(|c| c.defs.len()).sum()
     }

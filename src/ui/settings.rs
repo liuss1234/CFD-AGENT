@@ -1,0 +1,395 @@
+//! 设置页（模型 · 工具 · 扩展）。
+//!
+//! 拆分自 `ui.rs`，仅做位置搬移，行为保持不变。
+
+use super::*;
+use super::widgets::*;
+
+impl App {
+    pub(super) fn settings_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let pal = self.pal;
+        let mut save = false;
+        let mut back = false;
+        let mut test = false;
+
+        // 顶部固定操作栏：保存/取消始终可见，不随长内容滚走
+        ui.horizontal(|ui| {
+            ui.add_space(2.0);
+            ui.label(RichText::new("设置").size(14.0).strong().color(pal.text));
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("模型 · 工具 · 扩展")
+                    .size(9.5)
+                    .color(pal.muted),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new("保存").size(11.0).strong().color(pal.on_accent),
+                        )
+                        .fill(pal.accent)
+                        .corner_radius(8)
+                        .min_size(Vec2::new(62.0, 24.0)),
+                    )
+                    .clicked()
+                {
+                    save = true;
+                }
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new("取消").size(11.0).color(pal.muted))
+                            .fill(pal.card)
+                            .stroke(Stroke::new(1.0_f32, pal.stroke))
+                            .corner_radius(8)
+                            .min_size(Vec2::new(54.0, 24.0)),
+                    )
+                    .clicked()
+                {
+                    back = true;
+                }
+            });
+        });
+        ui.add_space(5.0);
+        let (hline_rect, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), egui::Sense::hover());
+        ui.painter().hline(
+            hline_rect.x_range(),
+            hline_rect.center().y,
+            Stroke::new(1.0_f32, pal.stroke),
+        );
+        ui.add_space(8.0);
+
+        let height = (ui.available_height() - 6.0).max(120.0);
+        ScrollArea::vertical()
+            .drag_to_scroll(false)
+            .max_height(height)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                egui::Frame::default()
+                    .fill(pal.card)
+                    .stroke(Stroke::new(1.0_f32, pal.stroke))
+                    .corner_radius(8)
+                    .inner_margin(Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                section(ui, "界面风格", pal);
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut self.draft.theme, Theme::Dark, Theme::Dark.label());
+                    ui.radio_value(&mut self.draft.theme, Theme::Qflux, Theme::Qflux.label());
+                });
+                ui.checkbox(
+                    &mut self.draft.show_process,
+                    RichText::new("对话区展示中间过程").size(11.0),
+                );
+
+                section(ui, "AI 引擎", pal);
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut self.draft.llm.provider, Provider::OpenAi, "OpenAI 兼容");
+                    ui.radio_value(&mut self.draft.llm.provider, Provider::Ollama, "Ollama 本地");
+                });
+                match self.draft.llm.provider {
+                    Provider::OpenAi => {
+                        labeled(
+                            ui,
+                            "Base URL",
+                            &mut self.draft.llm.base_url,
+                            "https://api.deepseek.com/v1",
+                            pal,
+                        );
+                        // 密钥默认掩码显示，点「显示」才临时明文展示
+                        ui.horizontal(|ui| {
+                            ui.add_sized(
+                                [82.0, 20.0],
+                                egui::Label::new(
+                                    RichText::new("API Key").size(10.0).color(pal.muted),
+                                ),
+                            );
+                            let w = (ui.available_width() - 42.0).max(80.0);
+                            ui.add(
+                                TextEdit::singleline(&mut self.draft.llm.api_key)
+                                    .password(!self.key_visible)
+                                    .hint_text(RichText::new("sk-...").color(hint_color(pal)))
+                                    .font(egui::TextStyle::Monospace)
+                                    .desired_width(w),
+                            );
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(if self.key_visible {
+                                            "隐藏"
+                                        } else {
+                                            "显示"
+                                        })
+                                        .size(9.0)
+                                        .color(pal.muted),
+                                    )
+                                    .fill(Color32::TRANSPARENT)
+                                    .stroke(Stroke::NONE),
+                                )
+                                .clicked()
+                            {
+                                self.key_visible = !self.key_visible;
+                            }
+                        });
+                        model_row(
+                            ui,
+                            "模型",
+                            &mut self.draft.llm.model,
+                            &MODEL_PRESETS,
+                            pal,
+                        );
+                    }
+                    Provider::Ollama => {
+                        labeled(
+                            ui,
+                            "服务地址",
+                            &mut self.draft.llm.ollama_base_url,
+                            "http://127.0.0.1:11434",
+                            pal,
+                        );
+                        labeled(ui, "模型", &mut self.draft.llm.ollama_model, "qwen2.5:7b", pal);
+                        ui.label(
+                            RichText::new(
+                                "需先启动 ollama serve，并已 ollama pull 该模型（需支持工具调用）",
+                            )
+                            .size(9.5)
+                            .color(pal.muted),
+                        );
+                    }
+                }
+                // 用「严谨 / 平衡 / 灵活」替代温度数值，避免滚动误改与术语困惑
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [82.0, 20.0],
+                        egui::Label::new(
+                            RichText::new("回答风格").size(10.0).color(pal.muted),
+                        ),
+                    );
+                    let cur = if self.draft.llm.temperature < 0.25 {
+                        0
+                    } else if self.draft.llm.temperature < 0.6 {
+                        1
+                    } else {
+                        2
+                    };
+                    for (i, (label, value)) in
+                        [("严谨", 0.1_f32), ("平衡", 0.4), ("灵活", 0.8)].iter().enumerate()
+                    {
+                        let active = cur == i;
+                        let btn = egui::Button::new(
+                            RichText::new(*label).size(10.0).color(if active {
+                                pal.accent
+                            } else {
+                                pal.muted
+                            }),
+                        )
+                        .fill(if active {
+                            pal.accent_soft
+                        } else {
+                            Color32::TRANSPARENT
+                        })
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if active {
+                                pal.accent.gamma_multiply(0.4)
+                            } else {
+                                pal.stroke
+                            },
+                        ))
+                        .corner_radius(6)
+                        .min_size(Vec2::new(0.0, 20.0));
+                        if ui.add(btn).clicked() {
+                            self.draft.llm.temperature = *value;
+                        }
+                    }
+                    if ui.small_button("测试连接").clicked() {
+                        test = true;
+                    }
+                });
+
+                section(ui, "几何工具", pal);
+                if path_row(
+                    ui,
+                    "安装路径",
+                    &mut self.draft.geometry.exe,
+                    PickMode::File,
+                    pal,
+                ) {
+                    self.link_geometry();
+                }
+
+                section(ui, "网格软件", pal);
+                if path_row(
+                    ui,
+                    "安装路径",
+                    &mut self.draft.mesh.exe,
+                    PickMode::File,
+                    pal,
+                ) {
+                    self.link_mesh();
+                }
+
+                section(ui, "QFLUX", pal);
+                if path_row(
+                    ui,
+                    "安装根目录",
+                    &mut self.draft.qflux.root,
+                    PickMode::Folder,
+                    pal,
+                ) {
+                    self.link_qflux();
+                }
+                ui.label(
+                    RichText::new("选定安装目录后自动识别所需可执行文件，无需逐项填写")
+                        .size(9.0)
+                        .color(pal.muted),
+                );
+
+                section(ui, "工作目录", pal);
+                path_row(ui, "案例根目录", &mut self.draft.workspace, PickMode::Folder, pal);
+
+                // ---------------- 技能 & MCP 扩展 ----------------
+                section(ui, "技能与 MCP", pal);
+                ui.horizontal(|ui| {
+                    if tab_label(ui, "技能", self.ext_tab == ExtTab::Skills, pal) {
+                        self.ext_tab = ExtTab::Skills;
+                    }
+                    if tab_label(ui, "MCP", self.ext_tab == ExtTab::Mcp, pal) {
+                        self.ext_tab = ExtTab::Mcp;
+                    }
+                });
+                ui.add_space(6.0);
+                if self.ext_tab == ExtTab::Skills {
+                let mut any = false;
+                let mut toggle_skill: Option<(String, bool)> = None;
+                for meta in self.skills.clone() {
+                    any = true;
+                    let title = if meta.title.trim().is_empty() {
+                        meta.name.clone()
+                    } else {
+                        meta.title.clone()
+                    };
+                    let enabled = self
+                        .draft
+                        .enabled_skills
+                        .iter()
+                        .any(|n| n == &meta.name);
+                    egui::Frame::default()
+                        .fill(pal.card)
+                        .stroke(Stroke::new(1.0_f32, pal.stroke))
+                        .corner_radius(8)
+                        .inner_margin(Margin::symmetric(10, 6))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&title).size(11.5).color(pal.text));
+                                ui.with_layout(
+                                    Layout::right_to_left(Align::Center),
+                                    |ui| {
+                                        if switch(ui, enabled, pal).clicked() {
+                                            toggle_skill =
+                                                Some((meta.name.clone(), !enabled));
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                    ui.add_space(5.0);
+                }
+                if !any {
+                    empty_hint(
+                        ui,
+                        "暂无已安装的技能",
+                        "技能由 AI 自动部署，部署后会在此列出",
+                        pal,
+                    );
+                }
+                if let Some((name, on)) = toggle_skill {
+                    if on {
+                        if !self.draft.enabled_skills.iter().any(|x| x == &name) {
+                            self.draft.enabled_skills.push(name);
+                        }
+                    } else {
+                        self.draft.enabled_skills.retain(|x| x != &name);
+                    }
+                }
+                } else {
+                    let mut any = false;
+                    let mut toggle_mcp: Option<(usize, bool)> = None;
+                    for idx in 0..self.draft.mcp_servers.len() {
+                        let name = {
+                            let s = &self.draft.mcp_servers[idx];
+                            if s.name.trim().is_empty() {
+                                format!("MCP {}", idx + 1)
+                            } else {
+                                s.name.clone()
+                            }
+                        };
+                        let enabled = self.draft.mcp_servers[idx].enabled;
+                        any = true;
+                        egui::Frame::default()
+                            .fill(pal.card)
+                            .stroke(Stroke::new(1.0_f32, pal.stroke))
+                            .corner_radius(8)
+                            .inner_margin(Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(&name).size(11.5).color(pal.text));
+                                    ui.with_layout(
+                                        Layout::right_to_left(Align::Center),
+                                        |ui| {
+                                            if switch(ui, enabled, pal).clicked() {
+                                                toggle_mcp = Some((idx, !enabled));
+                                            }
+                                        },
+                                    );
+                                });
+                            });
+                        ui.add_space(5.0);
+                    }
+                    if !any {
+                        empty_hint(
+                            ui,
+                            "暂无已安装的 MCP",
+                            "MCP 工具由 AI 自动接入，接入后会在此列出",
+                            pal,
+                        );
+                    }
+                    if let Some((i, on)) = toggle_mcp {
+                        self.draft.mcp_servers[i].enabled = on;
+                    }
+                }
+
+                ui.add_space(8.0);
+                    });
+            });
+
+        if test {
+            let cfg = self.draft.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.test_rx = Some(rx);
+            std::thread::spawn(move || {
+                let r = crate::llm::test_connection(&cfg.llm).map_err(|e| format!("{e:#}"));
+                let _ = tx.send(r);
+            });
+            self.toast("正在测试连接…".into(), false);
+        }
+        if save {
+            self.cfg = self.draft.clone();
+            if let Err(e) = self.cfg.save() {
+                self.toast(format!("保存配置失败：{e}"), true);
+            } else {
+                let _ = self.cmd_tx.send(AgentCmd::Config(self.cfg.clone()));
+                self.toast("配置已保存".into(), false);
+            }
+            self.apply_on_top(ctx);
+            self.view = View::Chat;
+        }
+        if back {
+            self.draft = self.cfg.clone();
+            self.view = View::Chat;
+        }
+    }
+}

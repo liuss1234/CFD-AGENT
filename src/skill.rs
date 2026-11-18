@@ -18,7 +18,8 @@ pub struct SkillMeta {
     pub name: String,
     /// frontmatter 中的显示名
     pub title: String,
-    /// 一句话描述
+    /// 一句话描述（技能列表展示用）
+    #[allow(dead_code)]
     pub description: String,
     /// 技能目录
     pub path: PathBuf,
@@ -65,6 +66,8 @@ pub fn list() -> Vec<SkillMeta> {
 }
 
 /// 从 GitHub 地址安装技能，返回安装后的技能名（目录名）
+/// 该能力已实现但设置页尚未接入，先保留入口避免功能缺失
+#[allow(dead_code)]
 pub fn install_github(url: &str) -> Result<String> {
     let url = url.trim();
     if url.is_empty() {
@@ -113,6 +116,8 @@ pub fn install_github(url: &str) -> Result<String> {
 }
 
 /// 删除已安装技能（同时从配置里移除启用项）
+/// 与安装配对，待设置页接入
+#[allow(dead_code)]
 pub fn remove(name: &str) -> Result<()> {
     let dir = skills_root().join(name);
     if dir.is_dir() {

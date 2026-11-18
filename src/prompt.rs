@@ -38,6 +38,8 @@ write_file 时显式写到子目录，例如 01_geometry/geo.py、02_mesh/mesh.g
 - 改配置：configure（几何工具、网格软件、QFLUX 路径、核数、模型等）。
 - 查询：get_state（配置+进度+文件）、get_output（最近输出末尾）、list_files、read_file。
 - 停止：stop_process；通用命令：run_command（仅当专用工具不适用时使用）。
+- run_command 只允许配置中的几何/网格/QFLUX/MCP 程序与 python 等解释器；cmd、powershell、dir、del 等 shell 与系统工具一律被拒绝。
+- 需要列目录用 list_files，读文件用 read_file，不要在 run_command 里拼接 shell 内建命令。
 - 写文件只允许在工作目录与案例目录内。
 - 如果系统提供了以 mcp__ 开头的工具，那是用户接入的外部 MCP 服务器，按需调用即可。
 

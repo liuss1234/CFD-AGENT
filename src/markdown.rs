@@ -15,7 +15,8 @@ pub static BOLD_OK: AtomicBool = AtomicBool::new(false);
 pub struct MdStyle {
     /// 正文颜色
     pub text: Color32,
-    /// 次要文字（备用）
+    /// 次要文字（备用，留给未来的弱化文本渲染）
+    #[allow(dead_code)]
     pub muted: Color32,
     /// 强调色：标题与粗体回退色
     pub accent: Color32,
@@ -105,7 +106,7 @@ fn code_block(ui: &mut Ui, st: &MdStyle, code: &str) {
     ui.add_space(2.0);
     egui::Frame::default()
         .fill(st.code_bg)
-        .stroke(egui::Stroke::new(1.0, st.stroke))
+        .stroke(egui::Stroke::new(1.0_f32, st.stroke))
         .corner_radius(6)
         .inner_margin(egui::Margin::symmetric(8, 6))
         .show(ui, |ui| {
@@ -200,7 +201,7 @@ fn take_leading(indent: f32, first: &mut bool) -> f32 {
     }
 }
 
-fn plain_fmt(st: &MdStyle, size: f32, color: Color32) -> TextFormat {
+fn plain_fmt(_st: &MdStyle, size: f32, color: Color32) -> TextFormat {
     TextFormat {
         font_id: FontId::new(size, FontFamily::Proportional),
         color,

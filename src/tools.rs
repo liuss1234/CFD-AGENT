@@ -739,6 +739,13 @@ fn tool_run_command(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
     if is_dangerous(&program, args) {
         bail!("命令被安全策略拦截：{program}");
     }
+    // 白名单：默认只放行配置中的几何/网格/QFLUX/MCP 程序与常见解释器
+    if !is_allowed_program(&program, ctx.cfg) {
+        bail!(
+            "程序 `{program}` 不在允许清单内。可在设置页或配置文件的 extra_programs 中添加后再试；\
+             列目录请改用 list_files，读取文件请改用 read_file。"
+        );
+    }
     let mut parts: Vec<String> = args
         .get("args")
         .and_then(|v| v.as_array())
@@ -952,18 +959,19 @@ fn find_first_in_dirs(root: &Path, dirs: &[&str], exts: &[&str]) -> Option<PathB
     adapters::find_first(root, exts)
 }
 
-/// 解析并校验路径，只允许工作目录/案例目录内
+/// 解析并校验路径，只允许工作目录/案例目录/软件安装目录内。
+/// 校验前先解析真实路径，覆盖符号链接与 Windows junction 造成的越界。
 fn resolve_path(ctx: &ToolCtx, p: &str) -> Result<PathBuf> {
     let raw = PathBuf::from(p);
     let base = case_root(ctx);
     let joined = if raw.is_absolute() { raw } else { base.join(raw) };
-    let norm = normalize(&joined);
+    let norm = real_path(&joined);
     let mut allowed: Vec<PathBuf> = Vec::new();
     if !ctx.cfg.workspace.trim().is_empty() {
-        allowed.push(normalize(Path::new(ctx.cfg.workspace.trim())));
+        allowed.push(real_path(Path::new(ctx.cfg.workspace.trim())));
     }
     if !ctx.wf.case_dir.trim().is_empty() {
-        allowed.push(normalize(Path::new(ctx.wf.case_dir.trim())));
+        allowed.push(real_path(Path::new(ctx.wf.case_dir.trim())));
     }
     // 软件安装目录：允许读取 QFLUX、几何/网格工具与技能目录
     allowed.extend(installed_dirs(ctx.cfg));
@@ -974,6 +982,45 @@ fn resolve_path(ctx: &ToolCtx, p: &str) -> Result<PathBuf> {
             "路径超出允许范围（仅限案例目录与软件安装目录）：{}",
             norm.display()
         )
+    }
+}
+
+/// 解析真实路径：存在的路径直接规范化（解开符号链接/junction），
+/// 不存在的路径则规范化最近的已存在父目录后再拼接剩余部分。
+fn real_path(p: &Path) -> PathBuf {
+    if let Ok(real) = std::fs::canonicalize(p) {
+        return strip_verbatim(real);
+    }
+    let mut cur = p.to_path_buf();
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        let Some(parent) = cur.parent() else {
+            return normalize(p);
+        };
+        if let Some(name) = cur.file_name() {
+            rest.push(name.to_os_string());
+        }
+        if let Ok(real) = std::fs::canonicalize(parent) {
+            let mut out = strip_verbatim(real);
+            for n in rest.iter().rev() {
+                out.push(n);
+            }
+            return normalize(&out);
+        }
+        if parent.as_os_str().is_empty() {
+            return normalize(p);
+        }
+        cur = parent.to_path_buf();
+    }
+}
+
+/// Windows canonicalize 会返回 `\\?\C:\...` 形式的 UNC 前缀，比较前需要去掉
+fn strip_verbatim(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        p
     }
 }
 
@@ -998,7 +1045,7 @@ fn installed_dirs(cfg: &Config) -> Vec<PathBuf> {
                 _ => return,
             }
         };
-        out.push(normalize(&dir));
+        out.push(real_path(&dir));
     };
     push_dir(&cfg.qflux.root);
     push_dir(&cfg.geometry.exe);
@@ -1087,6 +1134,80 @@ fn is_dangerous(program: &str, args: &Value) -> bool {
     bad_patterns.iter().any(|b| text.contains(b))
 }
 
+/// 取程序名的最后一段并去掉 .exe，用于白名单比较
+fn program_basename(p: &str) -> String {
+    let name = p.rsplit(['/', '\\']).next().unwrap_or(p);
+    let name = name.trim().trim_matches('"').to_ascii_lowercase();
+    name.strip_suffix(".exe").unwrap_or(&name).to_string()
+}
+
+/// run_command 程序白名单。
+/// 规则：显式拒绝 shell/系统工具；放行配置声明的几何、网格、QFLUX、MCP 程序与常用解释器；
+/// 绝对路径还要求落在受信任的安装目录内，避免同名可执行文件被冒用。
+fn is_allowed_program(program: &str, cfg: &Config) -> bool {
+    let raw = program.trim().trim_matches('"');
+    if raw.is_empty() {
+        return false;
+    }
+    let base = program_basename(raw);
+
+    // 一律拒绝：命令解释器与系统级工具（容易绕过其他防护）
+    const DENY: &[&str] = &[
+        "cmd", "powershell", "pwsh", "wscript", "cscript", "bash", "sh", "zsh",
+        "reg", "regedit", "schtasks", "sc", "net", "netsh", "attrib", "icacls",
+        "format", "diskpart", "shutdown", "taskkill", "del", "erase", "rd", "rmdir",
+        "curl", "wget", "bitsadmin", "certutil",
+    ];
+    if DENY.contains(&base.as_str()) {
+        return false;
+    }
+
+    // 内置允许的通用解释器（脚本自检、网格与并行启动）
+    const BASE_ALLOW: &[&str] = &["python", "python3", "py", "gmsh", "freecadcmd", "mpiexec"];
+    let builtin_ok = BASE_ALLOW.contains(&base.as_str());
+
+    // 配置声明的程序
+    let mut declared: Vec<String> = vec![
+        cfg.geometry.exe.clone(),
+        cfg.mesh.exe.clone(),
+        cfg.qflux.ui_to_core.clone(),
+        cfg.qflux.partition.clone(),
+        cfg.qflux.qcore.clone(),
+        cfg.qflux.recombine.clone(),
+        cfg.qflux.mpi.clone(),
+    ];
+    declared.extend(cfg.extra_programs.iter().cloned());
+    for s in &cfg.mcp_servers {
+        if s.enabled && !s.command.trim().is_empty() {
+            declared.push(s.command.clone());
+        }
+    }
+    let declared_ok = declared.iter().any(|d| {
+        let d = d.trim().trim_matches('"');
+        !d.is_empty()
+            && (d.eq_ignore_ascii_case(raw) || program_basename(d) == base)
+    });
+
+    // 绝对路径：解释器可位于任意虚拟环境/便携安装；其他程序必须位于受信任的安装目录内
+    if Path::new(raw).is_absolute() {
+        if matches!(base.as_str(), "python" | "python3" | "py") {
+            return true;
+        }
+        let real = real_path(Path::new(raw));
+        let trusted = installed_dirs(cfg);
+        let in_trusted = trusted.iter().any(|t| real.starts_with(t));
+        let exact = declared.iter().any(|d| {
+            let d = d.trim().trim_matches('"');
+            !d.is_empty()
+                && Path::new(d).is_absolute()
+                && real == real_path(Path::new(d))
+        });
+        return in_trusted || exact;
+    }
+
+    builtin_ok || declared_ok
+}
+
 fn cap(mut s: String, max: usize) -> String {
     if s.chars().count() <= max {
         return s;
@@ -1168,6 +1289,72 @@ mod tests {
         assert!(out.ok, "{}", out.content);
         assert_eq!(ctx.cfg.qflux.root, "D:/QFLUX");
         assert_eq!(ctx.cfg.qflux.cores, 128);
+    }
+
+    /// 程序名归一化：取最后一段、去引号、去 .exe、转小写
+    #[test]
+    fn program_basename_normalizes_paths() {
+        assert_eq!(
+            program_basename(r"D:\Program Files\FreeCAD 1.1\bin\gmsh.exe"),
+            "gmsh"
+        );
+        assert_eq!(program_basename("GMSH.EXE"), "gmsh");
+        assert_eq!(program_basename("\"C:\\tools\\freecadcmd\""), "freecadcmd");
+        assert_eq!(program_basename("python3"), "python3");
+    }
+
+    /// 白名单：放行配置工具与解释器，拒绝 shell 与未声明程序
+    #[test]
+    fn whitelist_allows_configured_tools_and_denies_shell() {
+        let (cfg, _wf, _cancel) = ctx_setup();
+        assert!(is_allowed_program("gmsh", &cfg));
+        assert!(is_allowed_program("FreeCADCmd", &cfg));
+        assert!(is_allowed_program("python", &cfg));
+        assert!(!is_allowed_program("cmd", &cfg));
+        assert!(!is_allowed_program("powershell", &cfg));
+        assert!(!is_allowed_program("regedit", &cfg));
+        assert!(!is_allowed_program("notepad", &cfg));
+    }
+
+    /// extra_programs 可显式放行第三方工具
+    #[test]
+    fn whitelist_honors_extra_programs() {
+        let (mut cfg, _wf, _cancel) = ctx_setup();
+        cfg.extra_programs.push("my_tool".into());
+        assert!(is_allowed_program("my_tool", &cfg));
+        assert!(is_allowed_program("MY_TOOL.exe", &cfg));
+    }
+
+    /// run_command 对未列入白名单的程序返回可读拒绝，而不是执行
+    #[test]
+    fn run_command_blocks_unlisted_program() {
+        let (mut cfg, mut wf, cancel) = ctx_setup();
+        let mut emit = |_e: ToolEv| {};
+        let mut ctx = ToolCtx {
+            cfg: &mut cfg,
+            wf: &mut wf,
+            cancel: &cancel,
+            emit: &mut emit,
+        };
+        let out = execute(
+            "run_command",
+            r#"{"program":"cmd","args":["/c","dir /s /b C:\\"]}"#,
+            &mut ctx,
+        );
+        assert!(!out.ok);
+        assert!(
+            out.content.contains("不在允许清单"),
+            "拒绝信息应说明原因，实际：{}",
+            out.content
+        );
+    }
+
+    /// 不存在的路径也要做归一化，不能保留 ..
+    #[test]
+    fn real_path_normalizes_missing_tail() {
+        let base = std::env::temp_dir();
+        let p = real_path(&base.join("qfa-nonexistent").join("..").join("x.txt"));
+        assert!(!p.to_string_lossy().contains(".."), "{}", p.display());
     }
 
     /// 附件按后缀归入对应交付子目录（STEP→01_geometry、msh→02_mesh、qfx→03_project、dat→04_results）

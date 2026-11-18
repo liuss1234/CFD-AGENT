@@ -266,6 +266,9 @@ pub struct Config {
     pub enabled_skills: Vec<String>,
     /// 外部 MCP 服务器列表
     pub mcp_servers: Vec<McpServer>,
+    /// 额外允许 run_command 执行的程序（命令行名或绝对路径）。
+    /// 默认清单已包含几何/网格/QFLUX/MCP 程序与 python 等解释器，这里用于显式放行其他工具。
+    pub extra_programs: Vec<String>,
 }
 
 impl Default for Config {
@@ -281,6 +284,7 @@ impl Default for Config {
             show_process: DEFAULT_SHOW_PROCESS,
             enabled_skills: Vec::new(),
             mcp_servers: Vec::new(),
+            extra_programs: Vec::new(),
         }
     }
 }
