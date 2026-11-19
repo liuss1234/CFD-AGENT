@@ -202,7 +202,7 @@ pub struct App {
     attachments: Vec<PathBuf>,
     /// 已安装技能
     skills: Vec<skill::SkillMeta>,
-    /// 标题栏 Logo 纹理（assets/QFlux-AI-v5.png，解码失败时为 None）
+    /// 标题栏 Logo 纹理（assets/QFlux-AI-v6.png，解码失败时为 None）
     logo: Option<egui::TextureHandle>,
     /// 用户头像纹理（assets/user.png，解码失败时回退到绘制剪影）
     user_icon: Option<egui::TextureHandle>,

@@ -28,7 +28,7 @@ impl App {
                 // 品牌区单独布局：把默认 item_spacing 设为 2px，避免间距被默认值再次放大
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
-                    // 品牌图标：优先使用 assets/QFlux-AI-v2.png，解码失败则回退到绘制的蓝色方块
+                    // 品牌图标：优先使用 assets/QFlux-AI-v6.png，解码失败则回退到绘制的蓝色方块
                     let (rect, _) =
                         ui.allocate_exact_size(Vec2::splat(24.0), egui::Sense::hover());
                     if let Some(tex) = &self.logo {
