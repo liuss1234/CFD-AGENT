@@ -233,7 +233,7 @@ impl App {
         apply_style(&cc.egui_ctx, pal);
         let (cmd_tx, ev_rx, cancel) = agent::spawn(cfg.clone());
         let first_run = cfg.llm.api_key.trim().is_empty() && cfg.llm.provider == Provider::OpenAi;
-        Self {
+        let mut app = Self {
             draft: cfg.clone(),
             cfg,
             view: if first_run { View::Settings } else { View::Chat },
@@ -263,7 +263,12 @@ impl App {
             history: Vec::new(),
             history_open: None,
             history_msgs: Vec::new(),
+        };
+        // 非首次启动时恢复最近一个案例，避免重启回到空白首页
+        if !first_run {
+            app.restore_last_case();
         }
+        app
     }
 
     // -----------------------------------------------------------------------

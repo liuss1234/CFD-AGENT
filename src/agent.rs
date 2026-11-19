@@ -341,10 +341,18 @@ impl Agent {
                 if !case.is_empty() {
                     let root = PathBuf::from(&case);
                     if root.is_dir() {
-                        store::write_state(&root, &self.wf, None, None);
+                        if let Err(e) = store::write_state(&root, &self.wf, None, None) {
+                            let _ = self
+                                .ev
+                                .send(AgentEv::Error(format!("案例状态写入失败：{e}")));
+                        }
                         // 环节推进时同步刷新 summary.md
                         if self.wf.stage != stage_at_start {
-                            store::write_summary(&root, &self.wf);
+                            if let Err(e) = store::write_summary(&root, &self.wf) {
+                                let _ = self
+                                    .ev
+                                    .send(AgentEv::Error(format!("案例摘要写入失败：{e}")));
+                            }
                         }
                         session_events.push(serde_json::json!({
                             "ts": store::now_text(),
@@ -395,8 +403,16 @@ impl Agent {
         if !case.is_empty() {
             let root = PathBuf::from(&case);
             if root.is_dir() {
-                store::write_state(&root, &self.wf, Some(&turn_text), final_text.as_deref());
-                store::write_summary(&root, &self.wf);
+                if let Err(e) = store::write_state(&root, &self.wf, Some(&turn_text), final_text.as_deref()) {
+                    let _ = self
+                        .ev
+                        .send(AgentEv::Error(format!("案例状态写入失败：{e}")));
+                }
+                if let Err(e) = store::write_summary(&root, &self.wf) {
+                    let _ = self
+                        .ev
+                        .send(AgentEv::Error(format!("案例摘要写入失败：{e}")));
+                }
                 let log_text = if turn_text.is_empty() {
                     "（图片消息）".to_string()
                 } else {

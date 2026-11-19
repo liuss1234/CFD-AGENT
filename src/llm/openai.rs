@@ -44,21 +44,39 @@ pub fn chat(
         .build()
         .context("创建 HTTP 客户端失败")?;
 
-    let mut req = client.post(&url).json(&body);
-    if !cfg.api_key.trim().is_empty() {
-        req = req.bearer_auth(cfg.api_key.trim());
+    let mut last_err: Option<anyhow::Error> = None;
+    // 网络类错误与 5xx/429 自动重试一次；4xx 直接报错
+    for attempt in 0..2 {
+        let mut req = client.post(&url).json(&body);
+        if !cfg.api_key.trim().is_empty() {
+            req = req.bearer_auth(cfg.api_key.trim());
+        }
+        match req.send() {
+            Ok(resp) => {
+                let status = resp.status();
+                if status.is_success() {
+                    return parse_stream(resp, on_delta);
+                }
+                let text = resp.text().unwrap_or_default();
+                let message = format!("LLM 接口返回 {status}：{}", truncate(&text, 600));
+                let retryable = status.is_server_error() || status.as_u16() == 429;
+                if !retryable || attempt == 1 {
+                    bail!("{message}");
+                }
+                last_err = Some(anyhow::anyhow!(message));
+            }
+            Err(e) => {
+                let ctx = format!("无法连接 LLM 接口：{url}（请检查网络、代理或 Base URL）");
+                let err = anyhow::Error::from(e).context(ctx);
+                if attempt == 1 {
+                    return Err(err);
+                }
+                last_err = Some(err);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(500));
     }
-    let resp = req
-        .send()
-        .with_context(|| format!("无法连接 LLM 接口：{url}（请检查网络、代理或 Base URL）"))?;
-
-    let status = resp.status();
-    if !status.is_success() {
-        let text = resp.text().unwrap_or_default();
-        bail!("LLM 接口返回 {status}：{}", truncate(&text, 600));
-    }
-
-    parse_stream(resp, on_delta)
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("LLM 请求失败")))
 }
 
 /// 逐行解析 SSE（同时兼容非流式的完整响应）

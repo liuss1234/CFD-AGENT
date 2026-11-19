@@ -303,11 +303,11 @@ pub fn write_state(
     wf: &Workflow,
     last_user: Option<&str>,
     last_assistant: Option<&str>,
-) {
+) -> std::io::Result<()> {
     if !root.is_dir() {
-        return;
+        return Ok(());
     }
-    let _ = ensure_agent_dir(root);
+    ensure_agent_dir(root)?;
     let old = read_state(root).unwrap_or(Value::Null);
     let created_at = old
         .get("created_at")
@@ -365,9 +365,9 @@ pub fn write_state(
         "last_user": last_user,
         "last_assistant": last_assistant,
     });
-    if let Ok(text) = serde_json::to_string_pretty(&state) {
-        let _ = std::fs::write(root.join(DIR_AGENT).join(STATE_FILE), text);
-    }
+    let text = serde_json::to_string_pretty(&state)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    std::fs::write(root.join(DIR_AGENT).join(STATE_FILE), text)
 }
 
 /// 四个交付目录的产物清单（只列文件名，避免状态文件过大）
@@ -393,11 +393,11 @@ fn inventory(root: &Path) -> Value {
 }
 
 /// 写入 summary.md（按环节完成 / 每轮结束）
-pub fn write_summary(root: &Path, wf: &Workflow) {
+pub fn write_summary(root: &Path, wf: &Workflow) -> std::io::Result<()> {
     if !root.is_dir() {
-        return;
+        return Ok(());
     }
-    let _ = ensure_agent_dir(root);
+    ensure_agent_dir(root)?;
     let name = root
         .file_name()
         .map(|s| display_name(&s.to_string_lossy()))
@@ -457,7 +457,7 @@ pub fn write_summary(root: &Path, wf: &Workflow) {
             md.push('\n');
         }
     }
-    let _ = std::fs::write(root.join(DIR_AGENT).join(SUMMARY_FILE), md);
+    std::fs::write(root.join(DIR_AGENT).join(SUMMARY_FILE), md)
 }
 
 #[cfg(test)]
@@ -502,8 +502,8 @@ mod tests {
         wf.reset(case.to_string_lossy().to_string());
         wf.stage = Stage::Geometry;
         wf.geometry_done = true;
-        write_state(&case, &wf, Some("建圆柱"), Some("几何完成"));
-        write_summary(&case, &wf);
+        let _ = write_state(&case, &wf, Some("建圆柱"), Some("几何完成"));
+        let _ = write_summary(&case, &wf);
         append_session(
             &case,
             &json!({"ts":"2026-11-16 15:30:05","role":"user","text":"建圆柱"}),

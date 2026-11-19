@@ -619,6 +619,18 @@ impl App {
         }
     }
 
+    /// 启动时恢复最近一个案例（沿用历史页的 resume 流程）
+    pub(super) fn restore_last_case(&mut self) {
+        let mut items = crate::store::scan_cases(&self.cfg.workspace);
+        if items.is_empty() {
+            return;
+        }
+        // 案例目录名带时间戳，按名称倒序即最近优先
+        items.sort_by(|a, b| b.name.cmp(&a.name));
+        let newest = items.remove(0);
+        self.resume_case(&newest);
+    }
+
     /// 载入历史案例到对话区，并让 Agent 恢复上下文
     pub(super) fn resume_case(&mut self, item: &crate::store::HistoryItem) {
         let session = item

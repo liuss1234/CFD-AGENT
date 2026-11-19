@@ -12,6 +12,39 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// 单次执行的限制
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// 墙钟超时；None 表示不限时（长时求解）
+    pub timeout: Option<Duration>,
+    /// 单行输出最大字节数，超出截断并标注
+    pub max_line_bytes: usize,
+}
+
+impl Limits {
+    /// 默认：不限时，单行 8 KB
+    pub fn new() -> Self {
+        Self {
+            timeout: None,
+            max_line_bytes: 8 * 1024,
+        }
+    }
+
+    pub fn with_timeout(mins: u64) -> Self {
+        let mut l = Self::new();
+        if mins > 0 {
+            l.timeout = Some(Duration::from_secs(mins * 60));
+        }
+        l
+    }
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// 单次命令描述
 #[derive(Clone, Debug)]
 pub struct CmdSpec {
@@ -19,6 +52,25 @@ pub struct CmdSpec {
     pub args: Vec<String>,
     pub cwd: Option<PathBuf>,
     pub env: Vec<(String, String)>,
+}
+
+/// 结束整个进程树（Windows 用 taskkill /T，其他平台结束根进程）
+#[cfg(windows)]
+fn kill_tree(child: &mut std::process::Child) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = Command::new("taskkill")
+        .args(["/PID", &child.id().to_string(), "/T", "/F"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+    let _ = child.kill();
+}
+
+#[cfg(not(windows))]
+fn kill_tree(child: &mut std::process::Child) {
+    let _ = child.kill();
 }
 
 impl CmdSpec {
@@ -57,6 +109,8 @@ pub struct Outcome {
     pub total_lines: usize,
     /// 是否因用户取消而结束
     pub cancelled: bool,
+    /// 是否因墙钟超时而结束
+    pub timed_out: bool,
 }
 
 /// 依据退出码判定成功
@@ -65,9 +119,12 @@ pub fn is_success_code(code: Option<i32>) -> bool {
 }
 
 /// 流式执行命令；`on_line(is_stderr, line)` 逐行回调
+///
+/// `limits.timeout` 到期或用户取消时，都会结束整棵进程树。
 pub fn run(
     spec: &CmdSpec,
     cancel: &Arc<AtomicBool>,
+    limits: Limits,
     mut on_line: impl FnMut(bool, &str),
 ) -> Result<Outcome> {
     let mut cmd = Command::new(&spec.program);
@@ -102,11 +159,13 @@ pub fn run(
 
     if let Some(out) = stdout {
         let tx = tx.clone();
-        std::thread::spawn(move || read_lines(out, tx, false));
+        let cap = limits.max_line_bytes;
+        std::thread::spawn(move || read_lines(out, tx, false, cap));
     }
     if let Some(err) = stderr {
         let tx = tx.clone();
-        std::thread::spawn(move || read_lines(err, tx, true));
+        let cap = limits.max_line_bytes;
+        std::thread::spawn(move || read_lines(err, tx, true, cap));
     }
     drop(tx);
 
@@ -114,7 +173,9 @@ pub fn run(
     let mut tail: Vec<String> = Vec::new();
     let mut total = 0usize;
     let mut cancelled = false;
+    let mut timed_out = false;
     let mut last_data = Instant::now();
+    let deadline = limits.timeout.map(|t| Instant::now() + t);
 
     loop {
         match rx.recv_timeout(Duration::from_millis(80)) {
@@ -136,9 +197,15 @@ pub fn run(
             Err(RecvTimeoutError::Disconnected) => break,
         }
 
-        if cancel.load(Ordering::Relaxed) && code.is_none() {
+        // 墙钟超时：结束整棵进程树并标记失败
+        if code.is_none() && !timed_out && deadline.map(|d| Instant::now() >= d).unwrap_or(false) {
+            timed_out = true;
+            on_line(true, "已超过配置的执行时限，正在结束进程树");
+            kill_tree(&mut child);
+        }
+        if cancel.load(Ordering::Relaxed) && code.is_none() && !cancelled {
             cancelled = true;
-            let _ = child.kill();
+            kill_tree(&mut child);
         }
         if code.is_none() {
             if let Ok(Some(status)) = child.try_wait() {
@@ -155,16 +222,22 @@ pub fn run(
     }
 
     Ok(Outcome {
-        success: is_success_code(code) && !cancelled,
+        success: is_success_code(code) && !cancelled && !timed_out,
         code,
         tail,
         total_lines: total,
         cancelled,
+        timed_out,
     })
 }
 
-/// 逐行读取并把行转成字符串（UTF-8 失败时按 GBK 解码）
-fn read_lines<R: Read>(reader: R, tx: mpsc::Sender<(bool, String)>, is_stderr: bool) {
+/// 逐行读取并把行转成字符串（UTF-8 失败时按 GBK 解码，超长行截断）
+fn read_lines<R: Read>(
+    reader: R,
+    tx: mpsc::Sender<(bool, String)>,
+    is_stderr: bool,
+    max_bytes: usize,
+) {
     let mut buf = BufReader::new(reader);
     let mut raw = Vec::new();
     loop {
@@ -175,7 +248,14 @@ fn read_lines<R: Read>(reader: R, tx: mpsc::Sender<(bool, String)>, is_stderr: b
                 while matches!(raw.last(), Some(b'\n') | Some(b'\r')) {
                     raw.pop();
                 }
-                let line = decode(&raw);
+                let truncated = max_bytes > 0 && raw.len() > max_bytes;
+                if truncated {
+                    raw.truncate(max_bytes);
+                }
+                let mut line = decode(&raw);
+                if truncated {
+                    line.push_str(" …（此行已截断）");
+                }
                 if tx.send((is_stderr, line)).is_err() {
                     break;
                 }
@@ -216,7 +296,7 @@ mod tests {
             let mut c = spec;
             c.args = vec!["-c".into(), "echo hello".into()];
             let flag = Arc::new(AtomicBool::new(false));
-            let out = run(&c, &flag, |_, _| {}).unwrap();
+            let out = run(&c, &flag, Limits::new(), |_, _| {}).unwrap();
             assert!(out.success);
             assert!(out.tail.iter().any(|l| l.contains("hello")));
         }
@@ -225,8 +305,39 @@ mod tests {
             let mut c = CmdSpec::new("cmd");
             c.args = vec!["/C".into(), "echo hello".into()];
             let flag = Arc::new(AtomicBool::new(false));
-            let out = run(&c, &flag, |_, _| {}).unwrap();
+            let out = run(&c, &flag, Limits::new(), |_, _| {}).unwrap();
             assert!(out.success);
         }
+    }
+
+    /// 超长单行会被截断并标注，避免 3 MB 级单行撑爆上下文
+    #[test]
+    fn long_line_is_truncated() {
+        let data = vec![b'a'; 20_000];
+        let (tx, rx) = mpsc::channel();
+        read_lines(std::io::Cursor::new(data), tx, false, 8192);
+        let (_, line) = rx.recv().unwrap();
+        assert_eq!(line.chars().filter(|c| *c == 'a').count(), 8192);
+        assert!(line.contains("此行已截断"));
+    }
+
+    /// 超时后必须结束整棵进程树（用 ping 制造 10 秒挂起）
+    #[cfg(windows)]
+    #[test]
+    fn timeout_kills_process_tree() {
+        let mut c = CmdSpec::new("cmd");
+        c.args = vec!["/C".into(), "ping -n 10 127.0.0.1 > NUL".into()];
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut limits = Limits::new();
+        limits.timeout = Some(Duration::from_millis(700));
+        let start = Instant::now();
+        let out = run(&c, &flag, limits, |_, _| {}).unwrap();
+        assert!(out.timed_out, "应标记超时");
+        assert!(!out.success, "超时不能算成功");
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "超时后应立即结束，实际耗时 {:?}",
+            start.elapsed()
+        );
     }
 }

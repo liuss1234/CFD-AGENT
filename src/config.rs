@@ -194,6 +194,8 @@ pub struct QFluxConfig {
     pub data_time: f64,
     /// 收敛判据：残差最大值上限，超过则不视为求解完成
     pub residual_tolerance: f64,
+    /// 求解阶段墙钟超时（分钟），0 表示不限时（默认，适配长时运算）
+    pub solve_timeout_mins: u64,
     /// MCP 控制类工具执行前，若检测到 QFLUX 宿主未运行，自动以 `QFLUX.exe --lc` 拉起宿主
     pub auto_host: bool,
 }
@@ -212,6 +214,7 @@ impl Default for QFluxConfig {
             extra_solve_args: String::new(),
             data_time: 0.0,
             residual_tolerance: 1e-4,
+            solve_timeout_mins: 0,
             auto_host: true,
         }
     }
@@ -275,6 +278,8 @@ pub struct Config {
     /// 额外允许 run_command 执行的程序（命令行名或绝对路径）。
     /// 默认清单已包含几何/网格/QFLUX/MCP 程序与 python 等解释器，这里用于显式放行其他工具。
     pub extra_programs: Vec<String>,
+    /// 通用命令墙钟超时（分钟），0 表示不限时；默认 30
+    pub command_timeout_mins: u64,
 }
 
 impl Default for Config {
@@ -291,6 +296,7 @@ impl Default for Config {
             enabled_skills: Vec::new(),
             mcp_servers: Vec::new(),
             extra_programs: Vec::new(),
+            command_timeout_mins: 30,
         }
     }
 }

@@ -620,7 +620,7 @@ fn tool_run_geometry(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
         bail!("脚本不存在：{}", script.display());
     }
     let spec = adapters::geometry_cmd(ctx.cfg, &root, &script)?;
-    let mut rep = run_and_report(ctx, &spec, "几何建模", Stage::Geometry)?;
+    let mut rep = run_and_report(ctx, &spec, "几何建模", Stage::Geometry, ctx.cfg.command_timeout_mins)?;
     if rep.ok {
         ctx.wf.geometry_done = true;
         if ctx.wf.stage == Stage::Failed {
@@ -668,7 +668,7 @@ fn tool_run_mesh(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
         std::fs::create_dir_all(parent)?;
     }
     let spec = adapters::mesh_cmd(ctx.cfg, &root, &input, &output)?;
-    let mut rep = run_and_report(ctx, &spec, "网格划分", Stage::Mesh)?;
+    let mut rep = run_and_report(ctx, &spec, "网格划分", Stage::Mesh, ctx.cfg.command_timeout_mins)?;
     if rep.ok {
         ctx.wf.mesh_done = true;
         if ctx.wf.stage == Stage::Failed {
@@ -769,7 +769,13 @@ fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
         QStage::Solve => ("QFLUX 求解", Stage::Solve),
         QStage::Recombine => ("结果合并", Stage::Post),
     };
-    let mut rep = run_and_report(ctx, &spec, title, ui_stage)?;
+    // 求解默认不限时（长时运算），其余阶段沿用通用命令超时
+    let timeout_mins = if stage == QStage::Solve {
+        ctx.cfg.qflux.solve_timeout_mins
+    } else {
+        ctx.cfg.command_timeout_mins
+    };
+    let mut rep = run_and_report(ctx, &spec, title, ui_stage, timeout_mins)?;
     let mut verified = true;
     if rep.ok {
         match stage {
@@ -883,7 +889,7 @@ fn tool_run_command(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
         }
     }
     let cur_stage = ctx.wf.stage;
-    let rep = run_and_report(ctx, &spec, "执行命令", cur_stage)?;
+    let rep = run_and_report(ctx, &spec, "执行命令", cur_stage, ctx.cfg.command_timeout_mins)?;
     Ok(rep.content)
 }
 
@@ -956,6 +962,7 @@ fn run_and_report(
     spec: &CmdSpec,
     title: &str,
     stage: Stage,
+    timeout_mins: u64,
 ) -> Result<RunReport> {
     let idx = ctx.wf.begin_step(stage, title.to_string());
     let _ = (ctx.emit)(ToolEv::Stage(stage.label().to_string()));
@@ -969,6 +976,15 @@ fn run_and_report(
     let mut log_file = if log_path.as_os_str().is_empty() {
         None
     } else {
+        // 日志超过 20 MB 轮转一次，避免单案例无限增长
+        const LOG_ROTATE_BYTES: u64 = 20 * 1024 * 1024;
+        if let Ok(meta) = std::fs::metadata(&log_path) {
+            if meta.len() > LOG_ROTATE_BYTES {
+                let bak = log_path.with_extension("1.log");
+                let _ = std::fs::remove_file(&bak);
+                let _ = std::fs::rename(&log_path, &bak);
+            }
+        }
         std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -982,17 +998,24 @@ fn run_and_report(
     let cancel = Arc::clone(ctx.cancel);
     let wf = &mut *ctx.wf;
     let emit = &mut *ctx.emit;
-    let outcome = crate::process::run(spec, &cancel, |is_err, line| {
-        wf.push_log(line);
-        emit(ToolEv::Log(line.to_string()));
-        if let Some(f) = &mut log_file {
-            let prefix = if is_err { "!" } else { "" };
-            let _ = writeln!(f, "{prefix}{line}");
-        }
-    })?;
+    let outcome = crate::process::run(
+        spec,
+        &cancel,
+        crate::process::Limits::with_timeout(timeout_mins),
+        |is_err, line| {
+            wf.push_log(line);
+            emit(ToolEv::Log(line.to_string()));
+            if let Some(f) = &mut log_file {
+                let prefix = if is_err { "!" } else { "" };
+                let _ = writeln!(f, "{prefix}{line}");
+            }
+        },
+    )?;
 
     let ok = outcome.success;
-    let code_text = if outcome.cancelled {
+    let code_text = if outcome.timed_out {
+        format!("超时（{timeout_mins} 分钟）已结束进程树")
+    } else if outcome.cancelled {
         "已取消".to_string()
     } else {
         match outcome.code {
@@ -1000,6 +1023,12 @@ fn run_and_report(
             None => "无退出码".to_string(),
         }
     };
+    if outcome.timed_out {
+        if let Some(step) = ctx.wf.steps.get_mut(idx) {
+            step.status = StepStatus::Err;
+            step.note.push_str(&format!("；超时（{timeout_mins} 分钟）"));
+        }
+    }
 
     // 汇总输出末尾，供模型判读
     let tail_start = outcome.tail.len().saturating_sub(40);
