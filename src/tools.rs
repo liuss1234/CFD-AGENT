@@ -7,7 +7,7 @@ use crate::adapters::{self, QStage};
 use crate::config::Config;
 use crate::llm::ToolDef;
 use crate::process::CmdSpec;
-use crate::workflow::{Stage, Workflow};
+use crate::workflow::{Stage, StepStatus, Workflow};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::io::Write;
@@ -202,7 +202,7 @@ pub fn defs() -> Vec<ToolDef> {
     vec![
         ToolDef {
             name: "configure".into(),
-            description: "修改智能体配置。只传需要修改的字段。用于设置几何工具、网格软件、QFLUX 路径/可执行文件名、核数、工作目录、LLM 提供商与模型。".into(),
+            description: "修改智能体配置。只传需要修改的字段。用于设置几何工具、网格软件、QFLUX 路径/可执行文件名、核数、数据时刻、残差收敛阈值、工作目录、LLM 提供商与模型。".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -219,6 +219,8 @@ pub fn defs() -> Vec<ToolDef> {
                     "qflux_recombine": {"type": "string", "description": "结果合并可执行文件名"},
                     "qflux_mpi": {"type": "string", "description": "MPI 启动器，如 mpiexec；留空表示串行"},
                     "qflux_env_script": {"type": "string", "description": "加载许可证/环境变量的脚本路径（.bat/.sh）"},
+                    "qflux_data_time": {"type": "number", "description": "QFLUX 分区/合并使用的数据时刻，定常默认 0"},
+                    "qflux_residual_tolerance": {"type": "number", "exclusiveMinimum": 0, "description": "最大残差收敛阈值，默认 1e-4"},
                     "cores": {"type": "integer", "description": "并行核数"},
                     "case_dir": {"type": "string", "description": "当前案例目录"},
                     "workspace": {"type": "string", "description": "工作目录（案例根目录）"},
@@ -387,6 +389,16 @@ pub fn execute(name: &str, raw_args: &str, ctx: &mut ToolCtx) -> ToolOut {
 // ---------------------------------------------------------------------------
 fn tool_configure(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
     let cfg = &mut *ctx.cfg;
+    let data_time = args.get("qflux_data_time").and_then(Value::as_f64);
+    let residual_tolerance = args
+        .get("qflux_residual_tolerance")
+        .and_then(Value::as_f64);
+    if data_time.is_some_and(|v| !v.is_finite()) {
+        bail!("qflux_data_time 必须是有限数值");
+    }
+    if residual_tolerance.is_some_and(|v| !v.is_finite() || v <= 0.0) {
+        bail!("qflux_residual_tolerance 必须是大于 0 的有限数值");
+    }
     if let Some(v) = get_str(args, "geometry_tool") {
         cfg.geometry.name = v;
     }
@@ -425,6 +437,12 @@ fn tool_configure(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
     }
     if let Some(v) = get_str(args, "qflux_env_script") {
         cfg.qflux.env_script = v;
+    }
+    if let Some(v) = data_time {
+        cfg.qflux.data_time = v;
+    }
+    if let Some(v) = residual_tolerance {
+        cfg.qflux.residual_tolerance = v;
     }
     if let Some(n) = args.get("cores").and_then(|v| v.as_u64()) {
         cfg.qflux.cores = (n as u32).clamp(1, 4096);
@@ -692,6 +710,7 @@ fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
         QStage::Recombine => ("结果合并", Stage::Post),
     };
     let mut rep = run_and_report(ctx, &spec, title, ui_stage)?;
+    let mut verified = true;
     if rep.ok {
         match stage {
             QStage::Preprocess => {
@@ -703,8 +722,21 @@ fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
                 ctx.wf.stage = Stage::Partition;
             }
             QStage::Solve => {
-                ctx.wf.solve_done = true;
-                ctx.wf.stage = Stage::Post;
+                // 退出码只说明进程结束；必须用残差与数据产物核验后才算完成
+                let check = verify_solve(&cwd, ctx.cfg.qflux.residual_tolerance);
+                rep.content.push_str(&format!("\n求解核验：{}", check.detail));
+                verified = check.ok;
+                if check.ok {
+                    ctx.wf.solve_done = true;
+                    ctx.wf.stage = Stage::Post;
+                } else {
+                    ctx.wf.solve_done = false;
+                    ctx.wf.stage = Stage::Failed;
+                    if let Some(step) = ctx.wf.steps.last_mut() {
+                        step.status = StepStatus::Err;
+                        step.note.push_str(&format!("；{}", check.detail));
+                    }
+                }
             }
             QStage::Recombine => {
                 ctx.wf.post_done = true;
@@ -713,9 +745,18 @@ fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
         }
         let _ = (ctx.emit)(ToolEv::Stage(ctx.wf.stage.label().to_string()));
         // 求解 / 合并完成后，把结果文件复制到 04_results 作为交付物
-        if matches!(stage, QStage::Solve | QStage::Recombine) {
+        if matches!(stage, QStage::Solve | QStage::Recombine) && verified {
             let results = root.join(DIR_RESULTS);
-            let copied = collect_results(&cwd, &results);
+            // 当前 QFLUX 将流场、监测量与残差写入 core/data；旧案例仍兼容工程根目录。
+            let mut copied = collect_results(
+                &cwd.join(adapters::CORE_SUBDIR).join("data"),
+                &results,
+            );
+            for name in collect_results(&cwd, &results) {
+                if !copied.contains(&name) {
+                    copied.push(name);
+                }
+            }
             if !copied.is_empty() {
                 let mut shown = copied.clone();
                 shown.truncate(8);
@@ -730,6 +771,11 @@ fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
                 ));
             }
         }
+    } else if stage == QStage::Solve {
+        // 进程本身失败时也明确落入失败阶段，避免状态停留在“求解中”。
+        ctx.wf.solve_done = false;
+        ctx.wf.stage = Stage::Failed;
+        let _ = (ctx.emit)(ToolEv::Stage(ctx.wf.stage.label().to_string()));
     }
     Ok(rep.content)
 }
@@ -923,6 +969,201 @@ fn run_and_report(
     let note = format!("{}，{}", code_text, format!("共 {} 行", outcome.total_lines));
     ctx.wf.end_step(idx, ok, note);
     Ok(RunReport { ok, content })
+}
+
+// ---------------------------------------------------------------------------
+// 求解产物核验
+// ---------------------------------------------------------------------------
+struct SolveCheck {
+    ok: bool,
+    detail: String,
+}
+
+#[derive(Debug)]
+struct ResidualSeries {
+    file: String,
+    iter: Option<u64>,
+    values: Vec<(String, f64)>,
+}
+
+/// 读取一个 QFLUX `*-Residual.dat` 文件的末行；不完整或非法残差保留为 NaN，
+/// 让验收明确失败，而不是因为解析失败被静默丢弃。
+fn read_residual_file(path: &Path) -> ResidualSeries {
+    let file = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.display().to_string());
+    let empty_file = file.clone();
+    let empty = move || ResidualSeries {
+        file: empty_file.clone(),
+        iter: None,
+        values: Vec::new(),
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return empty();
+    };
+    let mut columns: Vec<(usize, String)> = Vec::new();
+    let mut last: Option<(u64, Vec<(String, f64)>)> = None;
+    for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        if let Some(header) = line.strip_prefix('#') {
+            columns = header
+                .split_whitespace()
+                .enumerate()
+                .filter(|(_, name)| {
+                    !matches!(
+                        name.to_ascii_lowercase().as_str(),
+                        "iter" | "iteration" | "walltime" | "lefttime"
+                    )
+                })
+                .map(|(index, name)| (index, name.to_string()))
+                .collect();
+            continue;
+        }
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let Some(iter) = fields.first().and_then(|value| value.parse::<u64>().ok()) else {
+            continue;
+        };
+        let residual_columns = if columns.is_empty() {
+            fields
+                .iter()
+                .enumerate()
+                .skip(1)
+                .map(|(index, _)| (index, format!("res{index}")))
+                .collect::<Vec<_>>()
+        } else {
+            columns.clone()
+        };
+        let row = residual_columns
+            .iter()
+            .map(|(index, name)| {
+                let value = fields
+                    .get(*index)
+                    .and_then(|value| value.parse::<f64>().ok())
+                    .unwrap_or(f64::NAN);
+                (name.clone(), value)
+            })
+            .collect::<Vec<_>>();
+        if !row.is_empty() {
+            last = Some((iter, row));
+        }
+    }
+    match last {
+        Some((iter, values)) => ResidualSeries {
+            file,
+            iter: Some(iter),
+            values,
+        },
+        None => empty(),
+    }
+}
+
+/// 读取目录中所有区域的 `*-Residual.dat`，并按文件名排序以保证报告稳定。
+fn read_residuals(dir: &Path) -> Vec<ResidualSeries> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut paths = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().ends_with("-residual.dat"))
+        })
+        .collect::<Vec<_>>();
+    paths.sort_by_key(|path| {
+        path.file_name()
+            .map(|name| name.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default()
+    });
+    paths.iter().map(|path| read_residual_file(path)).collect()
+}
+
+/// 求解完成核验：残差文件、数值有效性、收敛阈值与数据产物
+///
+/// 退出码 0 只代表进程正常结束，不能等同于「求解完成」。
+fn verify_solve(dir: &Path, tolerance: f64) -> SolveCheck {
+    if !tolerance.is_finite() || tolerance <= 0.0 {
+        return SolveCheck {
+            ok: false,
+            detail: format!("残差阈值无效：{tolerance}；必须是大于 0 的有限数值。"),
+        };
+    }
+    // 当前安装版把残差与数据写入 core/data；旧案例仍兼容工程根目录。
+    let data_dir = dir.join(adapters::CORE_SUBDIR).join("data");
+    let dirs = [data_dir, dir.to_path_buf()];
+    let records = dirs
+        .iter()
+        .map(|candidate| read_residuals(candidate))
+        .find(|records| !records.is_empty())
+        .unwrap_or_default();
+    if records.is_empty() {
+        let has_data = dirs.iter().any(|d| {
+            std::fs::read_dir(d)
+                .map(|entries| {
+                    entries.flatten().any(|e| {
+                        let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+                        name.ends_with(".dat") && !name.ends_with("-residual.dat")
+                    })
+                })
+                .unwrap_or(false)
+        });
+        return SolveCheck {
+            ok: false,
+            detail: format!(
+                "退出码为 0，但未在案例目录或 core/data 找到残差文件 *-Residual.dat{}；\
+                 无法确认收敛，本次不记为求解完成。",
+                if has_data { "（存在数据文件，但缺少残差记录）" } else { "" }
+            ),
+        };
+    };
+    if records.iter().any(|record| record.values.is_empty()) {
+        let files = records
+            .iter()
+            .filter(|record| record.values.is_empty())
+            .map(|record| record.file.as_str())
+            .collect::<Vec<_>>()
+            .join("、");
+        return SolveCheck {
+            ok: false,
+            detail: format!("残差文件 {files} 只有表头、无法读取或没有可解析的迭代记录，本次不记为求解完成。"),
+        };
+    }
+    let bad = records
+        .iter()
+        .flat_map(|record| record.values.iter())
+        .any(|(_, value)| !value.is_finite());
+    let max = records
+        .iter()
+        .flat_map(|record| record.values.iter())
+        .filter(|(_, value)| value.is_finite())
+        .map(|(_, value)| *value)
+        .fold(0.0_f64, f64::max);
+    let summary = records
+        .iter()
+        .flat_map(|record| {
+            record.values.iter().map(move |(name, value)| {
+                format!("{}@{} {}={:.2e}", record.file, record.iter.unwrap_or(0), name, value)
+            })
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    if bad {
+        return SolveCheck {
+            ok: false,
+            detail: format!("残差出现 NaN/Inf 或非法数值：{summary}，本次不记为求解完成。"),
+        };
+    }
+    let ok = max <= tolerance;
+    SolveCheck {
+        ok,
+        detail: format!(
+            "检查 {} 个残差文件；最大残差 {max:.2e}（阈值 {tolerance:.1e}）：{summary} → {}",
+            records.len(),
+            if ok { "已收敛" } else { "未达到收敛阈值" }
+        ),
+    }
 }
 
 fn log_file_path(ctx: &ToolCtx) -> Option<PathBuf> {
@@ -1283,12 +1524,14 @@ mod tests {
         };
         let out = execute(
             "configure",
-            r#"{"qflux_path":"D:/QFLUX","cores":128,"mesh_exe":"gmsh"}"#,
+            r#"{"qflux_path":"D:/QFLUX","cores":128,"mesh_exe":"gmsh","qflux_data_time":2.5,"qflux_residual_tolerance":0.0002}"#,
             &mut ctx,
         );
         assert!(out.ok, "{}", out.content);
         assert_eq!(ctx.cfg.qflux.root, "D:/QFLUX");
         assert_eq!(ctx.cfg.qflux.cores, 128);
+        assert_eq!(ctx.cfg.qflux.data_time, 2.5);
+        assert_eq!(ctx.cfg.qflux.residual_tolerance, 2e-4);
     }
 
     /// 程序名归一化：取最后一段、去引号、去 .exe、转小写
@@ -1394,5 +1637,104 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&src_dir);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 残差文件解析：跳过 iter/walltime/lefttime，只保留物理量残差
+    #[test]
+    fn parses_residual_table() {
+        let dir = std::env::temp_dir().join(format!("qfa-res-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = " #iter   continuity          U.x          U.y          U.z    walltime    lefttime\n\
+                     1   1.0000e+00   1.0000e+00   1.0000e+00   1.0000e+00  3.4671e-01  1.0398e+03\n\
+                     2   4.3467e-07   5.4335e-06   9.9858e-06   5.5918e-06  1.2209e+02  3.2842e+02\n";
+        std::fs::write(dir.join("fluid-Residual.dat"), text).unwrap();
+        let records = read_residuals(&dir);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].iter, Some(2));
+        assert_eq!(records[0].file, "fluid-Residual.dat");
+        assert_eq!(records[0].values.len(), 4);
+        assert_eq!(records[0].values[0].0, "continuity");
+        assert!((records[0].values[0].1 - 4.3467e-07).abs() < 1e-12);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 退出码为 0 但残差不达标时不得记为求解完成
+    #[test]
+    fn solve_check_requires_converged_residual() {
+        let dir = std::env::temp_dir().join(format!("qfa-solve-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let summary = verify_solve(&dir, 1e-4);
+        assert!(!summary.ok, "{}", summary.detail);
+
+        let text = "#iter continuity U.x\n1 1.0 1.0\n2 3.0e-3 2.0e-3\n";
+        std::fs::write(dir.join("fluid-Residual.dat"), text).unwrap();
+        let summary = verify_solve(&dir, 1e-4);
+        assert!(!summary.ok, "未收敛不应通过：{}", summary.detail);
+
+        let text = "#iter continuity U.x\n1 1.0 1.0\n2 3.0e-6 2.0e-6\n";
+        std::fs::write(dir.join("fluid-Residual.dat"), text).unwrap();
+        let summary = verify_solve(&dir, 1e-4);
+        assert!(summary.ok, "{}", summary.detail);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 真实 CLI 把残差写到 core/data，核验需要能找到该位置
+    #[test]
+    fn solve_check_reads_core_data_dir() {
+        let dir = std::env::temp_dir().join(format!("qfa-solve-data-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let data = dir.join("core").join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let text = "#iter continuity U.x U.y U.z epsilon k walltime lefttime\n\
+                     1 0.0 1.0 1.0 1.0 7.5e-1 1.0 5.3e-2 5.3e1\n\
+                     2 0.0 2.0e-6 3.0e-6 1.0e-6 4.0e-6 5.0e-6 6.5e-2 3.2e1\n";
+        std::fs::write(data.join("fluid-Residual.dat"), text).unwrap();
+        let summary = verify_solve(&dir, 1e-4);
+        assert!(summary.ok, "{}", summary.detail);
+        assert!(summary.detail.contains("fluid-Residual.dat@2"), "{}", summary.detail);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 多区域结果逐个验收；不能只挑 fluid 残差而漏掉其他区域。
+    #[test]
+    fn solve_check_checks_every_region_residual() {
+        let dir = std::env::temp_dir().join(format!("qfa-solve-regions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let data = dir.join("core").join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(
+            data.join("fluid-Residual.dat"),
+            "#iter continuity U.x walltime lefttime\n1 1.0 1.0 5e5 1e5\n2 2e-5 3e-5 6e5 0\n",
+        )
+        .unwrap();
+        std::fs::write(
+            data.join("solid-Residual.dat"),
+            "#iter energy walltime lefttime\n1 1.0 7e5 1e5\n2 4e-4 8e5 0\n",
+        )
+        .unwrap();
+        let summary = verify_solve(&dir, 1e-4);
+        assert!(!summary.ok, "solid 残差超过阈值：{}", summary.detail);
+        assert!(summary.detail.contains("solid-Residual.dat"));
+        assert!(summary.detail.contains("4.00e-4"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// NaN/Inf 不能被解析器忽略或当作小残差。
+    #[test]
+    fn solve_check_rejects_non_finite_residuals() {
+        let dir = std::env::temp_dir().join(format!("qfa-solve-nan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("fluid-Residual.dat"),
+            "#iter continuity U.x walltime lefttime\n1 NaN Inf 1e9 0\n",
+        )
+        .unwrap();
+        let summary = verify_solve(&dir, 1e-4);
+        assert!(!summary.ok, "{}", summary.detail);
+        assert!(summary.detail.contains("NaN/Inf"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

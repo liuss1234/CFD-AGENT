@@ -1,13 +1,13 @@
 //! 附件与多模态素材处理
 //!
 //! 提供免依赖的 Base64 编码、图片 Data URI 生成、按后缀判断文件类型，
-//! 以及内置应用图标（assets/QFlux-AI-v5.png）的解码与纹理上传。
+//! 以及内置应用图标（assets/QFlux-AI-v6.png）的解码与纹理上传。
 
 use anyhow::{bail, Context, Result};
 use std::path::Path;
 
 /// 内置应用图标（编译期嵌入，不依赖外部文件）
-const LOGO_PNG: &[u8] = include_bytes!("../assets/QFlux-AI-v5.png");
+const LOGO_PNG: &[u8] = include_bytes!("../assets/QFlux-AI-v6.png");
 
 /// 内置用户头像（人形剪影，透明底，编译期嵌入）
 const USER_PNG: &[u8] = include_bytes!("../assets/user.png");

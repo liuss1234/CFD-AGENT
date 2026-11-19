@@ -18,7 +18,7 @@
      或选 `Ollama 本地` → 地址 `http://127.0.0.1:11434`、模型 `qwen2.5:7b`（需先 `ollama serve` 并 `ollama pull qwen2.5:7b`，模型须支持 tools）。
    - **几何工具**：名称、可执行文件、参数模板（默认 FreeCAD：`freecadcmd`）。
    - **网格软件**：名称、可执行文件、参数模板（默认 Gmsh）。
-   - **QFLUX**：安装根目录（`uiToCore`/`partition`/`qcore`/`recombine` 会自动在根目录与其 `bin/` 下查找），
+   - **QFLUX**：安装根目录（`uiToCore`/`partition`/`qcore`/`recombine` 会自动在根目录、`bin/` 与 `Core/` 下查找），
      MPI 启动器、并行核数、环境脚本（加载许可证的 `.bat`）。
    - **工作目录**：案例都创建在该目录下。
 3. 点「测试连接」确认模型可用 → 「保存」。
@@ -80,11 +80,13 @@
 
 | 阶段 | 实际命令 |
 |---|---|
-| 前处理 | `uiToCore <case>.qfx`（自动在案例目录查找唯一 `.qfx`） |
-| 分区 | `partition -n <cores> -t 0 <case>` |
-| 求解 | `<mpi> -n <cores> <qcore> <case> -p --partall 2 [额外参数]`；MPI 留空则直接启动 `qcore` |
-| 合并 | `recombine <case>` |
+| 前处理 | `uiToCore <case>.qfx <03_project>/core/case <03_project>/core/data`（自动在案例目录查找唯一 `.qfx`） |
+| 分区 | `partition -n <cores> -t <data_time> -d <03_project>/core/data <03_project>/core/case/<CASE>.memory` |
+| 求解 | `<mpi> -n <cores> <qcore> -p --partall 2 -d <03_project>/core/data [额外选项] <03_project>/core/case/<CASE>.memory`；MPI 留空则直接启动 `qcore` |
+| 合并 | `recombine -n <cores> -t <data_time> -d <03_project>/core/data <03_project>/core/case/<CASE>.memory` |
 
+- 不同 QFLUX 版本或工程的 memory 文件名可能是 `SaveData.memory`，也可能按 QFX 内部案例名命名；运行时优先选择 `SaveData.memory`，否则要求 `core/case` 中恰好只有一个 `.memory` 文件。
+- `qcore` 退出码为 0 只表示进程正常结束。智能体还会读取 `core/data/*-Residual.dat`，跳过 `iter`、`walltime`、`lefttime` 列，检查所有区域末行残差是否有限且不超过默认阈值 `1e-4`；缺残差、NaN/Inf 或未达阈值时标记失败，不归档本次结果到 `04_results/`。阈值与分区/合并数据时刻可通过 `configure` 的 `qflux_residual_tolerance`、`qflux_data_time` 设置。
 - 环境脚本存在时，Windows 用 `cmd /C call "<env.bat>" && 命令`，Linux 用 `bash -lc 'source "<env.sh>" && 命令'`，以正确加载许可证与运行时库。
 - 每次执行都会写入 `<案例目录>/logs/agent-YYYYmmdd-HHMMSS.log`，界面卡片可展开查看实时输出，也可让智能体「看最后 60 行」。
 - 求解可能长时间运行；`writeControl = atEnd` 的案例中途停止不会产出流场文件（QFLUX 自身行为，非本工具限制）。

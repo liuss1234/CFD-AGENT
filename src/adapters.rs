@@ -7,7 +7,7 @@
 
 use crate::config::{Config, DEFAULT_GEOMETRY_ARGS, DEFAULT_MESH_ARGS};
 use crate::process::CmdSpec;
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 
 /// QFLUX 流程阶段
@@ -189,12 +189,18 @@ pub fn mesh_cmd(cfg: &Config, case_dir: &Path, input: &Path, output: &Path) -> R
     Ok(spec)
 }
 
+/// QFLUX 核心输入/输出子目录名（位于案例运行目录下）
+///
+/// 结构：`core/case`（核心 CASE）与 `core/data`（数据目录），
+/// 与 uiToCore / partition / qcore / recombine 的三个位置参数一一对应。
+pub const CORE_SUBDIR: &str = "core";
+
 /// QFLUX 各阶段命令
 pub fn qflux_cmd(
     cfg: &Config,
     stage: QStage,
     case_dir: &Path,
-    case_name: &str,
+    _case_name: &str,
     qfx: Option<&Path>,
 ) -> Result<CmdSpec> {
     let q = &cfg.qflux;
@@ -202,46 +208,83 @@ pub fn qflux_cmd(
         // 根目录为空时允许依赖 PATH，但给出明确提示路径在命令解析失败时更有帮助
     }
     let cores = q.cores.max(1).to_string();
+    let time = format!("{}", q.data_time);
+    let core = case_dir.join(CORE_SUBDIR);
+    let core_case = core.join("case");
+    let core_data = core.join("data");
     let mut spec = match stage {
         QStage::Preprocess => {
             let qfx = qfx
                 .ok_or_else(|| anyhow::anyhow!("前处理需要 .qfx 工程文件，但案例目录中未找到"))?;
             let exe = resolve_qflux_exe(&q.root, &q.ui_to_core)?;
+            // uiToCore 需要三个位置参数：UI 工程 / 核心 CASE 路径 / 数据目录
+            std::fs::create_dir_all(&core_case)?;
+            std::fs::create_dir_all(&core_data)?;
             let mut s = CmdSpec::new(exe);
-            s.args = vec![qfx.to_string_lossy().to_string()];
+            s.args = vec![
+                qfx.to_string_lossy().to_string(),
+                core_case.to_string_lossy().to_string(),
+                core_data.to_string_lossy().to_string(),
+            ];
             s
         }
         QStage::Partition => {
             let exe = resolve_qflux_exe(&q.root, &q.partition)?;
+            // 不同 QFX 工程内部名称不同，优先 SaveData.memory，否则定位唯一 memory 文件。
+            let core_memory = resolve_core_memory(&core_case)?;
             let mut s = CmdSpec::new(exe);
-            s.args = vec!["-n".into(), cores, "-t".into(), "0".into(), case_name.to_string()];
+            s.args = vec![
+                "-n".into(),
+                cores,
+                "-t".into(),
+                time,
+                "-d".into(),
+                core_data.to_string_lossy().to_string(),
+                core_memory.to_string_lossy().to_string(),
+            ];
             s
         }
         QStage::Solve => {
             let qcore = resolve_qflux_exe(&q.root, &q.qcore)?;
+            let core_memory = resolve_core_memory(&core_case)?;
             let mut extra = split_args(&q.extra_solve_args);
-            let mut args: Vec<String> = Vec::new();
+            // 选项必须写在 CASE 位置参数之前，否则会被解析成额外位置参数
+            let mut opts: Vec<String> = vec![
+                "-p".into(),
+                "--partall".into(),
+                "2".into(),
+                "-d".into(),
+                core_data.to_string_lossy().to_string(),
+            ];
+            opts.append(&mut extra);
+            opts.push(core_memory.to_string_lossy().to_string());
+            let mut args = opts.clone();
             let program = if q.mpi.trim().is_empty() {
                 qcore.clone()
             } else {
-                args.push("-n".into());
-                args.push(cores);
-                args.push(qcore);
+                let mut launch = vec!["-n".into(), cores, qcore];
+                launch.append(&mut args);
+                args = launch;
                 q.mpi.trim().to_string()
             };
-            args.push(case_name.to_string());
-            args.push("-p".into());
-            args.push("--partall".into());
-            args.push("2".into());
-            args.append(&mut extra);
             let mut s = CmdSpec::new(program);
             s.args = args;
             s
         }
         QStage::Recombine => {
             let exe = resolve_qflux_exe(&q.root, &q.recombine)?;
+            let core_memory = resolve_core_memory(&core_case)?;
             let mut s = CmdSpec::new(exe);
-            s.args = vec![case_name.to_string()];
+            // recombine 必须同时给出核数、数据时刻与数据目录
+            s.args = vec![
+                "-n".into(),
+                cores,
+                "-t".into(),
+                time,
+                "-d".into(),
+                core_data.to_string_lossy().to_string(),
+                core_memory.to_string_lossy().to_string(),
+            ];
             s
         }
     };
@@ -250,7 +293,43 @@ pub fn qflux_cmd(
     Ok(wrap_env_script(spec, q.env_script.trim()))
 }
 
-/// 在 QFLUX 安装目录中定位可执行文件（root、root/bin，自动补 .exe）
+/// 定位 uiToCore 实际生成的核心 CASE 文件。
+///
+/// 本机已验证的 QFLUX 版本会以 QFX 内部案例名生成 `<name>.memory`；
+/// 部分版本或工程会生成 `SaveData.memory`，因此优先使用该固定名，
+/// 否则仅接受唯一的 `.memory` 文件，避免错误地把目录传给求解器。
+pub fn resolve_core_memory(core_case: &Path) -> Result<PathBuf> {
+    let save_data = core_case.join("SaveData.memory");
+    if save_data.is_file() {
+        return Ok(save_data);
+    }
+
+    let mut memories = std::fs::read_dir(core_case)
+        .with_context(|| format!("无法读取 QFLUX 核心 CASE 目录：{}", core_case.display()))?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .extension()
+                    .is_some_and(|ext| ext.to_string_lossy().eq_ignore_ascii_case("memory"))
+        })
+        .collect::<Vec<_>>();
+    memories.sort();
+    match memories.as_slice() {
+        [only] => Ok(only.clone()),
+        [] => anyhow::bail!(
+            "QFLUX 核心 CASE 目录中没有 .memory 文件：{}；请先成功运行 preprocess",
+            core_case.display()
+        ),
+        _ => anyhow::bail!(
+            "QFLUX 核心 CASE 目录中有多个 .memory 文件，无法确定计算 CASE：{}；请保留目标文件或 SaveData.memory",
+            core_case.display()
+        ),
+    }
+}
+
+/// 在 QFLUX 安装目录中定位可执行文件（root、root/bin、root/Core，自动补 .exe）
 pub fn resolve_qflux_exe(root: &str, name: &str) -> Result<String> {
     let name = name.trim();
     if name.is_empty() {
@@ -266,7 +345,11 @@ pub fn resolve_qflux_exe(root: &str, name: &str) -> Result<String> {
     }
     let root_path = Path::new(root);
     let mut cands: Vec<PathBuf> = Vec::new();
-    for dir in [root_path.to_path_buf(), root_path.join("bin")] {
+    for dir in [
+        root_path.to_path_buf(),
+        root_path.join("bin"),
+        root_path.join("Core"),
+    ] {
         cands.push(dir.join(name));
         if !name.to_ascii_lowercase().ends_with(".exe") {
             cands.push(dir.join(format!("{name}.exe")));
@@ -458,7 +541,11 @@ pub fn detect_qflux(root: &str) -> QFluxDetect {
     if !root_path.is_dir() {
         return out;
     }
-    let dirs = [root_path.to_path_buf(), root_path.join("bin")];
+    let dirs = [
+        root_path.to_path_buf(),
+        root_path.join("bin"),
+        root_path.join("Core"),
+    ];
     let mut stems: Vec<String> = Vec::new();
     for dir in &dirs {
         if let Ok(entries) = std::fs::read_dir(dir) {
@@ -557,5 +644,95 @@ mod tests {
         assert_eq!(QStage::parse("solve"), Some(QStage::Solve));
         assert_eq!(QStage::parse("后处理"), Some(QStage::Recombine));
         assert_eq!(QStage::parse("unknown"), None);
+    }
+
+    /// 本机 QFLUX 把核心程序放在安装目录的 Core/ 下
+    #[test]
+    fn resolve_exe_finds_core_subdir() {
+        let dir = std::env::temp_dir().join(format!("qfa-core-exe-{}", std::process::id()));
+        let core = dir.join("Core");
+        std::fs::create_dir_all(&core).unwrap();
+        let exe = core.join(if cfg!(windows) { "qcore.exe" } else { "qcore" });
+        std::fs::write(&exe, b"").unwrap();
+        let got = resolve_qflux_exe(dir.to_str().unwrap(), "qcore").unwrap();
+        assert!(got.starts_with(core.to_string_lossy().as_ref()), "{got}");
+        let detected = detect_qflux(dir.to_str().unwrap());
+        assert_eq!(detected.qcore.as_deref(), Some("qcore"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 优先使用固定名；否则接受 QFX 内部名称对应的唯一 .memory 文件。
+    #[test]
+    fn resolves_save_data_or_unique_case_memory() {
+        let dir = std::env::temp_dir().join(format!("qfa-memory-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let internal_name = dir.join("cylinder_demo.memory");
+        std::fs::write(&internal_name, b"case").unwrap();
+        assert_eq!(resolve_core_memory(&dir).unwrap(), internal_name);
+
+        let save_data = dir.join("SaveData.memory");
+        std::fs::write(&save_data, b"case").unwrap();
+        assert_eq!(resolve_core_memory(&dir).unwrap(), save_data);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 各阶段必须带齐 QFLUX 命令行要求的位置参数与选项
+    #[test]
+    fn qflux_cmd_passes_core_paths_and_required_options() {
+        let base = std::env::temp_dir().join(format!("qfa-core-cmd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("install");
+        let core = root.join("Core");
+        std::fs::create_dir_all(&core).unwrap();
+        for name in ["uiToCore", "partition", "qcore", "recombine"] {
+            std::fs::write(core.join(format!("{name}.exe")), b"").unwrap();
+        }
+        let case = base.join("case");
+        std::fs::create_dir_all(&case).unwrap();
+        let qfx = case.join("demo.qfx");
+        std::fs::write(&qfx, b"x").unwrap();
+        let core_case = case.join(CORE_SUBDIR).join("case");
+        std::fs::create_dir_all(&core_case).unwrap();
+        let core_memory = core_case.join("cylinder_demo.memory");
+        std::fs::write(&core_memory, b"case").unwrap();
+
+        let mut cfg = Config::default();
+        cfg.qflux.root = root.to_string_lossy().to_string();
+        cfg.qflux.cores = 4;
+        cfg.qflux.data_time = 0.0;
+
+        let spec = qflux_cmd(&cfg, QStage::Preprocess, &case, "demo", Some(&qfx)).unwrap();
+        assert_eq!(spec.args.len(), 3, "uiToCore 需要 3 个位置参数");
+        assert!(spec.args[1].replace('\\', "/").ends_with("core/case"));
+        assert!(spec.args[2].replace('\\', "/").ends_with("core/data"));
+
+        let spec = qflux_cmd(&cfg, QStage::Partition, &case, "demo", None).unwrap();
+        assert_eq!(spec.args[0], "-n");
+        assert_eq!(spec.args[1], "4");
+        assert_eq!(spec.args[2], "-t");
+        assert_eq!(spec.args[4], "-d");
+        assert!(
+            spec.args[6].replace('\\', "/").ends_with("core/case/cylinder_demo.memory"),
+            "CASE 参数必须是 memory 文件：{}",
+            spec.args[6]
+        );
+
+        let spec = qflux_cmd(&cfg, QStage::Solve, &case, "demo", None).unwrap();
+        assert_eq!(spec.program, "mpiexec");
+        assert_eq!(spec.args[0], "-n");
+        assert_eq!(spec.args[1], "4");
+        let core_name = spec.args.last().unwrap().replace('\\', "/");
+        assert!(core_name.ends_with("core/case/cylinder_demo.memory"));
+        let case_arg = spec.args.len() - 1;
+        let partall = spec.args.iter().position(|arg| arg == "--partall").unwrap();
+        let data = spec.args.iter().position(|arg| arg == "-d").unwrap();
+        assert!(partall < case_arg && data < case_arg, "qcore 选项必须在 CASE 之前");
+
+        let spec = qflux_cmd(&cfg, QStage::Recombine, &case, "demo", None).unwrap();
+        assert_eq!(spec.args.len(), 7, "recombine 需要 -n/-t/-d 与 CASE");
+        assert!(spec.args[6].replace('\\', "/").ends_with("core/case/cylinder_demo.memory"));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

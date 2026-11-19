@@ -190,6 +190,10 @@ pub struct QFluxConfig {
     pub env_script: String,
     /// 追加到 qcore 的额外参数
     pub extra_solve_args: String,
+    /// 分区/合并使用的数据时刻（定常为 0；瞬态填对应物理时间）
+    pub data_time: f64,
+    /// 收敛判据：残差最大值上限，超过则不视为求解完成
+    pub residual_tolerance: f64,
     /// MCP 控制类工具执行前，若检测到 QFLUX 宿主未运行，自动以 `QFLUX.exe --lc` 拉起宿主
     pub auto_host: bool,
 }
@@ -206,6 +210,8 @@ impl Default for QFluxConfig {
             cores: DEFAULT_CORES,
             env_script: String::new(),
             extra_solve_args: String::new(),
+            data_time: 0.0,
+            residual_tolerance: 1e-4,
             auto_host: true,
         }
     }
@@ -347,6 +353,7 @@ impl Config {
              - 网格软件: {} (exe: {})\n\
              - QFLUX 根目录: {}\n\
              - QFLUX 命令: uiToCore={}, partition={}, qcore={}, recombine={}, mpi={}, 核数={}\n\
+             - QFLUX 数据时刻: {}；最大残差阈值: {:.1e}\n\
              - 环境脚本: {}\n\
              - 工作目录: {}\n\
              - 交付目录: 01_geometry / 02_mesh / 03_project / 04_results\n\
@@ -365,6 +372,8 @@ impl Config {
             self.qflux.recombine,
             blank(&self.qflux.mpi, "串行"),
             self.qflux.cores,
+            self.qflux.data_time,
+            self.qflux.residual_tolerance,
             blank(&self.qflux.env_script, "无"),
             self.workspace,
             if self.enabled_skills.is_empty() {
@@ -422,6 +431,8 @@ mod tests {
         assert_eq!(back.geometry.name, "FreeCAD");
         assert_eq!(back.mesh.name, "Gmsh");
         assert_eq!(back.qflux.cores, DEFAULT_CORES);
+        assert_eq!(back.qflux.data_time, 0.0);
+        assert_eq!(back.qflux.residual_tolerance, 1e-4);
         assert!(back.always_on_top);
     }
 
@@ -433,6 +444,8 @@ mod tests {
         assert_eq!(cfg.llm.provider, DEFAULT_PROVIDER);
         assert_eq!(cfg.llm.provider, Provider::OpenAi);
         assert_eq!(cfg.qflux.qcore, "qcore");
+        assert_eq!(cfg.qflux.data_time, 0.0);
+        assert_eq!(cfg.qflux.residual_tolerance, 1e-4);
         assert_eq!(cfg.geometry.name, "FreeCAD");
     }
 }
