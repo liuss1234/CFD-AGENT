@@ -51,9 +51,7 @@ fn ensure_case_dirs(root: &Path) -> Result<()> {
 pub fn dir_for_ext(ext: &str) -> &'static str {
     match ext.to_ascii_lowercase().as_str() {
         "step" | "stp" | "iges" | "igs" | "brep" | "stl" | "x_t" | "x_b" | "sldprt" | "catpart"
-        | "3dm" | "fcmacro" | "py" | "bas" | "swp" | "scr" | "dxf" | "dwg" | "obj" => {
-            DIR_GEOMETRY
-        }
+        | "3dm" | "fcmacro" | "py" | "bas" | "swp" | "scr" | "dxf" | "dwg" | "obj" => DIR_GEOMETRY,
         "geo" | "msh" | "cgns" | "nas" | "unv" | "neu" => DIR_MESH,
         "dat" | "res" | "plt" | "vtk" | "csv" | "tec" | "out" | "ens" | "chk" => DIR_RESULTS,
         _ => DIR_PROJECT,
@@ -94,8 +92,7 @@ pub fn import_attachment(root: &Path, src: &Path) -> Result<PathBuf> {
             }
         }
     }
-    std::fs::copy(src, &dest)
-        .with_context(|| format!("复制附件失败：{}", src.display()))?;
+    std::fs::copy(src, &dest).with_context(|| format!("复制附件失败：{}", src.display()))?;
     Ok(dest)
 }
 
@@ -170,6 +167,27 @@ fn collect_results(src_dir: &Path, results: &Path) -> Vec<String> {
             continue;
         }
         if std::fs::copy(&p, results.join(&name)).is_ok() {
+            copied.push(name);
+        }
+    }
+    copied
+}
+
+/// 仅在求解或合并通过残差验收后归档结果；失败工况不创建 04_results。
+fn archive_qflux_results(
+    stage: QStage,
+    verified: bool,
+    root: &Path,
+    project: &Path,
+) -> Vec<String> {
+    if !verified || !matches!(stage, QStage::Solve | QStage::Recombine) {
+        return Vec::new();
+    }
+    let results = root.join(DIR_RESULTS);
+    // 当前 QFLUX 将流场、监测量与残差写入 core/data；旧案例仍兼容工程根目录。
+    let mut copied = collect_results(&project.join(adapters::CORE_SUBDIR).join("data"), &results);
+    for name in collect_results(project, &results) {
+        if !copied.contains(&name) {
             copied.push(name);
         }
     }
@@ -298,7 +316,7 @@ pub fn defs() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "qflux_run".into(),
-            description: "执行 QFLUX 阶段。stage 取值：preprocess（qfx→case）、partition（网格分区）、solve（求解）、recombine（合并结果）。必须按顺序执行；solve 可能长时间运行。".into(),
+            description: "执行 QFLUX 阶段。stage 取值：preprocess（qfx→case）、partition（网格分区）、solve（求解）、recombine（合并结果）。并行模式按顺序执行；MPI 留空或核数为 1 时自动跳过 partition/recombine，串行求解后仍核验残差。solve 可能长时间运行。".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -390,9 +408,7 @@ pub fn execute(name: &str, raw_args: &str, ctx: &mut ToolCtx) -> ToolOut {
 fn tool_configure(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
     let cfg = &mut *ctx.cfg;
     let data_time = args.get("qflux_data_time").and_then(Value::as_f64);
-    let residual_tolerance = args
-        .get("qflux_residual_tolerance")
-        .and_then(Value::as_f64);
+    let residual_tolerance = args.get("qflux_residual_tolerance").and_then(Value::as_f64);
     if data_time.is_some_and(|v| !v.is_finite()) {
         bail!("qflux_data_time 必须是有限数值");
     }
@@ -565,7 +581,11 @@ fn tool_read_file(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
     let bytes = std::fs::read(&full)?;
     let slice = &bytes[..bytes.len().min(max)];
     let text = String::from_utf8_lossy(slice).to_string();
-    let suffix = if bytes.len() > max { "\n…（已截断）" } else { "" };
+    let suffix = if bytes.len() > max {
+        "\n…（已截断）"
+    } else {
+        ""
+    };
     Ok(format!("文件：{}\n{}\n{}", full.display(), text, suffix))
 }
 
@@ -667,8 +687,9 @@ fn tool_run_mesh(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
 
 fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
     let stage_s = get_str(args, "stage").ok_or_else(|| anyhow::anyhow!("缺少参数 stage"))?;
-    let stage = QStage::parse(&stage_s)
-        .ok_or_else(|| anyhow::anyhow!("stage 必须是 preprocess / partition / solve / recombine"))?;
+    let stage = QStage::parse(&stage_s).ok_or_else(|| {
+        anyhow::anyhow!("stage 必须是 preprocess / partition / solve / recombine")
+    })?;
     let root = case_root(ctx);
     if !root.is_dir() {
         bail!("案例目录不存在：{}", root.display());
@@ -690,9 +711,7 @@ fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
         None
     };
     if stage == QStage::Preprocess && qfx.is_none() {
-        bail!(
-            "没有 .qfx 工程文件，请把工程文件放到 {DIR_PROJECT}/ 或指定 qfx 参数"
-        );
+        bail!("没有 .qfx 工程文件，请把工程文件放到 {DIR_PROJECT}/ 或指定 qfx 参数");
     }
 
     // 工程文件与 QFLUX case 统一在 03_project 目录中运行
@@ -702,6 +721,47 @@ fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
     } else {
         root.clone()
     };
+    if adapters::qflux_is_serial(ctx.cfg) {
+        match stage {
+            QStage::Partition => {
+                let memory =
+                    adapters::resolve_core_memory(&cwd.join(adapters::CORE_SUBDIR).join("case"))?;
+                let idx = ctx.wf.begin_step(Stage::Partition, "QFLUX 分区");
+                ctx.wf.partition_done = true;
+                ctx.wf.stage = Stage::Partition;
+                ctx.wf.end_step(
+                    idx,
+                    true,
+                    format!("串行模式跳过 partition；CASE={}", memory.display()),
+                );
+                let _ = (ctx.emit)(ToolEv::Stage(ctx.wf.stage.label().to_string()));
+                return Ok(format!(
+                    "串行模式：已确认 CASE {}，跳过不支持单核的 partition.exe。",
+                    memory.display()
+                ));
+            }
+            QStage::Recombine => {
+                let idx = ctx.wf.begin_step(Stage::Post, "QFLUX 结果核验（串行）");
+                let check = verify_solve(&cwd, ctx.cfg.qflux.residual_tolerance);
+                ctx.wf.solve_done = check.ok;
+                ctx.wf.post_done = check.ok;
+                ctx.wf.stage = if check.ok { Stage::Done } else { Stage::Failed };
+                ctx.wf.end_step(idx, check.ok, check.detail.clone());
+                let _ = (ctx.emit)(ToolEv::Stage(ctx.wf.stage.label().to_string()));
+                let copied = archive_qflux_results(stage, check.ok, &root, &cwd);
+                let archived = if copied.is_empty() {
+                    String::new()
+                } else {
+                    format!("\n已归档到 {DIR_RESULTS}/：{}", copied.join("、"))
+                };
+                return Ok(format!(
+                    "串行模式：qcore 已直接写出结果，无需 recombine.exe。求解核验：{}{}",
+                    check.detail, archived
+                ));
+            }
+            _ => {}
+        }
+    }
     let spec = adapters::qflux_cmd(ctx.cfg, stage, &cwd, &case_name, qfx.as_deref())?;
     let (title, ui_stage) = match stage {
         QStage::Preprocess => ("前处理（uiToCore）", Stage::Preprocess),
@@ -724,13 +784,23 @@ fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
             QStage::Solve => {
                 // 退出码只说明进程结束；必须用残差与数据产物核验后才算完成
                 let check = verify_solve(&cwd, ctx.cfg.qflux.residual_tolerance);
-                rep.content.push_str(&format!("\n求解核验：{}", check.detail));
+                rep.content
+                    .push_str(&format!("\n求解核验：{}", check.detail));
+                verified = apply_solve_check(&mut ctx.wf, &check);
+            }
+            QStage::Recombine => {
+                // 防止未收敛案例在单独执行 recombine 后绕过 solve 阶段的归档门禁。
+                let check = verify_solve(&cwd, ctx.cfg.qflux.residual_tolerance);
+                rep.content
+                    .push_str(&format!("\n合并后求解核验：{}", check.detail));
                 verified = check.ok;
                 if check.ok {
                     ctx.wf.solve_done = true;
-                    ctx.wf.stage = Stage::Post;
+                    ctx.wf.post_done = true;
+                    ctx.wf.stage = Stage::Done;
                 } else {
                     ctx.wf.solve_done = false;
+                    ctx.wf.post_done = false;
                     ctx.wf.stage = Stage::Failed;
                     if let Some(step) = ctx.wf.steps.last_mut() {
                         step.status = StepStatus::Err;
@@ -738,38 +808,22 @@ fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
                     }
                 }
             }
-            QStage::Recombine => {
-                ctx.wf.post_done = true;
-                ctx.wf.stage = Stage::Done;
-            }
         }
         let _ = (ctx.emit)(ToolEv::Stage(ctx.wf.stage.label().to_string()));
         // 求解 / 合并完成后，把结果文件复制到 04_results 作为交付物
-        if matches!(stage, QStage::Solve | QStage::Recombine) && verified {
-            let results = root.join(DIR_RESULTS);
-            // 当前 QFLUX 将流场、监测量与残差写入 core/data；旧案例仍兼容工程根目录。
-            let mut copied = collect_results(
-                &cwd.join(adapters::CORE_SUBDIR).join("data"),
-                &results,
-            );
-            for name in collect_results(&cwd, &results) {
-                if !copied.contains(&name) {
-                    copied.push(name);
+        let copied = archive_qflux_results(stage, verified, &root, &cwd);
+        if !copied.is_empty() {
+            let mut shown = copied.clone();
+            shown.truncate(8);
+            rep.content.push_str(&format!(
+                "\n已归档结果到 {DIR_RESULTS}/：{}{}",
+                shown.join("、"),
+                if copied.len() > shown.len() {
+                    format!(" 等 {} 个文件", copied.len())
+                } else {
+                    String::new()
                 }
-            }
-            if !copied.is_empty() {
-                let mut shown = copied.clone();
-                shown.truncate(8);
-                rep.content.push_str(&format!(
-                    "\n已归档结果到 {DIR_RESULTS}/：{}{}",
-                    shown.join("、"),
-                    if copied.len() > shown.len() {
-                        format!(" 等 {} 个文件", copied.len())
-                    } else {
-                        String::new()
-                    }
-                ));
-            }
+            ));
         }
     } else if stage == QStage::Solve {
         // 进程本身失败时也明确落入失败阶段，避免状态停留在“求解中”。
@@ -966,7 +1020,11 @@ fn run_and_report(
     }
     content = cap(content, 5000);
 
-    let note = format!("{}，{}", code_text, format!("共 {} 行", outcome.total_lines));
+    let note = format!(
+        "{}，{}",
+        code_text,
+        format!("共 {} 行", outcome.total_lines)
+    );
     ctx.wf.end_step(idx, ok, note);
     Ok(RunReport { ok, content })
 }
@@ -977,6 +1035,22 @@ fn run_and_report(
 struct SolveCheck {
     ok: bool,
     detail: String,
+}
+
+/// 把残差核验结果映射到工作流；失败时纠正进程退出码曾标记的成功步骤。
+fn apply_solve_check(wf: &mut Workflow, check: &SolveCheck) -> bool {
+    wf.solve_done = check.ok;
+    if !check.ok {
+        wf.post_done = false;
+    }
+    wf.stage = if check.ok { Stage::Post } else { Stage::Failed };
+    if !check.ok {
+        if let Some(step) = wf.steps.last_mut() {
+            step.status = StepStatus::Err;
+            step.note.push_str(&format!("；{}", check.detail));
+        }
+    }
+    check.ok
 }
 
 #[derive(Debug)]
@@ -1067,9 +1141,11 @@ fn read_residuals(dir: &Path) -> Vec<ResidualSeries> {
         .map(|entry| entry.path())
         .filter(|path| {
             path.is_file()
-                && path
-                    .file_name()
-                    .is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().ends_with("-residual.dat"))
+                && path.file_name().is_some_and(|name| {
+                    name.to_string_lossy()
+                        .to_ascii_lowercase()
+                        .ends_with("-residual.dat")
+                })
         })
         .collect::<Vec<_>>();
     paths.sort_by_key(|path| {
@@ -1114,7 +1190,11 @@ fn verify_solve(dir: &Path, tolerance: f64) -> SolveCheck {
             detail: format!(
                 "退出码为 0，但未在案例目录或 core/data 找到残差文件 *-Residual.dat{}；\
                  无法确认收敛，本次不记为求解完成。",
-                if has_data { "（存在数据文件，但缺少残差记录）" } else { "" }
+                if has_data {
+                    "（存在数据文件，但缺少残差记录）"
+                } else {
+                    ""
+                }
             ),
         };
     };
@@ -1127,7 +1207,9 @@ fn verify_solve(dir: &Path, tolerance: f64) -> SolveCheck {
             .join("、");
         return SolveCheck {
             ok: false,
-            detail: format!("残差文件 {files} 只有表头、无法读取或没有可解析的迭代记录，本次不记为求解完成。"),
+            detail: format!(
+                "残差文件 {files} 只有表头、无法读取或没有可解析的迭代记录，本次不记为求解完成。"
+            ),
         };
     }
     let bad = records
@@ -1144,7 +1226,13 @@ fn verify_solve(dir: &Path, tolerance: f64) -> SolveCheck {
         .iter()
         .flat_map(|record| {
             record.values.iter().map(move |(name, value)| {
-                format!("{}@{} {}={:.2e}", record.file, record.iter.unwrap_or(0), name, value)
+                format!(
+                    "{}@{} {}={:.2e}",
+                    record.file,
+                    record.iter.unwrap_or(0),
+                    name,
+                    value
+                )
             })
         })
         .collect::<Vec<_>>()
@@ -1161,7 +1249,11 @@ fn verify_solve(dir: &Path, tolerance: f64) -> SolveCheck {
         detail: format!(
             "检查 {} 个残差文件；最大残差 {max:.2e}（阈值 {tolerance:.1e}）：{summary} → {}",
             records.len(),
-            if ok { "已收敛" } else { "未达到收敛阈值" }
+            if ok {
+                "已收敛"
+            } else {
+                "未达到收敛阈值"
+            }
         ),
     }
 }
@@ -1205,7 +1297,11 @@ fn find_first_in_dirs(root: &Path, dirs: &[&str], exts: &[&str]) -> Option<PathB
 fn resolve_path(ctx: &ToolCtx, p: &str) -> Result<PathBuf> {
     let raw = PathBuf::from(p);
     let base = case_root(ctx);
-    let joined = if raw.is_absolute() { raw } else { base.join(raw) };
+    let joined = if raw.is_absolute() {
+        raw
+    } else {
+        base.join(raw)
+    };
     let norm = real_path(&joined);
     let mut allowed: Vec<PathBuf> = Vec::new();
     if !ctx.cfg.workspace.trim().is_empty() {
@@ -1394,10 +1490,34 @@ fn is_allowed_program(program: &str, cfg: &Config) -> bool {
 
     // 一律拒绝：命令解释器与系统级工具（容易绕过其他防护）
     const DENY: &[&str] = &[
-        "cmd", "powershell", "pwsh", "wscript", "cscript", "bash", "sh", "zsh",
-        "reg", "regedit", "schtasks", "sc", "net", "netsh", "attrib", "icacls",
-        "format", "diskpart", "shutdown", "taskkill", "del", "erase", "rd", "rmdir",
-        "curl", "wget", "bitsadmin", "certutil",
+        "cmd",
+        "powershell",
+        "pwsh",
+        "wscript",
+        "cscript",
+        "bash",
+        "sh",
+        "zsh",
+        "reg",
+        "regedit",
+        "schtasks",
+        "sc",
+        "net",
+        "netsh",
+        "attrib",
+        "icacls",
+        "format",
+        "diskpart",
+        "shutdown",
+        "taskkill",
+        "del",
+        "erase",
+        "rd",
+        "rmdir",
+        "curl",
+        "wget",
+        "bitsadmin",
+        "certutil",
     ];
     if DENY.contains(&base.as_str()) {
         return false;
@@ -1425,8 +1545,7 @@ fn is_allowed_program(program: &str, cfg: &Config) -> bool {
     }
     let declared_ok = declared.iter().any(|d| {
         let d = d.trim().trim_matches('"');
-        !d.is_empty()
-            && (d.eq_ignore_ascii_case(raw) || program_basename(d) == base)
+        !d.is_empty() && (d.eq_ignore_ascii_case(raw) || program_basename(d) == base)
     });
 
     // 绝对路径：解释器可位于任意虚拟环境/便携安装；其他程序必须位于受信任的安装目录内
@@ -1439,9 +1558,7 @@ fn is_allowed_program(program: &str, cfg: &Config) -> bool {
         let in_trusted = trusted.iter().any(|t| real.starts_with(t));
         let exact = declared.iter().any(|d| {
             let d = d.trim().trim_matches('"');
-            !d.is_empty()
-                && Path::new(d).is_absolute()
-                && real == real_path(Path::new(d))
+            !d.is_empty() && Path::new(d).is_absolute() && real == real_path(Path::new(d))
         });
         return in_trusted || exact;
     }
@@ -1471,6 +1588,76 @@ mod tests {
         let mut wf = Workflow::default();
         wf.reset(dir.to_string_lossy().to_string());
         (cfg, wf, Arc::new(AtomicBool::new(false)))
+    }
+
+    #[test]
+    fn unconverged_qflux_result_is_not_archived() {
+        let root = std::env::temp_dir().join(format!("qfa-archive-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let project = root.join(DIR_PROJECT);
+        let data = project.join(adapters::CORE_SUBDIR).join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("demo-00005.dat"), b"flow field").unwrap();
+
+        for stage in [QStage::Solve, QStage::Recombine] {
+            let copied = archive_qflux_results(stage, false, &root, &project);
+            assert!(copied.is_empty());
+            assert!(!root.join(DIR_RESULTS).exists());
+        }
+
+        let copied = archive_qflux_results(QStage::Solve, true, &root, &project);
+        assert_eq!(copied, vec!["demo-00005.dat"]);
+        assert!(root.join(DIR_RESULTS).join("demo-00005.dat").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 单核串行无需外部 partition/recombine 程序，但仍验收并归档结果。
+    #[test]
+    fn serial_qflux_skips_partition_and_recombine_commands() {
+        let root = std::env::temp_dir().join(format!("qfa-serial-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let project = root.join(DIR_PROJECT);
+        let case = project.join(adapters::CORE_SUBDIR).join("case");
+        let data = project.join(adapters::CORE_SUBDIR).join("data");
+        std::fs::create_dir_all(&case).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(case.join("SaveData.memory"), b"case").unwrap();
+
+        let mut cfg = Config::default();
+        cfg.workspace = root.to_string_lossy().to_string();
+        cfg.qflux.mpi.clear();
+        cfg.qflux.cores = 4; // MPI 留空仍明确采用串行模式。
+        let mut wf = Workflow::default();
+        wf.reset(root.to_string_lossy().to_string());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut emit = |_event: ToolEv| {};
+        let mut ctx = ToolCtx {
+            cfg: &mut cfg,
+            wf: &mut wf,
+            cancel: &cancel,
+            emit: &mut emit,
+        };
+
+        let partition = execute("qflux_run", r#"{"stage":"partition"}"#, &mut ctx);
+        assert!(partition.ok, "{}", partition.content);
+        assert!(partition.content.contains("跳过"));
+        assert!(ctx.wf.partition_done);
+        assert_eq!(ctx.wf.stage, Stage::Partition);
+
+        std::fs::write(
+            data.join("fluid-Residual.dat"),
+            "#iter continuity U.x walltime lefttime\n1 1e-5 2e-5 0.1 0\n",
+        )
+        .unwrap();
+        std::fs::write(data.join("SaveData-00001.dat"), b"field").unwrap();
+        let recombine = execute("qflux_run", r#"{"stage":"recombine"}"#, &mut ctx);
+        assert!(recombine.ok, "{}", recombine.content);
+        assert!(recombine.content.contains("无需 recombine.exe"));
+        assert!(ctx.wf.solve_done && ctx.wf.post_done);
+        assert_eq!(ctx.wf.stage, Stage::Done);
+        assert!(root.join(DIR_RESULTS).join("SaveData-00001.dat").is_file());
+        assert!(root.join(DIR_RESULTS).join("fluid-Residual.dat").is_file());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1532,6 +1719,21 @@ mod tests {
         assert_eq!(ctx.cfg.qflux.cores, 128);
         assert_eq!(ctx.cfg.qflux.data_time, 2.5);
         assert_eq!(ctx.cfg.qflux.residual_tolerance, 2e-4);
+    }
+
+    #[test]
+    fn configure_rejects_invalid_residual_tolerance() {
+        let (mut cfg, mut wf, cancel) = ctx_setup();
+        let mut emit = |_e: ToolEv| {};
+        let mut ctx = ToolCtx {
+            cfg: &mut cfg,
+            wf: &mut wf,
+            cancel: &cancel,
+            emit: &mut emit,
+        };
+        let out = execute("configure", r#"{"qflux_residual_tolerance":0}"#, &mut ctx);
+        assert!(!out.ok, "阈值为 0 时应拒绝配置");
+        assert_eq!(ctx.cfg.qflux.residual_tolerance, 1e-4);
     }
 
     /// 程序名归一化：取最后一段、去引号、去 .exe、转小写
@@ -1632,8 +1834,16 @@ mod tests {
         let first = import_attachment(&root, &src).unwrap();
         let second = import_attachment(&root, &src).unwrap();
         assert_ne!(first, second);
-        assert!(first.file_name().unwrap().to_string_lossy().contains("wing-2"));
-        assert!(second.file_name().unwrap().to_string_lossy().contains("wing-3"));
+        assert!(first
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .contains("wing-2"));
+        assert!(second
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .contains("wing-3"));
 
         let _ = std::fs::remove_dir_all(&src_dir);
         let _ = std::fs::remove_dir_all(&root);
@@ -1680,6 +1890,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 退出码成功但收敛核验失败时，工作流与步骤都必须置为失败。
+    #[test]
+    fn failed_solve_check_marks_workflow_failed() {
+        let mut wf = Workflow::default();
+        let idx = wf.begin_step(Stage::Solve, "QFLUX 求解");
+        wf.end_step(idx, true, "退出码 0");
+        let check = SolveCheck {
+            ok: false,
+            detail: "最大残差 1.0e+00 超过阈值".into(),
+        };
+        let verified = apply_solve_check(&mut wf, &check);
+        assert!(!verified);
+        assert!(!wf.solve_done);
+        assert_eq!(wf.stage, Stage::Failed);
+        assert_eq!(wf.steps[idx].status, StepStatus::Err);
+        assert!(wf.steps[idx].note.contains("超过阈值"));
+    }
+
     /// 真实 CLI 把残差写到 core/data，核验需要能找到该位置
     #[test]
     fn solve_check_reads_core_data_dir() {
@@ -1693,7 +1921,11 @@ mod tests {
         std::fs::write(data.join("fluid-Residual.dat"), text).unwrap();
         let summary = verify_solve(&dir, 1e-4);
         assert!(summary.ok, "{}", summary.detail);
-        assert!(summary.detail.contains("fluid-Residual.dat@2"), "{}", summary.detail);
+        assert!(
+            summary.detail.contains("fluid-Residual.dat@2"),
+            "{}",
+            summary.detail
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

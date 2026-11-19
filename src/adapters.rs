@@ -29,7 +29,6 @@ impl QStage {
             _ => None,
         }
     }
-
 }
 
 /// 解析命令行参数（支持双引号、单引号，空格分隔）
@@ -118,8 +117,12 @@ fn spec_from_template(
 }
 
 fn same_program(first: &str, exe: &str) -> bool {
-    let a = Path::new(first).file_name().map(|s| s.to_string_lossy().to_string());
-    let b = Path::new(exe).file_name().map(|s| s.to_string_lossy().to_string());
+    let a = Path::new(first)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string());
+    let b = Path::new(exe)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string());
     match (a, b) {
         (Some(a), Some(b)) => a.eq_ignore_ascii_case(&b),
         _ => false,
@@ -169,7 +172,9 @@ fn resolve_tool_exe(configured: &str, names: &[&str]) -> Result<String> {
 /// 网格划分命令
 pub fn mesh_cmd(cfg: &Config, case_dir: &Path, input: &Path, output: &Path) -> Result<CmdSpec> {
     if cfg.mesh.exe.trim().is_empty() {
-        bail!("尚未配置网格软件可执行文件。可在聊天里说「网格用 Gmsh，路径是 …」，或在设置中填写。");
+        bail!(
+            "尚未配置网格软件可执行文件。可在聊天里说「网格用 Gmsh，路径是 …」，或在设置中填写。"
+        );
     }
     // 配的是安装目录时，自动定位目录内的 gmsh 可执行文件
     let exe = resolve_tool_exe(cfg.mesh.exe.trim(), MESH_EXE_NAMES)?;
@@ -195,6 +200,11 @@ pub fn mesh_cmd(cfg: &Config, case_dir: &Path, input: &Path, output: &Path) -> R
 /// 与 uiToCore / partition / qcore / recombine 的三个位置参数一一对应。
 pub const CORE_SUBDIR: &str = "core";
 
+/// QFLUX 本机分区器要求至少两个进程；MPI 留空或核数设为 1 时走直串行求解。
+pub fn qflux_is_serial(cfg: &Config) -> bool {
+    cfg.qflux.mpi.trim().is_empty() || cfg.qflux.cores <= 1
+}
+
 /// QFLUX 各阶段命令
 pub fn qflux_cmd(
     cfg: &Config,
@@ -214,8 +224,8 @@ pub fn qflux_cmd(
     let core_data = core.join("data");
     let mut spec = match stage {
         QStage::Preprocess => {
-            let qfx = qfx
-                .ok_or_else(|| anyhow::anyhow!("前处理需要 .qfx 工程文件，但案例目录中未找到"))?;
+            let qfx =
+                qfx.ok_or_else(|| anyhow::anyhow!("前处理需要 .qfx 工程文件，但案例目录中未找到"))?;
             let exe = resolve_qflux_exe(&q.root, &q.ui_to_core)?;
             // uiToCore 需要三个位置参数：UI 工程 / 核心 CASE 路径 / 数据目录
             std::fs::create_dir_all(&core_case)?;
@@ -229,6 +239,9 @@ pub fn qflux_cmd(
             s
         }
         QStage::Partition => {
+            if qflux_is_serial(cfg) {
+                bail!("串行 QFLUX 不调用 partition；qflux_run 会自动跳过分区阶段");
+            }
             let exe = resolve_qflux_exe(&q.root, &q.partition)?;
             // 不同 QFX 工程内部名称不同，优先 SaveData.memory，否则定位唯一 memory 文件。
             let core_memory = resolve_core_memory(&core_case)?;
@@ -248,18 +261,18 @@ pub fn qflux_cmd(
             let qcore = resolve_qflux_exe(&q.root, &q.qcore)?;
             let core_memory = resolve_core_memory(&core_case)?;
             let mut extra = split_args(&q.extra_solve_args);
-            // 选项必须写在 CASE 位置参数之前，否则会被解析成额外位置参数
-            let mut opts: Vec<String> = vec![
-                "-p".into(),
-                "--partall".into(),
-                "2".into(),
-                "-d".into(),
-                core_data.to_string_lossy().to_string(),
-            ];
+            // -p/--partall 仅用于 MPI 分区求解；串行 qcore 直接读取 CASE。
+            let mut opts: Vec<String> = if qflux_is_serial(cfg) {
+                Vec::new()
+            } else {
+                vec!["-p".into(), "--partall".into(), "2".into()]
+            };
+            opts.push("-d".into());
+            opts.push(core_data.to_string_lossy().to_string());
             opts.append(&mut extra);
             opts.push(core_memory.to_string_lossy().to_string());
             let mut args = opts.clone();
-            let program = if q.mpi.trim().is_empty() {
+            let program = if qflux_is_serial(cfg) {
                 qcore.clone()
             } else {
                 let mut launch = vec!["-n".into(), cores, qcore];
@@ -272,6 +285,9 @@ pub fn qflux_cmd(
             s
         }
         QStage::Recombine => {
+            if qflux_is_serial(cfg) {
+                bail!("串行 QFLUX 的 qcore 直接写出结果，不调用 recombine");
+            }
             let exe = resolve_qflux_exe(&q.root, &q.recombine)?;
             let core_memory = resolve_core_memory(&core_case)?;
             let mut s = CmdSpec::new(exe);
@@ -388,10 +404,7 @@ fn wrap_env_script(spec: CmdSpec, env_script: &str) -> CmdSpec {
     #[cfg(windows)]
     {
         let mut s = CmdSpec::new("cmd.exe");
-        s.args = vec![
-            "/C".into(),
-            format!("call \"{env_script}\" && {cmdline}"),
-        ];
+        s.args = vec!["/C".into(), format!("call \"{env_script}\" && {cmdline}")];
         s.cwd = spec.cwd;
         s.env = spec.env;
         s
@@ -588,7 +601,10 @@ mod tests {
     #[test]
     fn split_args_basic() {
         assert_eq!(split_args("a b  c"), vec!["a", "b", "c"]);
-        assert_eq!(split_args("\"C:\\my tools\\gmsh.exe\" -3"), vec!["C:\\my tools\\gmsh.exe", "-3"]);
+        assert_eq!(
+            split_args("\"C:\\my tools\\gmsh.exe\" -3"),
+            vec!["C:\\my tools\\gmsh.exe", "-3"]
+        );
         assert_eq!(split_args("'x y' z"), vec!["x y", "z"]);
         assert!(split_args("   ").is_empty());
     }
@@ -671,6 +687,9 @@ mod tests {
         std::fs::write(&internal_name, b"case").unwrap();
         assert_eq!(resolve_core_memory(&dir).unwrap(), internal_name);
 
+        std::fs::write(dir.join("other.MEMORY"), b"case").unwrap();
+        assert!(resolve_core_memory(&dir).is_err(), "多个候选应拒绝猜测");
+
         let save_data = dir.join("SaveData.memory");
         std::fs::write(&save_data, b"case").unwrap();
         assert_eq!(resolve_core_memory(&dir).unwrap(), save_data);
@@ -713,10 +732,21 @@ mod tests {
         assert_eq!(spec.args[2], "-t");
         assert_eq!(spec.args[4], "-d");
         assert!(
-            spec.args[6].replace('\\', "/").ends_with("core/case/cylinder_demo.memory"),
+            spec.args[6]
+                .replace('\\', "/")
+                .ends_with("core/case/cylinder_demo.memory"),
             "CASE 参数必须是 memory 文件：{}",
             spec.args[6]
         );
+
+        let mut timed_cfg = cfg.clone();
+        timed_cfg.qflux.data_time = 2.75;
+        let timed_partition =
+            qflux_cmd(&timed_cfg, QStage::Partition, &case, "demo", None).unwrap();
+        let timed_recombine =
+            qflux_cmd(&timed_cfg, QStage::Recombine, &case, "demo", None).unwrap();
+        assert_eq!(timed_partition.args[3], "2.75");
+        assert_eq!(timed_recombine.args[3], "2.75");
 
         let spec = qflux_cmd(&cfg, QStage::Solve, &case, "demo", None).unwrap();
         assert_eq!(spec.program, "mpiexec");
@@ -727,11 +757,35 @@ mod tests {
         let case_arg = spec.args.len() - 1;
         let partall = spec.args.iter().position(|arg| arg == "--partall").unwrap();
         let data = spec.args.iter().position(|arg| arg == "-d").unwrap();
-        assert!(partall < case_arg && data < case_arg, "qcore 选项必须在 CASE 之前");
+        assert!(
+            partall < case_arg && data < case_arg,
+            "qcore 选项必须在 CASE 之前"
+        );
 
         let spec = qflux_cmd(&cfg, QStage::Recombine, &case, "demo", None).unwrap();
         assert_eq!(spec.args.len(), 7, "recombine 需要 -n/-t/-d 与 CASE");
-        assert!(spec.args[6].replace('\\', "/").ends_with("core/case/cylinder_demo.memory"));
+        assert!(spec.args[6]
+            .replace('\\', "/")
+            .ends_with("core/case/cylinder_demo.memory"));
+
+        // 单核或 MPI 留空时，qcore 直接读取 CASE，不应带并行开关。
+        let mut serial_cfg = cfg.clone();
+        serial_cfg.qflux.cores = 1;
+        let save_data = core_case.join("SaveData.memory");
+        std::fs::write(&save_data, b"save case").unwrap();
+        let spec = qflux_cmd(&serial_cfg, QStage::Solve, &case, "demo", None).unwrap();
+        assert!(spec.program.ends_with("qcore.exe"));
+        assert_eq!(spec.args.len(), 3);
+        assert_eq!(spec.args[0], "-d");
+        assert!(!spec
+            .args
+            .iter()
+            .any(|arg| arg == "-p" || arg == "--partall"));
+        assert!(spec.args[2]
+            .replace('\\', "/")
+            .ends_with("core/case/SaveData.memory"));
+        assert!(qflux_cmd(&serial_cfg, QStage::Partition, &case, "demo", None).is_err());
+        assert!(qflux_cmd(&serial_cfg, QStage::Recombine, &case, "demo", None).is_err());
 
         let _ = std::fs::remove_dir_all(&base);
     }

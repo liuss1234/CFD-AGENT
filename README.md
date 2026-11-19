@@ -82,9 +82,10 @@
 |---|---|
 | 前处理 | `uiToCore <case>.qfx <03_project>/core/case <03_project>/core/data`（自动在案例目录查找唯一 `.qfx`） |
 | 分区 | `partition -n <cores> -t <data_time> -d <03_project>/core/data <03_project>/core/case/<CASE>.memory` |
-| 求解 | `<mpi> -n <cores> <qcore> -p --partall 2 -d <03_project>/core/data [额外选项] <03_project>/core/case/<CASE>.memory`；MPI 留空则直接启动 `qcore` |
-| 合并 | `recombine -n <cores> -t <data_time> -d <03_project>/core/data <03_project>/core/case/<CASE>.memory` |
+| 求解（并行） | `<mpi> -n <cores> <qcore> -p --partall 2 -d <03_project>/core/data [额外选项] <03_project>/core/case/<CASE>.memory` |
+| 合并（并行） | `recombine -n <cores> -t <data_time> -d <03_project>/core/data <03_project>/core/case/<CASE>.memory` |
 
+- MPI 留空或核数设为 1 时走串行链路：跳过 `partition.exe`（本机程序要求 `n >= 2`），直接运行 `qcore -d <data> [额外选项] <CASE>.memory`；`qcore` 会直接写结果，Agent 跳过 `recombine.exe`，但仍执行残差验收和结果归档。并行模式下才执行上表中的 partition 和 recombine 命令。
 - 不同 QFLUX 版本或工程的 memory 文件名可能是 `SaveData.memory`，也可能按 QFX 内部案例名命名；运行时优先选择 `SaveData.memory`，否则要求 `core/case` 中恰好只有一个 `.memory` 文件。
 - `qcore` 退出码为 0 只表示进程正常结束。智能体还会读取 `core/data/*-Residual.dat`，跳过 `iter`、`walltime`、`lefttime` 列，检查所有区域末行残差是否有限且不超过默认阈值 `1e-4`；缺残差、NaN/Inf 或未达阈值时标记失败，不归档本次结果到 `04_results/`。阈值与分区/合并数据时刻可通过 `configure` 的 `qflux_residual_tolerance`、`qflux_data_time` 设置。
 - 环境脚本存在时，Windows 用 `cmd /C call "<env.bat>" && 命令`，Linux 用 `bash -lc 'source "<env.sh>" && 命令'`，以正确加载许可证与运行时库。

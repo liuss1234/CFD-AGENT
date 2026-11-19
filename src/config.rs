@@ -299,7 +299,9 @@ impl Config {
     /// 配置文件完整路径（Windows 用 %APPDATA%，其他平台用 ~/.config）
     pub fn path() -> PathBuf {
         if let Some(appdata) = std::env::var_os("APPDATA") {
-            return PathBuf::from(appdata).join("QFluxAgent").join("config.json");
+            return PathBuf::from(appdata)
+                .join("QFluxAgent")
+                .join("config.json");
         }
         let base = std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)

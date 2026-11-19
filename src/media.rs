@@ -37,27 +37,16 @@ pub fn user_texture(ctx: &eframe::egui::Context) -> Option<eframe::egui::Texture
         .ok()?
         .to_rgba8();
     let (w, h) = img.dimensions();
-    let image = eframe::egui::ColorImage::from_rgba_unmultiplied(
-        [w as usize, h as usize],
-        img.as_raw(),
-    );
-    Some(ctx.load_texture(
-        "qflux-user",
-        image,
-        eframe::egui::TextureOptions::LINEAR,
-    ))
+    let image =
+        eframe::egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw());
+    Some(ctx.load_texture("qflux-user", image, eframe::egui::TextureOptions::LINEAR))
 }
 
 /// 标题栏 Logo 纹理（每次调用都会重新上传，建议只在启动时调用一次）
 pub fn logo_texture(ctx: &eframe::egui::Context) -> Option<eframe::egui::TextureHandle> {
     let (rgba, w, h) = icon_rgba()?;
-    let image =
-        eframe::egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
-    Some(ctx.load_texture(
-        "qflux-logo",
-        image,
-        eframe::egui::TextureOptions::LINEAR,
-    ))
+    let image = eframe::egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+    Some(ctx.load_texture("qflux-logo", image, eframe::egui::TextureOptions::LINEAR))
 }
 
 /// 单张图片最大读取字节数（约 20MB），避免撑爆请求
@@ -86,8 +75,8 @@ pub fn mime_of(path: &Path) -> Option<&'static str> {
 
 /// 读取图片并生成 `data:image/xxx;base64,...` 形式的 Data URI
 pub fn data_uri(path: &Path) -> Result<String> {
-    let meta = std::fs::metadata(path)
-        .with_context(|| format!("无法读取图片：{}", path.display()))?;
+    let meta =
+        std::fs::metadata(path).with_context(|| format!("无法读取图片：{}", path.display()))?;
     if meta.len() > MAX_IMAGE_BYTES {
         bail!(
             "图片过大（{:.1}MB），请压缩后重试：{}",
@@ -96,8 +85,7 @@ pub fn data_uri(path: &Path) -> Result<String> {
         );
     }
     let mime = mime_of(path).unwrap_or("image/png");
-    let bytes = std::fs::read(path)
-        .with_context(|| format!("读取图片失败：{}", path.display()))?;
+    let bytes = std::fs::read(path).with_context(|| format!("读取图片失败：{}", path.display()))?;
     Ok(format!("data:{mime};base64,{}", base64_encode(&bytes)))
 }
 
