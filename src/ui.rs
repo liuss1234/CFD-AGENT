@@ -224,6 +224,8 @@ pub struct App {
     history_open: Option<crate::store::HistoryItem>,
     /// 正在回看的历史案例会话记录
     history_msgs: Vec<crate::store::SessionMsg>,
+    /// 会话累计用量：未缓存输入 / 输出 / 缓存命中 / 上下文字符数
+    usage: (u64, u64, u64, usize),
 }
 
 impl App {
@@ -263,6 +265,7 @@ impl App {
             history: Vec::new(),
             history_open: None,
             history_msgs: Vec::new(),
+            usage: (0, 0, 0, 0),
         };
         // 非首次启动时恢复最近一个案例，避免重启回到空白首页
         if !first_run {
@@ -316,6 +319,12 @@ impl App {
                 }
                 self.busy = b
             }
+            AgentEv::Usage {
+                input,
+                output,
+                cached,
+                ctx_chars,
+            } => self.usage = (input, output, cached, ctx_chars),
             AgentEv::AssistantStart => self.bubbles.push(Bubble::Assistant {
                 text: String::new(),
                 process: false,

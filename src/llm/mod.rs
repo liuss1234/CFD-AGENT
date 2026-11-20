@@ -103,6 +103,17 @@ pub struct ToolDef {
     pub parameters: serde_json::Value,
 }
 
+/// 用量统计（部分服务端不返回 usage，此时全为 0）
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Usage {
+    /// 未命中缓存的输入 token
+    pub input: u64,
+    /// 输出 token
+    pub output: u64,
+    /// 命中缓存的输入 token
+    pub cached: u64,
+}
+
 /// 一轮模型返回
 #[derive(Clone, Debug, Default)]
 pub struct ChatOut {
@@ -110,6 +121,8 @@ pub struct ChatOut {
     pub content: String,
     /// 需要执行的工具调用
     pub tool_calls: Vec<ToolCall>,
+    /// 本轮用量
+    pub usage: Usage,
 }
 
 /// 按配置分发到具体后端

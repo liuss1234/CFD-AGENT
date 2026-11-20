@@ -109,6 +109,7 @@ pub fn chat(
     Ok(ChatOut {
         content,
         tool_calls: calls,
+        usage: Default::default(),
     })
 }
 

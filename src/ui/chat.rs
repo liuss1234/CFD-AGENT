@@ -303,11 +303,19 @@ impl App {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.add_space(6.0);
-                let text = if self.stage.trim().is_empty() || self.stage == "待开始" {
+                let mut text = if self.stage.trim().is_empty() || self.stage == "待开始" {
                     "正在处理…".to_string()
                 } else {
                     format!("正在处理 · {}", self.stage)
                 };
+                // 累计用量与上下文占用：便于判断是否接近上下文上限
+                let (u_in, u_out, u_cached, ctx) = self.usage;
+                if u_in + u_out + u_cached > 0 {
+                    text.push_str(&format!(" · ↑{} ↓{}", u_in + u_cached, u_out));
+                }
+                if ctx > 0 {
+                    text.push_str(&format!(" · 上下文 {:.1}k 字", ctx as f64 / 1000.0));
+                }
                 ui.label(RichText::new(text).size(11.0).color(pal.muted));
             });
             // 最新一行命令输出（实时刷新，便于观察求解迭代等长任务）

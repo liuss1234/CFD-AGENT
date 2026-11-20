@@ -39,6 +39,13 @@ pub enum AgentEv {
     Delta(String),
     /// 助手消息结束
     AssistantEnd,
+    /// 会话累计用量：未缓存输入 / 输出 / 缓存命中 / 当前上下文字符数
+    Usage {
+        input: u64,
+        output: u64,
+        cached: u64,
+        ctx_chars: usize,
+    },
     /// 工具开始执行
     ToolStart { name: String, detail: String },
     /// 工具输出行
@@ -79,6 +86,9 @@ pub fn spawn(cfg: Config) -> (Sender<AgentCmd>, Receiver<AgentEv>, Arc<AtomicBoo
             cmd_rx,
             mcp,
             host_tried: false,
+            usage_in: 0,
+            usage_out: 0,
+            usage_cached: 0,
         };
         agent.reset_history();
         agent.run();
@@ -96,6 +106,10 @@ struct Agent {
     cmd_rx: Receiver<AgentCmd>,
     /// 外部 MCP 工具注册表
     mcp: McpRegistry,
+    /// 会话累计用量（token）
+    usage_in: u64,
+    usage_out: u64,
+    usage_cached: u64,
     /// 本轮是否已尝试自动拉起 QFLUX 宿主（每轮只试一次，避免重复开进程）
     host_tried: bool,
 }
@@ -109,7 +123,26 @@ impl Agent {
                         continue;
                     }
                     self.host_tried = false;
-                    self.turn(&text, &images, &files);
+                    // 整轮兜底：工具或渲染逻辑 panic 时也要把 Busy 状态复位，避免 UI 假死
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        self.turn(&text, &images, &files)
+                    }));
+                    if result.is_err() {
+                        let _ = self
+                            .ev
+                            .send(AgentEv::Error("本轮执行发生内部错误，已中止；输入已保留，可直接重发".into()));
+                        let _ = self.ev.send(AgentEv::AssistantEnd);
+                        let _ = self.ev.send(AgentEv::Busy(false));
+                        // 维持 user/assistant 交替，否则下一轮请求会被服务端拒绝
+                        if self
+                            .history
+                            .last()
+                            .map(|m| m.role == "user")
+                            .unwrap_or(false)
+                        {
+                            self.history.push(Msg::assistant("（本轮因内部错误中止）"));
+                        }
+                    }
                 }
                 AgentCmd::Resume { case_dir, session } => {
                     // 切到历史案例：恢复工作流状态，再把过往问答载入上下文
@@ -235,6 +268,9 @@ impl Agent {
         let _ = self.ev.send(AgentEv::Busy(true));
 
         let mut rounds = 0usize;
+        // 连续重复调用检测：同名同参出现 3 次即判定空转
+        let mut last_sig = String::new();
+        let mut dup = 0usize;
         loop {
             // 每轮独立开一条助手气泡：UI 才能在工具介入时把该轮文本标记为「中间过程」
             let _ = self.ev.send(AgentEv::AssistantStart);
@@ -256,6 +292,28 @@ impl Agent {
                     break;
                 }
             };
+
+            // 累计用量并通报界面（服务端不返回 usage 时保持原值）
+            self.usage_in += out.usage.input;
+            self.usage_out += out.usage.output;
+            self.usage_cached += out.usage.cached;
+            let ctx_chars = self
+                .history
+                .iter()
+                .map(|m| {
+                    m.content.as_deref().map(|c| c.chars().count()).unwrap_or(0)
+                        + m.tool_calls
+                            .iter()
+                            .map(|t| t.arguments.chars().count())
+                            .sum::<usize>()
+                })
+                .sum();
+            let _ = self.ev.send(AgentEv::Usage {
+                input: self.usage_in,
+                output: self.usage_out,
+                cached: self.usage_cached,
+                ctx_chars,
+            });
 
             if out.tool_calls.is_empty() {
                 let content = if out.content.trim().is_empty() {
@@ -283,11 +341,38 @@ impl Agent {
             self.history
                 .push(Msg::assistant_with_calls(assistant_text, out.tool_calls.clone()));
 
-            let mut cancelled_before: Option<usize> = None;
+            let mut abort_from: Option<(usize, &'static str)> = None;
+            let mut stuck = false;
             for (idx, call) in out.tool_calls.iter().enumerate() {
                 if self.cancel.load(Ordering::SeqCst) {
-                    cancelled_before = Some(idx);
+                    abort_from = Some((idx, "用户已取消，工具未执行"));
                     let _ = self.ev.send(AgentEv::Toast("已停止执行".into()));
+                    break;
+                }
+                // 同名同参连续第 3 次：判定空转，拦截并跳过剩余调用
+                let sig = format!("{}|{}", call.name, call.arguments.trim());
+                if sig == last_sig {
+                    dup += 1;
+                } else {
+                    last_sig = sig;
+                    dup = 1;
+                }
+                if dup >= 3 {
+                    let _ = self.ev.send(AgentEv::ToolStart {
+                        name: call.name.clone(),
+                        detail: summarize_call(call),
+                    });
+                    let content =
+                        "检测到连续 3 次相同参数的调用，已停止本轮。请换参数或换方法，避免空转。"
+                            .to_string();
+                    let _ = self.ev.send(AgentEv::ToolEnd {
+                        name: call.name.clone(),
+                        ok: false,
+                        summary: "重复调用已拦截".into(),
+                    });
+                    self.history.push(Msg::tool(call, content));
+                    abort_from = Some((idx + 1, "因重复调用被跳过"));
+                    stuck = true;
                     break;
                 }
                 let _ = self.ev.send(AgentEv::ToolStart {
@@ -304,29 +389,44 @@ impl Agent {
                         let _ = ev_tx.send(AgentEv::Stage(s));
                     }
                 };
-                let result = if call.name.starts_with("mcp__") {
-                    // 控制 QFLUX 前先确保宿主存在（宿主缺失时 qflux-mcp 只会返回空列表）
-                    if call.name.starts_with("mcp__qflux-mcp__")
-                        && !call.name.ends_with("list_qflux_hosts")
-                    {
-                        self.ensure_qflux_host();
+                // 单个工具 panic 隔离：转成错误结果继续跑，不能让整个 Agent 线程退出
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if call.name.starts_with("mcp__") {
+                        // 控制 QFLUX 前先确保宿主存在（宿主缺失时 qflux-mcp 只会返回空列表）
+                        if call.name.starts_with("mcp__qflux-mcp__")
+                            && !call.name.ends_with("list_qflux_hosts")
+                        {
+                            self.ensure_qflux_host();
+                        }
+                        // 外部 MCP 工具
+                        match self.mcp.call(&call.name, &call.arguments) {
+                            Ok(content) => tools::ToolOut { ok: true, content },
+                            Err(e) => tools::ToolOut {
+                                ok: false,
+                                content: format!("MCP 调用失败：{e:#}"),
+                            },
+                        }
+                    } else {
+                        let mut ctx = ToolCtx {
+                            cfg: &mut self.cfg,
+                            wf: &mut self.wf,
+                            cancel: &self.cancel,
+                            emit: &mut emit,
+                        };
+                        tools::execute(&call.name, &call.arguments, &mut ctx)
                     }
-                    // 外部 MCP 工具
-                    match self.mcp.call(&call.name, &call.arguments) {
-                        Ok(content) => tools::ToolOut { ok: true, content },
-                        Err(e) => tools::ToolOut {
-                            ok: false,
-                            content: format!("MCP 调用失败：{e:#}"),
-                        },
-                    }
-                } else {
-                    let mut ctx = ToolCtx {
-                        cfg: &mut self.cfg,
-                        wf: &mut self.wf,
-                        cancel: &self.cancel,
-                        emit: &mut emit,
-                    };
-                    tools::execute(&call.name, &call.arguments, &mut ctx)
+                }))
+                .unwrap_or_else(|_| tools::ToolOut {
+                    ok: false,
+                    content: format!(
+                        "工具 {} 执行时发生内部错误（panic），已隔离并按失败处理",
+                        call.name
+                    ),
+                });
+                // 统一做控制字符清洗与 40 KB 上限，避免超长结果污染上下文
+                let result = tools::ToolOut {
+                    ok: result.ok,
+                    content: sanitize_tool_output(&result.content),
                 };
 
                 let summary = first_line(&result.content, 160);
@@ -375,14 +475,19 @@ impl Agent {
                     .push(Msg::tool(call, result.content.clone()));
             }
 
-            // 取消时补齐未执行工具的占位结果，保证消息序列完整
-            if let Some(idx) = cancelled_before {
+            // 中途中断时补齐未执行工具的占位结果，保证消息序列完整
+            if let Some((idx, why)) = abort_from {
                 for call in &out.tool_calls[idx..] {
-                    self.history
-                        .push(Msg::tool(call, "用户已取消，工具未执行"));
+                    self.history.push(Msg::tool(call, why));
                 }
             }
 
+            if stuck {
+                let _ = self.ev.send(AgentEv::Toast(
+                    "检测到重复调用，已暂停本轮；请调整参数或换一种做法".into(),
+                ));
+                break;
+            }
             if self.cancel.load(Ordering::SeqCst) {
                 break;
             }
@@ -532,21 +637,141 @@ impl Agent {
         (body, uris)
     }
 
-    /// 控制上下文长度：保留系统消息 + 最近 40 条，避免从 tool 消息开始
+    /// 控制上下文长度：保留系统消息 + 早前摘要 + 最近 24 条，避免直接从 tool 消息开始
     fn trim_history(&mut self) {
         if self.history.len() <= 45 {
             return;
         }
         let sys = self.history[0].clone();
-        let start = self.history.len() - 40;
-        let mut start = start;
+        let keep = 24;
+        let mut start = self.history.len() - keep;
+        // 起点不能落在 tool 结果上，否则它的 assistant tool_call 会被切掉
         while start < self.history.len() && self.history[start].role == "tool" {
             start += 1;
         }
+        // 原始消息在裁剪窗口内全部是 tool，说明整段无可用文本，直接放弃压缩
+        if start >= self.history.len() {
+            return;
+        }
+        let digest = summarize_dropped(&self.history[1..start]);
         let mut new_hist = vec![sys];
+        if !digest.is_empty() {
+            new_hist.push(Msg::system(format!(
+                "（早前对话已压缩，摘要如下，供你保持连续性）\n{digest}"
+            )));
+        }
         new_hist.extend_from_slice(&self.history[start..]);
         self.history = new_hist;
     }
+}
+
+/// 工具结果上限：超过即截断（单条结果最坏只占上下文 40 KB）
+const TOOL_RESULT_MAX_BYTES: usize = 40 * 1024;
+
+/// 清洗工具输出：去掉 ANSI 转义与控制字符，并限制总字节数
+fn sanitize_tool_output(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = String::new();
+    let mut i = 0usize;
+    let mut total = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        // ANSI CSI 序列：ESC '[' ... 终止字节
+        if b == 0x1b {
+            i += 1;
+            if i < bytes.len() && bytes[i] == b'[' {
+                i += 1;
+                while i < bytes.len() && !(0x40..=0x7e).contains(&bytes[i]) {
+                    i += 1;
+                }
+                if i < bytes.len() {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        // 控制字符（保留换行、制表、回车）
+        if (b < 0x20 && b != b'\n' && b != b'\t' && b != b'\r') || b == 0x7f {
+            i += 1;
+            continue;
+        }
+        let step = utf8_step(b);
+        let end = (i + step).min(bytes.len());
+        if total + (end - i) > TOOL_RESULT_MAX_BYTES {
+            break;
+        }
+        out.push_str(&String::from_utf8_lossy(&bytes[i..end]));
+        total += end - i;
+        i = end;
+    }
+    if bytes.len() > TOOL_RESULT_MAX_BYTES {
+        out.push_str(&format!(
+            "\n…（结果已截断，原始 {} 字节）",
+            bytes.len()
+        ));
+    }
+    out
+}
+
+/// 依据 UTF-8 首字节判断字符长度
+fn utf8_step(b: u8) -> usize {
+    if b < 0x80 {
+        1
+    } else if b >> 5 == 0b110 {
+        2
+    } else if b >> 4 == 0b1110 {
+        3
+    } else if b >> 3 == 0b11110 {
+        4
+    } else {
+        1
+    }
+}
+
+/// 压缩前把被裁掉的消息拼成确定性摘要（不额外调用模型）
+fn summarize_dropped(msgs: &[Msg]) -> String {
+    let mut users: Vec<String> = Vec::new();
+    let mut tools: Vec<String> = Vec::new();
+    let mut fails = 0usize;
+    for m in msgs {
+        match m.role.as_str() {
+            "user" => {
+                if let Some(c) = &m.content {
+                    if !c.trim().is_empty() {
+                        users.push(first_line(c, 60));
+                    }
+                }
+            }
+            "tool" => {
+                let name = m.tool_name.clone().unwrap_or_else(|| "工具".into());
+                let head = m.content.as_deref().map(|c| first_line(c, 40)).unwrap_or_default();
+                let failed = head.contains("失败") || head.contains("错误") || head.contains("Error");
+                if failed {
+                    fails += 1;
+                }
+                let entry = format!("{name}：{head}");
+                if !tools.contains(&entry) {
+                    tools.push(entry);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut lines: Vec<String> = Vec::new();
+    if !users.is_empty() {
+        let take = users.len().saturating_sub(6);
+        let tail: Vec<String> = users[take..].to_vec();
+        lines.push(format!("- 用户此前的需求：{}", tail.join("；")));
+    }
+    if !tools.is_empty() {
+        let take = tools.len().saturating_sub(10);
+        let tail: Vec<String> = tools[take..].to_vec();
+        lines.push(format!("- 已执行工具及结果：{}", tail.join("；")));
+    }
+    if fails > 0 {
+        lines.push(format!("- 期间失败 {fails} 次，失败原因需在后续操作中规避"));
+    }
+    lines.join("\n")
 }
 
 /// 在 QFLUX 安装根目录中定位宿主可执行文件（大小写不敏感，兼容 QFLUX.exe / qflux.exe）
@@ -795,5 +1020,43 @@ mod tests {
         haystack
             .windows(needle.len())
             .position(|w| w == needle)
+    }
+}
+
+#[cfg(test)]
+mod robustness_tests {
+    use super::*;
+
+    /// ANSI 转义与控制字符必须去掉，避免污染模型上下文与日志
+    #[test]
+    fn sanitize_strips_ansi_and_controls() {
+        let raw = "\x1b[1m\x1b[93mwarn\x1b[0m ok\u{0007}";
+        assert_eq!(sanitize_tool_output(raw), "warn ok");
+    }
+
+    /// 超过 40 KB 的结果必须截断并标注
+    #[test]
+    fn sanitize_caps_oversized_output() {
+        let big = "a".repeat(60_000);
+        let out = sanitize_tool_output(&big);
+        assert!(out.contains("结果已截断"), "应带截断标注");
+        assert!(out.len() < 42_000, "截断后长度应受控，实际 {}", out.len());
+    }
+
+    /// 压缩摘要要保留用户诉求与失败信号
+    #[test]
+    fn dropped_summary_keeps_intent_and_failures() {
+        let call = crate::llm::ToolCall {
+            name: "gmsh".into(),
+            arguments: "{}".into(),
+            ..Default::default()
+        };
+        let msgs = vec![
+            Msg::user("先划分网格再做前处理"),
+            Msg::tool(&call, "网格划分失败：未找到 Physical Volume"),
+        ];
+        let digest = summarize_dropped(&msgs);
+        assert!(digest.contains("网格"));
+        assert!(digest.contains("失败"));
     }
 }

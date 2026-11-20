@@ -2,7 +2,7 @@
 //!
 //! 采用 SSE 流式读取：文本增量通过回调实时上屏，工具调用增量在结束时合并。
 
-use super::{truncate, ChatOut, Msg, ToolCall, ToolDef};
+use super::{truncate, ChatOut, Msg, ToolCall, ToolDef, Usage};
 use crate::config::LlmConfig;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
@@ -12,6 +12,8 @@ use std::time::Duration;
 /// 请求整体超时（秒），推理模型首字可能较慢
 const REQUEST_TIMEOUT_SECS: u64 = 600;
 const CONNECT_TIMEOUT_SECS: u64 = 20;
+/// 流空闲超时：服务端 90 秒不吐任何字节即视为卡死
+const IDLE_TIMEOUT_SECS: u64 = 90;
 
 pub fn chat(
     cfg: &LlmConfig,
@@ -33,6 +35,8 @@ pub fn chat(
         "messages": msgs.iter().map(msg_json).collect::<Vec<_>>(),
         "temperature": cfg.temperature,
         "stream": true,
+        // 要求服务端在流末尾附带 usage；不支持的实现会自动忽略
+        "stream_options": { "include_usage": true },
     });
     if !tools.is_empty() {
         body["tools"] = Value::Array(tools.iter().map(tool_json).collect());
@@ -45,33 +49,21 @@ pub fn chat(
         .context("创建 HTTP 客户端失败")?;
 
     let mut last_err: Option<anyhow::Error> = None;
-    // 网络类错误与 5xx/429 自动重试一次；4xx 直接报错
+    // 记录已上屏字符数：重试时若已有文本流出，则不再重放，避免内容重复
+    let mut emitted = 0usize;
     for attempt in 0..2 {
-        let mut req = client.post(&url).json(&body);
-        if !cfg.api_key.trim().is_empty() {
-            req = req.bearer_auth(cfg.api_key.trim());
-        }
-        match req.send() {
-            Ok(resp) => {
-                let status = resp.status();
-                if status.is_success() {
-                    return parse_stream(resp, on_delta);
-                }
-                let text = resp.text().unwrap_or_default();
-                let message = format!("LLM 接口返回 {status}：{}", truncate(&text, 600));
-                let retryable = status.is_server_error() || status.as_u16() == 429;
-                if !retryable || attempt == 1 {
-                    bail!("{message}");
-                }
-                last_err = Some(anyhow::anyhow!(message));
-            }
+        let mut emit = |s: &str| {
+            emitted += s.chars().count();
+            on_delta(s);
+        };
+        match request_once(&client, &url, cfg, &body, &mut emit) {
+            Ok(out) => return Ok(out),
             Err(e) => {
-                let ctx = format!("无法连接 LLM 接口：{url}（请检查网络、代理或 Base URL）");
-                let err = anyhow::Error::from(e).context(ctx);
-                if attempt == 1 {
-                    return Err(err);
+                // 非瞬时错误、或已流出文本时不重试
+                if attempt == 1 || emitted > 0 || !is_transient(&e) {
+                    return Err(e);
                 }
-                last_err = Some(err);
+                last_err = Some(e);
             }
         }
         std::thread::sleep(Duration::from_millis(500));
@@ -79,21 +71,80 @@ pub fn chat(
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("LLM 请求失败")))
 }
 
+/// 判定错误是否值得重试（网络中断 / 空闲超时）
+fn is_transient(e: &anyhow::Error) -> bool {
+    for cause in e.chain() {
+        if let Some(re) = cause.downcast_ref::<reqwest::Error>() {
+            return re.is_timeout() || re.is_connect() || re.is_request();
+        }
+    }
+    format!("{e:#}").contains("空闲超时")
+}
+
+/// 单次请求：发送并解析流
+fn request_once(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    cfg: &LlmConfig,
+    body: &Value,
+    on_delta: &mut dyn FnMut(&str),
+) -> Result<ChatOut> {
+    let mut req = client.post(url).json(body);
+    if !cfg.api_key.trim().is_empty() {
+        req = req.bearer_auth(cfg.api_key.trim());
+    }
+    let resp = req
+        .send()
+        .with_context(|| format!("无法连接 LLM 接口：{url}（请检查网络、代理或 Base URL）"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        let text = resp.text().unwrap_or_default();
+        bail!("LLM 接口返回 {status}：{}", truncate(&text, 600));
+    }
+    parse_stream(resp, on_delta)
+}
+
 /// 逐行解析 SSE（同时兼容非流式的完整响应）
 fn parse_stream(
     resp: reqwest::blocking::Response,
     on_delta: &mut dyn FnMut(&str),
 ) -> Result<ChatOut> {
-    let reader = BufReader::new(resp);
+    // 读线程只负责按行搬运，主线程用 recv_timeout 实现空闲看门狗
+    let (tx, rx) = std::sync::mpsc::channel::<std::io::Result<String>>();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(resp);
+        loop {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) => {
+                    if tx.send(Ok(line)).is_err() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                    break;
+                }
+            }
+        }
+    });
+
     let mut content = String::new();
     let mut calls: Vec<ToolCall> = Vec::new();
+    let mut usage = Usage::default();
 
-    for line in reader.lines() {
-        let line = match line {
-            Ok(l) => l,
-            Err(_) => continue, // 连接提前关闭时忽略残行
+    loop {
+        let raw = match rx.recv_timeout(Duration::from_secs(IDLE_TIMEOUT_SECS)) {
+            Ok(Ok(l)) => l,
+            Ok(Err(_)) => continue, // 连接提前关闭时忽略残行
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                // 服务端发完响应头后静默：中止并让上层按瞬时错误处理
+                bail!("LLM 流空闲超时（{IDLE_TIMEOUT_SECS} 秒无数据），已中止本次请求");
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         };
-        let line = line.trim();
+        let line = raw.trim();
         if line.is_empty() || line.starts_with(':') {
             continue;
         }
@@ -107,6 +158,10 @@ fn parse_stream(
         };
         if let Some(err) = api_error(&v) {
             bail!("LLM 错误：{err}");
+        }
+        // usage 通常在最后一个 chunk（choices 为空）或非流式响应里返回
+        if let Some(u) = v.get("usage").filter(|u| !u.is_null()) {
+            usage = parse_usage(u);
         }
         let Some(choice) = v
             .get("choices")
@@ -166,7 +221,33 @@ fn parse_stream(
     Ok(ChatOut {
         content,
         tool_calls: final_calls,
+        usage,
     })
+}
+
+/// 把 OpenAI / DeepSeek 两种 usage 语义归一为「未缓存输入 + 缓存命中」
+fn parse_usage(u: &Value) -> Usage {
+    let prompt = u.get("prompt_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
+    let output = u
+        .get("completion_tokens")
+        .and_then(|x| x.as_u64())
+        .unwrap_or(0);
+    // DeepSeek 直接给 prompt_cache_hit_tokens；OpenAI 放在 prompt_tokens_details.cached_tokens
+    let cached = u
+        .get("prompt_cache_hit_tokens")
+        .and_then(|x| x.as_u64())
+        .or_else(|| {
+            u.get("prompt_tokens_details")
+                .and_then(|d| d.get("cached_tokens"))
+                .and_then(|x| x.as_u64())
+        })
+        .unwrap_or(0)
+        .min(prompt);
+    Usage {
+        input: prompt.saturating_sub(cached),
+        output,
+        cached,
+    }
 }
 
 /// 合并流式工具调用分片
@@ -260,4 +341,45 @@ fn tool_json(t: &ToolDef) -> Value {
             "parameters": t.parameters,
         }
     })
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+
+    /// DeepSeek：prompt_tokens 是全量，命中数单独给，必须相减
+    #[test]
+    fn parses_deepseek_cache_hit() {
+        let u = json!({
+            "prompt_tokens": 2418,
+            "completion_tokens": 120,
+            "prompt_cache_hit_tokens": 2304
+        });
+        let parsed = parse_usage(&u);
+        assert_eq!(parsed.cached, 2304);
+        assert_eq!(parsed.input, 114);
+        assert_eq!(parsed.output, 120);
+    }
+
+    /// OpenAI：缓存命中放在 prompt_tokens_details.cached_tokens
+    #[test]
+    fn parses_openai_cached_tokens() {
+        let u = json!({
+            "prompt_tokens": 1000,
+            "completion_tokens": 50,
+            "prompt_tokens_details": { "cached_tokens": 600 }
+        });
+        let parsed = parse_usage(&u);
+        assert_eq!(parsed.cached, 600);
+        assert_eq!(parsed.input, 400);
+    }
+
+    /// 缺失 usage 时不能算出负数
+    #[test]
+    fn missing_usage_is_zero() {
+        let parsed = parse_usage(&json!({}));
+        assert_eq!(parsed.input, 0);
+        assert_eq!(parsed.output, 0);
+        assert_eq!(parsed.cached, 0);
+    }
 }
