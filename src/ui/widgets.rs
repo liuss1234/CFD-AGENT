@@ -482,11 +482,12 @@ pub(super) fn path_row(ui: &mut Ui, label: &str, value: &mut String, mode: PickM
 
 pub(super) fn stage_index(label: &str) -> Option<usize> {
     match label {
-        "几何建模" => Some(0),
-        "网格划分" => Some(1),
-        "前处理" | "前处理（uiToCore）" | "分区" => Some(2),
-        "求解中" | "求解" => Some(3),
-        "后处理" | "已完成" => Some(4),
+        "几何建模" | "几何" => Some(0),
+        "网格划分" | "网格" => Some(1),
+        // 前处理（qfx→case）、分区、求解都属于第 3 环节
+        "求解计算" | "求解" | "求解中" | "前处理" | "前处理（uiToCore）" | "分区"
+        | "QFLUX 分区" | "QFLUX 求解" | "结果合并" | "QFLUX 结果核验（串行）" => Some(2),
+        "后处理" | "已完成" => Some(3),
         _ => None,
     }
 }

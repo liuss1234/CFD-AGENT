@@ -297,7 +297,7 @@ pub fn defs() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "run_geometry".into(),
-            description: "运行几何建模脚本（FreeCAD 用 .py/.fcmacro，SolidWorks 用宏，自定义工具按其参数模板）。脚本需先用 write_file 写入案例目录。".into(),
+            description: "运行几何建模脚本（FreeCAD 用 .py/.fcmacro，SolidWorks 用宏，自定义工具按其参数模板）。脚本需先用 write_file 写入案例目录。脚本应一次完成建模、几何清理、流体域抽取，并用 FreeCAD 的 isValid()/checkGeometry 做简单闭合检查并打印结果；运行后必须导出非空的 STEP/BREP/IGES/STL 到 01_geometry，否则视为失败。".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {"script": {"type": "string", "description": "脚本相对路径；留空则自动查找案例目录中的 .py/.fcmacro/.bas 文件"}}
@@ -601,6 +601,42 @@ fn tool_list_files(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
     Ok(format!("{}\n{}", dir.display(), list_dir_text(&dir, 100)))
 }
 
+/// 查找非空的几何产物（0 字节文件视为无效）
+///
+/// 几何环节的完成判据：`01_geometry/` 中至少存在一个可被网格器读取的实体文件。
+/// 脚本退出码为 0 但没有产物，说明只做了内存中的建模或未导出，不能算完成。
+fn geometry_artifact(dir: &Path) -> Option<(String, u64)> {
+    const EXTS: &[&str] = &["step", "stp", "brep", "iges", "igs", "stl", "x_t", "x_b"];
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut best: Option<(String, u64)> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if !EXTS.iter().any(|e| e.eq_ignore_ascii_case(&ext)) {
+            continue;
+        }
+        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        if size == 0 {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        match &best {
+            Some((current, _)) if current <= &name => {}
+            _ => best = Some((name, size)),
+        }
+    }
+    best
+}
+
 fn tool_run_geometry(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
     let root = case_root(ctx);
     let script = match get_str(args, "script") {
@@ -622,10 +658,6 @@ fn tool_run_geometry(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
     let spec = adapters::geometry_cmd(ctx.cfg, &root, &script)?;
     let mut rep = run_and_report(ctx, &spec, "几何建模", Stage::Geometry, ctx.cfg.command_timeout_mins)?;
     if rep.ok {
-        ctx.wf.geometry_done = true;
-        if ctx.wf.stage == Stage::Failed {
-            ctx.wf.stage = Stage::Geometry;
-        }
         // 几何工具可能把 STEP 导出到案例根目录，统一归集到 01_geometry
         let moved = collect_into(
             &root,
@@ -637,6 +669,28 @@ fn tool_run_geometry(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
                 "\n已归集几何产物到 {DIR_GEOMETRY}/：{}",
                 moved.join("、")
             ));
+        }
+        // 产物校验：退出码 0 但没有非空几何文件，视为几何建模未完成
+        match geometry_artifact(&root.join(DIR_GEOMETRY)) {
+            Some((name, size)) => {
+                ctx.wf.geometry_done = true;
+                if ctx.wf.stage == Stage::Failed {
+                    ctx.wf.stage = Stage::Geometry;
+                }
+                rep.content.push_str(&format!(
+                    "\n几何产物：{DIR_GEOMETRY}/{name}（{size} 字节）。\
+                     请确认已完成几何清理、流体域抽取与闭合检查（自由边/是否 watertight）。"
+                ));
+            }
+            None => {
+                ctx.wf.geometry_done = false;
+                ctx.wf.stage = Stage::Failed;
+                bail!(
+                    "几何脚本退出码为 0，但 {DIR_GEOMETRY}/ 中没有有效的几何文件\
+                     （step/stp/brep/iges/stl，且要求非空）。\
+                     请确认脚本已导出实体，并完成几何清理与流体域抽取后再继续。"
+                );
+            }
         }
     }
     Ok(rep.content)
@@ -727,7 +781,6 @@ fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
                 let memory =
                     adapters::resolve_core_memory(&cwd.join(adapters::CORE_SUBDIR).join("case"))?;
                 let idx = ctx.wf.begin_step(Stage::Partition, "QFLUX 分区");
-                ctx.wf.partition_done = true;
                 ctx.wf.stage = Stage::Partition;
                 ctx.wf.end_step(
                     idx,
@@ -780,11 +833,9 @@ fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
     if rep.ok {
         match stage {
             QStage::Preprocess => {
-                ctx.wf.preprocess_done = true;
                 ctx.wf.stage = Stage::Preprocess;
             }
             QStage::Partition => {
-                ctx.wf.partition_done = true;
                 ctx.wf.stage = Stage::Partition;
             }
             QStage::Solve => {
@@ -921,16 +972,17 @@ fn infer_stage(program: &str, args: &[String]) -> Option<Stage> {
 }
 
 /// 环节序号（用于「只前进不后退」的推进判断）
+///
+/// 前处理、分区、求解同属第 3 环节「求解计算」，共用序号 3；
+/// 后处理为第 4 环节。这样 qfx 转换→分区→求解不会造成阶段跳变。
 fn stage_rank(s: Stage) -> u8 {
     match s {
         Stage::Idle => 0,
         Stage::Geometry => 1,
         Stage::Mesh => 2,
-        Stage::Preprocess => 3,
-        Stage::Partition => 4,
-        Stage::Solve => 5,
-        Stage::Post => 6,
-        Stage::Done => 7,
+        Stage::Preprocess | Stage::Partition | Stage::Solve => 3,
+        Stage::Post => 4,
+        Stage::Done => 5,
         Stage::Failed => 0,
     }
 }
@@ -1670,7 +1722,7 @@ mod tests {
         let partition = execute("qflux_run", r#"{"stage":"partition"}"#, &mut ctx);
         assert!(partition.ok, "{}", partition.content);
         assert!(partition.content.contains("跳过"));
-        assert!(ctx.wf.partition_done);
+        // 分区不再有独立里程碑，只影响当前阶段显示
         assert_eq!(ctx.wf.stage, Stage::Partition);
 
         std::fs::write(
@@ -1797,6 +1849,102 @@ mod tests {
         cfg.extra_programs.push("my_tool".into());
         assert!(is_allowed_program("my_tool", &cfg));
         assert!(is_allowed_program("MY_TOOL.exe", &cfg));
+    }
+
+    /// 0 字节文件与空目录都不算有效几何产物
+    #[test]
+    fn geometry_artifact_ignores_empty_files() {
+        let dir = std::env::temp_dir().join(format!("qfa-geo-art-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(geometry_artifact(&dir).is_none());
+        std::fs::write(dir.join("part.step"), b"").unwrap();
+        assert!(geometry_artifact(&dir).is_none(), "0 字节不能算产物");
+        std::fs::write(dir.join("part.step"), b"ISO-10303-21;").unwrap();
+        let got = geometry_artifact(&dir).unwrap();
+        assert_eq!(got.0, "part.step");
+        assert!(got.1 > 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 脚本退出码 0 但没有几何产物：不能标记几何完成
+    #[test]
+    fn run_geometry_without_artifact_is_failure() {
+        // 独立工作区，避免与其他用例共享 qfa-tools-<pid> 目录
+        let dir = std::env::temp_dir().join(format!("qfa-geo-none-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cfg = Config::default();
+        cfg.workspace = dir.to_string_lossy().to_string();
+        let mut wf = Workflow::default();
+        wf.reset(dir.to_string_lossy().to_string());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let exe = std::env::var("COMSPEC").unwrap_or_else(|_| "C:\\Windows\\System32\\cmd.exe".into());
+        if !Path::new(&exe).exists() {
+            return; // 非 Windows 环境跳过
+        }
+        cfg.geometry.exe = exe;
+        cfg.geometry.args_template = "\"{exe}\" /c exit 0".into();
+        let root = if wf.case_dir.trim().is_empty() {
+            PathBuf::from(cfg.workspace.trim())
+        } else {
+            PathBuf::from(wf.case_dir.trim())
+        };
+        std::fs::create_dir_all(root.join(DIR_GEOMETRY)).unwrap();
+        std::fs::write(root.join(DIR_GEOMETRY).join("geo.py"), b"# mock").unwrap();
+        let mut emit = |_e: ToolEv| {};
+        let mut ctx = ToolCtx {
+            cfg: &mut cfg,
+            wf: &mut wf,
+            cancel: &cancel,
+            emit: &mut emit,
+        };
+        let out = execute("run_geometry", r#"{"script":"01_geometry/geo.py"}"#, &mut ctx);
+        assert!(!out.ok);
+        assert!(
+            out.content.contains("没有有效的几何文件"),
+            "应说明缺少产物，实际：{}",
+            out.content
+        );
+        assert!(!ctx.wf.geometry_done, "无产物时不能标记几何完成");
+    }
+
+    /// 存在非空 STEP：几何正常完成
+    #[test]
+    fn run_geometry_marks_done_with_step() {
+        let dir = std::env::temp_dir().join(format!("qfa-geo-step-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cfg = Config::default();
+        cfg.workspace = dir.to_string_lossy().to_string();
+        let mut wf = Workflow::default();
+        wf.reset(dir.to_string_lossy().to_string());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let exe = std::env::var("COMSPEC").unwrap_or_else(|_| "C:\\Windows\\System32\\cmd.exe".into());
+        if !Path::new(&exe).exists() {
+            return;
+        }
+        cfg.geometry.exe = exe;
+        cfg.geometry.args_template = "\"{exe}\" /c exit 0".into();
+        let root = if wf.case_dir.trim().is_empty() {
+            PathBuf::from(cfg.workspace.trim())
+        } else {
+            PathBuf::from(wf.case_dir.trim())
+        };
+        std::fs::create_dir_all(root.join(DIR_GEOMETRY)).unwrap();
+        std::fs::write(root.join(DIR_GEOMETRY).join("geo.py"), b"# mock").unwrap();
+        std::fs::write(root.join(DIR_GEOMETRY).join("part.step"), b"ISO-10303-21;").unwrap();
+        let mut emit = |_e: ToolEv| {};
+        let mut ctx = ToolCtx {
+            cfg: &mut cfg,
+            wf: &mut wf,
+            cancel: &cancel,
+            emit: &mut emit,
+        };
+        let out = execute("run_geometry", r#"{"script":"01_geometry/geo.py"}"#, &mut ctx);
+        assert!(out.ok, "实际：{}", out.content);
+        assert!(out.content.contains("几何产物"), "实际：{}", out.content);
+        assert!(ctx.wf.geometry_done);
     }
 
     /// run_command 对未列入白名单的程序返回可读拒绝，而不是执行

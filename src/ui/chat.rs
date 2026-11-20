@@ -41,7 +41,7 @@ impl App {
                 );
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("几何 → 网格 → 前处理 → 求解 → 后处理，全过程由智能体编排")
+                    RichText::new("几何建模 → 网格划分 → 求解计算 → 后处理，全过程由智能体编排")
                         .size(11.0)
                         .color(pal.muted),
                 );

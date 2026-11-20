@@ -1,6 +1,7 @@
 //! CFD 工作流状态机
 //!
-//! 阶段：几何 → 网格 → 前处理 → 分区 → 求解 → 后处理。
+//! 四个环节：几何建模 → 网格划分 → 求解计算 → 后处理。
+//! 前处理（qfx→case）、分区、合并都属于「求解计算」，不单独成环节。
 //! 状态会注入系统提示词，让模型始终清楚当前进展。
 
 use serde::{Deserialize, Serialize};
@@ -26,9 +27,10 @@ impl Stage {
             Stage::Idle => "待开始",
             Stage::Geometry => "几何建模",
             Stage::Mesh => "网格划分",
-            Stage::Preprocess => "前处理",
-            Stage::Partition => "分区",
-            Stage::Solve => "求解中",
+            // 前处理 / 分区 / 求解都属于第 3 环节，对外统一显示
+            Stage::Preprocess => "求解计算",
+            Stage::Partition => "求解计算",
+            Stage::Solve => "求解计算",
             Stage::Post => "后处理",
             Stage::Done => "已完成",
             Stage::Failed => "已失败",
@@ -61,8 +63,6 @@ pub struct Workflow {
     pub last_output: Vec<String>,
     pub geometry_done: bool,
     pub mesh_done: bool,
-    pub preprocess_done: bool,
-    pub partition_done: bool,
     pub solve_done: bool,
     pub post_done: bool,
 }
@@ -76,8 +76,6 @@ impl Default for Workflow {
             last_output: Vec::new(),
             geometry_done: false,
             mesh_done: false,
-            preprocess_done: false,
-            partition_done: false,
             solve_done: false,
             post_done: false,
         }
@@ -136,13 +134,11 @@ impl Workflow {
         format!(
             "- 当前阶段: {}\n\
              - 案例目录: {}\n\
-             - 完成情况: 几何={} 网格={} 前处理={} 分区={} 求解={} 后处理={}",
+             - 完成情况: 几何建模={} 网格划分={} 求解计算={} 后处理={}",
             self.stage.label(),
             case,
             done(self.geometry_done),
             done(self.mesh_done),
-            done(self.preprocess_done),
-            done(self.partition_done),
             done(self.solve_done),
             done(self.post_done),
         )
@@ -193,5 +189,17 @@ mod tests {
         }
         assert_eq!(wf.last_output.len(), 500);
         assert!(wf.tail(2).contains("line 519"));
+    }
+
+    /// 状态文本只暴露四个环节，不能残留「前处理 / 分区」
+    #[test]
+    fn status_text_has_four_milestones() {
+        let wf = Workflow::default();
+        let text = wf.status_text();
+        for label in ["几何建模", "网格划分", "求解计算", "后处理"] {
+            assert!(text.contains(label), "缺少环节 {label}: {text}");
+        }
+        assert!(!text.contains("前处理"), "不应再出现前处理: {text}");
+        assert!(!text.contains("分区="), "不应再出现分区里程碑: {text}");
     }
 }

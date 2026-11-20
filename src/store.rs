@@ -272,10 +272,9 @@ pub fn load_state_into(wf: &mut Workflow, root: &Path) {
     }
     if let Some(done) = state.get("done") {
         let get = |k: &str| done.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+        // 旧版四段之外的状态（preprocess / partition）读取时忽略，只恢复四环节里程碑
         wf.geometry_done = get("geometry");
         wf.mesh_done = get("mesh");
-        wf.preprocess_done = get("preprocess");
-        wf.partition_done = get("partition");
         wf.solve_done = get("solve");
         wf.post_done = get("post");
     }
@@ -347,8 +346,6 @@ pub fn write_state(
         "done": {
             "geometry": wf.geometry_done,
             "mesh": wf.mesh_done,
-            "preprocess": wf.preprocess_done,
-            "partition": wf.partition_done,
             "solve": wf.solve_done,
             "post": wf.post_done,
         },
@@ -411,9 +408,7 @@ pub fn write_summary(root: &Path, wf: &Workflow) -> std::io::Result<()> {
     for (label, done) in [
         ("几何建模", wf.geometry_done),
         ("网格划分", wf.mesh_done),
-        ("前处理", wf.preprocess_done),
-        ("分区", wf.partition_done),
-        ("求解", wf.solve_done),
+        ("求解计算", wf.solve_done),
         ("后处理", wf.post_done),
     ] {
         md.push_str(&format!("- {label}：{}\n", if done { "已完成" } else { "未完成" }));
@@ -515,6 +510,38 @@ mod tests {
         assert_eq!(items[0].stage, "几何建模");
         assert!(case.join(DIR_AGENT).join(SUMMARY_FILE).is_file());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn legacy_preprocess_flag_is_ignored() {
+        let dir = std::env::temp_dir().join(format!("qfa-legacy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(DIR_AGENT)).unwrap();
+        // 旧五段状态：preprocess / partition 两个键应被忽略，不伪造完成状态
+        std::fs::write(
+            dir.join(DIR_AGENT).join(STATE_FILE),
+            json!({
+                "stage": "solve",
+                "done": {
+                    "geometry": true,
+                    "mesh": true,
+                    "preprocess": true,
+                    "partition": true,
+                    "solve": false,
+                    "post": false
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut wf = Workflow::default();
+        load_state_into(&mut wf, &dir);
+        assert!(wf.geometry_done);
+        assert!(wf.mesh_done);
+        assert!(!wf.solve_done, "旧 preprocess 不能当作求解完成");
+        assert!(!wf.post_done);
+        assert_eq!(wf.stage, Stage::Solve);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
