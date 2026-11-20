@@ -245,6 +245,31 @@ impl App {
                         .size(9.0)
                         .color(pal.muted),
                 );
+                // 超时配置：命令与求解分开，0 表示不限时
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("命令超时（分钟，0=不限）")
+                            .size(10.0)
+                            .color(pal.muted),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut self.draft.command_timeout_mins)
+                            .range(0..=1440)
+                            .speed(1.0),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("求解超时（分钟，0=不限）")
+                            .size(10.0)
+                            .color(pal.muted),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut self.draft.qflux.solve_timeout_mins)
+                            .range(0..=10080)
+                            .speed(1.0),
+                    );
+                });
 
                 section(ui, "工作目录", pal);
                 path_row(ui, "案例根目录", &mut self.draft.workspace, PickMode::Folder, pal);
