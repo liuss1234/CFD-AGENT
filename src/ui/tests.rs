@@ -4,7 +4,7 @@
 use super::*;
 use std::sync::mpsc::{channel, Receiver, Sender};
 
-fn fixture() -> (App, Receiver<AgentCmd>, Sender<AgentEv>) {
+pub(super) fn fixture() -> (App, Receiver<AgentCmd>, Sender<AgentEv>) {
     let (cmd_tx, cmd_rx) = channel();
     let (ev_tx, ev_rx) = channel();
     let cfg = Config::default();
@@ -49,6 +49,10 @@ fn fixture() -> (App, Receiver<AgentCmd>, Sender<AgentEv>) {
         stage_notes: Vec::new(),
         live_log: String::new(),
         history: Vec::new(),
+        history_archived: false,
+        history_delete_confirm: None,
+        history_job: None,
+        history_error: None,
         history_open: None,
         history_msgs: Vec::new(),
         usage: (0, 0, 0, 0),
@@ -93,7 +97,7 @@ fn latest_archive_is_prioritized_and_old_solver_versions_are_hidden() {
         .any(|path| path.ends_with("old.dat") || path.ends_with("old-root.dat")));
 }
 
-fn context() -> egui::Context {
+pub(super) fn context() -> egui::Context {
     let ctx = egui::Context::default();
     setup_fonts(&ctx);
     apply_style(&ctx, Palette::QFLUX);

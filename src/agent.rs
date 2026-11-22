@@ -29,6 +29,12 @@ pub enum AgentCmd {
     Config(Config),
     /// 载入历史案例并继续对话（案例目录 + session.jsonl 路径）
     Resume { case_dir: String, session: String },
+    /// 案例归档/删除后退出对应会话，避免后续消息重新建立已移除目录。
+    ManageHistory {
+        target: crate::case_history::Target,
+        action: crate::case_history::Action,
+        reply: Sender<crate::case_history::Reply>,
+    },
 }
 
 /// Agent 回传 UI 的事件
@@ -181,6 +187,23 @@ impl Agent {
                     }
                 }
                 AgentCmd::Resume { case_dir, session } => {
+                    let case = Path::new(&case_dir);
+                    let available =
+                        crate::case_history::plain_directory(&case.join(store::DIR_AGENT))
+                            && case
+                                .parent()
+                                .and_then(|root| crate::case_history::load(root).ok())
+                                .is_some_and(|catalog| {
+                                    !catalog.is_archived(case)
+                                        && catalog.pending_item(case).is_none()
+                                });
+                    if !available {
+                        let _ = self.ev.send(AgentEv::Error(
+                            "无法恢复：案例已移除、已归档或删除未完成，请刷新列表。".into(),
+                        ));
+                        self.publish_progress();
+                        continue;
+                    }
                     // 切到历史案例：恢复工作流状态，再把过往问答载入上下文
                     self.wf.reset(case_dir.clone());
                     store::load_state_into(&mut self.wf, Path::new(&case_dir));
@@ -213,6 +236,39 @@ impl Agent {
                     let _ = self
                         .ev
                         .send(AgentEv::Toast("已载入历史对话，可继续提问".into()));
+                }
+                AgentCmd::ManageHistory {
+                    target,
+                    action,
+                    reply,
+                } => {
+                    let active = crate::case_history::same_case(
+                        Path::new(&self.wf.case_dir),
+                        &target.item.dir,
+                    );
+                    // 与 Resume/User/Config 串行处理，不能让未处理的恢复请求在删除后重建目录。
+                    let mut detached = active && action == crate::case_history::Action::Delete;
+                    if detached {
+                        self.wf = Workflow::default();
+                        self.reset_history();
+                    }
+                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        crate::case_history::apply(&target, action)
+                    }));
+                    let result = match outcome {
+                        Ok(result) => result.map_err(|error| format!("{error:#}")),
+                        Err(_) => Err("案例管理发生内部错误；未确认删除完成，请检查目录。".into()),
+                    };
+                    if active && action == crate::case_history::Action::Archive && result.is_ok() {
+                        self.wf = Workflow::default();
+                        self.reset_history();
+                        detached = true;
+                    }
+                    if detached {
+                        self.publish_progress();
+                        let _ = self.ev.send(AgentEv::Stage(self.wf.stage.label().into()));
+                    }
+                    let _ = reply.send(crate::case_history::Reply { result, detached });
                 }
                 AgentCmd::Config(cfg) => {
                     self.cfg = cfg;

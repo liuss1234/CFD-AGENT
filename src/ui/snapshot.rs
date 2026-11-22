@@ -78,87 +78,105 @@ fn visual_snapshots() {
             output = Some(frame);
         }
         let output = output.unwrap();
-        let meshes = context.tessellate(output.shapes, output.pixels_per_point);
-        let mut pixels = vec![[palette.bg.r(), palette.bg.g(), palette.bg.b(), 255]; 640 * 580];
-        for clipped in meshes {
-            let Primitive::Mesh(mesh) = clipped.primitive else {
-                continue;
+        save_frame(
+            &context,
+            output,
+            &textures,
+            [640, 580],
+            palette.bg,
+            &directory.join(format!("Agent-layout-{name}.png")),
+        );
+    }
+}
+
+pub(super) fn save_frame(
+    context: &egui::Context,
+    output: egui::FullOutput,
+    textures: &HashMap<egui::TextureId, egui::ColorImage>,
+    size: [usize; 2],
+    background: egui::Color32,
+    path: &std::path::Path,
+) {
+    let [width, height] = size;
+    let meshes = context.tessellate(output.shapes, output.pixels_per_point);
+    let mut pixels = vec![[background.r(), background.g(), background.b(), 255]; width * height];
+    for clipped in meshes {
+        let Primitive::Mesh(mesh) = clipped.primitive else {
+            continue;
+        };
+        let texture = textures.get(&mesh.texture_id).unwrap();
+        for triangle in mesh.indices.chunks_exact(3) {
+            let vertices = [
+                mesh.vertices[triangle[0] as usize],
+                mesh.vertices[triangle[1] as usize],
+                mesh.vertices[triangle[2] as usize],
+            ];
+            let edge = |a: egui::Pos2, b: egui::Pos2, p: egui::Pos2| {
+                (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
             };
-            let texture = textures.get(&mesh.texture_id).unwrap();
-            for triangle in mesh.indices.chunks_exact(3) {
-                let vertices = [
-                    mesh.vertices[triangle[0] as usize],
-                    mesh.vertices[triangle[1] as usize],
-                    mesh.vertices[triangle[2] as usize],
-                ];
-                let edge = |a: egui::Pos2, b: egui::Pos2, p: egui::Pos2| {
-                    (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
-                };
-                let area = edge(vertices[0].pos, vertices[1].pos, vertices[2].pos);
-                if area.abs() < 0.0001 {
-                    continue;
-                }
-                let minimum = vertices
-                    .iter()
-                    .map(|v| v.pos)
-                    .fold(egui::pos2(f32::INFINITY, f32::INFINITY), |a, p| a.min(p))
-                    .max(clipped.clip_rect.min)
-                    .max(egui::Pos2::ZERO);
-                let maximum = vertices
-                    .iter()
-                    .map(|v| v.pos)
-                    .fold(egui::pos2(f32::NEG_INFINITY, f32::NEG_INFINITY), |a, p| {
-                        a.max(p)
-                    })
-                    .min(clipped.clip_rect.max)
-                    .min(egui::pos2(640.0, 580.0));
-                for y in minimum.y.floor() as usize..maximum.y.ceil() as usize {
-                    for x in minimum.x.floor() as usize..maximum.x.ceil() as usize {
-                        let point = egui::pos2(x as f32 + 0.5, y as f32 + 0.5);
-                        let weights = [
-                            edge(vertices[1].pos, vertices[2].pos, point) / area,
-                            edge(vertices[2].pos, vertices[0].pos, point) / area,
-                            edge(vertices[0].pos, vertices[1].pos, point) / area,
-                        ];
-                        if weights.iter().any(|w| *w < 0.0) {
-                            continue;
-                        }
-                        let uv = vertices
-                            .iter()
-                            .zip(weights)
-                            .fold(egui::Vec2::ZERO, |sum, (v, w)| sum + v.uv.to_vec2() * w);
-                        let texel = sample(texture, uv);
-                        let mut source = [0.0; 4];
-                        for channel in 0..4 {
-                            source[channel] = texel[channel]
-                                * vertices
-                                    .iter()
-                                    .zip(weights)
-                                    .map(|(v, w)| v.color.to_array()[channel] as f32 / 255.0 * w)
-                                    .sum::<f32>();
-                        }
-                        let target = &mut pixels[y * 640 + x];
-                        for channel in 0..3 {
-                            target[channel] = ((source[channel]
-                                + target[channel] as f32 / 255.0 * (1.0 - source[3]))
-                                * 255.0)
-                                .clamp(0.0, 255.0)
-                                as u8;
-                        }
+            let area = edge(vertices[0].pos, vertices[1].pos, vertices[2].pos);
+            if area.abs() < 0.0001 {
+                continue;
+            }
+            let minimum = vertices
+                .iter()
+                .map(|v| v.pos)
+                .fold(egui::pos2(f32::INFINITY, f32::INFINITY), |a, p| a.min(p))
+                .max(clipped.clip_rect.min)
+                .max(egui::Pos2::ZERO);
+            let maximum = vertices
+                .iter()
+                .map(|v| v.pos)
+                .fold(egui::pos2(f32::NEG_INFINITY, f32::NEG_INFINITY), |a, p| {
+                    a.max(p)
+                })
+                .min(clipped.clip_rect.max)
+                .min(egui::pos2(width as f32, height as f32));
+            for y in minimum.y.floor() as usize..maximum.y.ceil() as usize {
+                for x in minimum.x.floor() as usize..maximum.x.ceil() as usize {
+                    let point = egui::pos2(x as f32 + 0.5, y as f32 + 0.5);
+                    let weights = [
+                        edge(vertices[1].pos, vertices[2].pos, point) / area,
+                        edge(vertices[2].pos, vertices[0].pos, point) / area,
+                        edge(vertices[0].pos, vertices[1].pos, point) / area,
+                    ];
+                    if weights.iter().any(|w| *w < 0.0) {
+                        continue;
+                    }
+                    let uv = vertices
+                        .iter()
+                        .zip(weights)
+                        .fold(egui::Vec2::ZERO, |sum, (v, w)| sum + v.uv.to_vec2() * w);
+                    let texel = sample(texture, uv);
+                    let mut source = [0.0; 4];
+                    for channel in 0..4 {
+                        source[channel] = texel[channel]
+                            * vertices
+                                .iter()
+                                .zip(weights)
+                                .map(|(v, w)| v.color.to_array()[channel] as f32 / 255.0 * w)
+                                .sum::<f32>();
+                    }
+                    let target = &mut pixels[y * width + x];
+                    for channel in 0..3 {
+                        target[channel] = ((source[channel]
+                            + target[channel] as f32 / 255.0 * (1.0 - source[3]))
+                            * 255.0)
+                            .clamp(0.0, 255.0) as u8;
                     }
                 }
             }
         }
-        let bytes: Vec<u8> = pixels.into_iter().flatten().collect();
-        image::save_buffer(
-            directory.join(format!("Agent-layout-{name}.png")),
-            &bytes,
-            640,
-            580,
-            image::ColorType::Rgba8,
-        )
-        .unwrap();
     }
+    let bytes: Vec<u8> = pixels.into_iter().flatten().collect();
+    image::save_buffer(
+        path,
+        &bytes,
+        width as u32,
+        height as u32,
+        image::ColorType::Rgba8,
+    )
+    .unwrap();
 }
 
 fn sample(texture: &egui::ColorImage, uv: egui::Vec2) -> [f32; 4] {

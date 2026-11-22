@@ -35,6 +35,13 @@ impl App {
 
     /// 点击拐弯箭头：提升指定消息优先级，但仍等待旧执行器确认结束。
     pub(super) fn insert_pending(&mut self, index: usize) {
+        if self.history_job.is_some() {
+            self.toast(
+                "案例目录管理进行中，请等待完成；待发送消息已保留。".into(),
+                false,
+            );
+            return;
+        }
         if index >= self.pending.len() {
             return;
         }
@@ -73,7 +80,7 @@ impl App {
 
     /// 仅收到 Busy(false) 并清空旧事件后派发下一条，防止旧事件污染新气泡。
     pub(super) fn dispatch_pending(&mut self) {
-        if self.busy || self.queue_paused || self.pending.is_empty() {
+        if self.busy || self.history_job.is_some() || self.queue_paused || self.pending.is_empty() {
             return;
         }
         let message = self.pending[0].clone();

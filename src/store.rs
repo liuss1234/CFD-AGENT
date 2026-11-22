@@ -5,9 +5,10 @@
 //! - `case_state.json`：规则提取的工作流状态（不调用模型）
 //! - `summary.md`：按环节完成 / 每轮结束写的进展摘要
 //!
-//! 历史列表直接扫描工作目录下的案例目录，不再额外维护全局索引。
+//! 历史内容直接扫描案例目录；工作目录索引仅记录归档与删除未完成状态。
 
 use crate::workflow::{Stage, StepStatus, Workflow};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -174,7 +175,7 @@ pub struct SessionMsg {
 }
 
 /// 历史案例（工作目录下带 `00_agent` 的案例）
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct HistoryItem {
     pub dir: PathBuf,
     pub name: String,
@@ -187,14 +188,29 @@ pub struct HistoryItem {
 
 /// 扫描工作目录，按更新时间倒序列出所有可回看的案例
 pub fn scan_cases(workspace: &str) -> Vec<HistoryItem> {
+    scan_cases_with_archived(workspace, false)
+}
+
+/// 已归档案例单独列出；默认扫描和启动恢复始终排除已归档条目。
+pub fn scan_cases_with_archived(workspace: &str, archived: bool) -> Vec<HistoryItem> {
     let base = Path::new(workspace.trim());
     let mut items: Vec<HistoryItem> = Vec::new();
     let Ok(entries) = std::fs::read_dir(base) else {
         return items;
     };
+    let Ok(catalog) = crate::case_history::load(base) else {
+        return items;
+    };
     for e in entries.flatten() {
         let dir = e.path();
-        if !dir.is_dir() || !dir.join(DIR_AGENT).is_dir() {
+        if !crate::case_history::plain_directory(&dir) || catalog.is_archived(&dir) != archived {
+            continue;
+        }
+        if let Some(item) = catalog.pending_item(&dir) {
+            items.push(item);
+            continue;
+        }
+        if !crate::case_history::plain_directory(&dir.join(DIR_AGENT)) {
             continue;
         }
         let state = read_state(&dir).unwrap_or_default();

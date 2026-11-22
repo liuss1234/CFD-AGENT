@@ -14,8 +14,12 @@ mod theme;
 use theme::{apply_style, setup_fonts};
 
 mod chat;
+mod history;
+use history::{HistoryAction, HistoryJob};
 mod queue;
 use queue::PendingMessage;
+#[cfg(test)]
+mod history_tests;
 mod settings;
 mod shell;
 #[cfg(test)]
@@ -258,6 +262,10 @@ pub struct App {
     live_log: String,
     /// 历史案例列表（进入历史页时扫描工作目录）
     history: Vec<crate::store::HistoryItem>,
+    history_archived: bool,
+    history_delete_confirm: Option<crate::case_history::Target>,
+    history_job: Option<HistoryJob>,
+    history_error: Option<String>,
     /// 正在回看的历史案例
     history_open: Option<crate::store::HistoryItem>,
     /// 正在回看的历史案例会话记录
@@ -330,6 +338,10 @@ impl App {
             attachments: Vec::new(),
             skills: skill::list(),
             history: Vec::new(),
+            history_archived: false,
+            history_delete_confirm: None,
+            history_job: None,
+            history_error: None,
             history_open: None,
             history_msgs: Vec::new(),
             usage: (0, 0, 0, 0),
@@ -363,6 +375,7 @@ impl App {
                 }
             }
         }
+        self.poll_history_job();
         self.dispatch_pending();
         if let Some(rx) = &self.test_rx {
             match rx.try_recv() {
@@ -590,7 +603,7 @@ impl App {
         if text.trim().is_empty() && files.is_empty() {
             return false;
         }
-        if self.busy || !self.pending.is_empty() {
+        if self.busy || self.history_job.is_some() || !self.pending.is_empty() {
             return self.enqueue(text, files);
         }
         self.queue_paused = false;
@@ -599,7 +612,7 @@ impl App {
 
     /// 单轮发送入口只供空闲执行器使用；附件和气泡在真正派发时建立。
     fn dispatch_text(&mut self, text: String, files: Vec<PathBuf>, preview: Option<bool>) -> bool {
-        if self.busy {
+        if self.busy || self.history_job.is_some() {
             return false;
         }
         let names: Vec<String> = files
@@ -911,6 +924,7 @@ impl eframe::App for App {
             self.resize_grip(ctx);
         }
 
+        self.history_delete_dialog(ctx);
         self.notice_overlay(ctx);
         if !self.collapsed {
             self.output_viewer.show_preview(

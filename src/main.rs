@@ -6,6 +6,7 @@
 
 mod adapters;
 mod agent;
+mod case_history;
 mod config;
 mod llm;
 mod markdown;

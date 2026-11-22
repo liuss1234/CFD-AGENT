@@ -14,3 +14,8 @@ __pycache__/
 /config.json
 /config.local.json
 /credentials.json
+
+# 工作目录中的历史管理索引包含本机案例信息
+.agent-history.json
+.agent-history.lock
+.agent-history.*.tmp

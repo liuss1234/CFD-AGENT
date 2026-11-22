@@ -359,11 +359,29 @@ impl App {
     // -----------------------------------------------------------------------
     pub(super) fn history_ui(&mut self, ui: &mut Ui) {
         let pal = self.pal;
-        let busy = self.busy;
+        let busy = self.busy || self.history_job.is_some();
         let mut back = false;
         let mut refresh = false;
         let mut continue_case: Option<crate::store::HistoryItem> = None;
         let mut open_case: Option<crate::store::HistoryItem> = None;
+        let mut management: Option<(crate::store::HistoryItem, HistoryAction)> = None;
+        if let Some(error) = self.history_error.clone() {
+            egui::ScrollArea::vertical()
+                .id_salt("history-error")
+                .max_height(90.0)
+                .show(ui, |ui| {
+                    ui.label(RichText::new(error).color(pal.err));
+                    if ui.small_button("关闭提示").clicked() {
+                        self.history_error = None;
+                    }
+                });
+        }
+        if self.history_job.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("正在处理案例，请稍候…");
+            });
+        }
 
         if let Some(item) = self.history_open.clone() {
             ui.horizontal(|ui| {
@@ -380,7 +398,7 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
                         .add_enabled(
-                            !busy,
+                            !busy && !self.history_archived && item.stage != "删除未完成",
                             egui::Button::new(
                                 RichText::new("继续对话")
                                     .size(10.5)
@@ -393,7 +411,13 @@ impl App {
                             .min_size(Vec2::new(0.0, 22.0)),
                         )
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_disabled_hover_text("当前任务执行中，结束后再继续历史对话")
+                        .on_disabled_hover_text(if self.history_archived {
+                            "请返回列表，恢复已归档案例后再继续"
+                        } else if item.stage == "删除未完成" {
+                            "删除未完成，请先检查残留文件"
+                        } else {
+                            "当前任务或案例管理执行中，请等待完成"
+                        })
                         .clicked()
                     {
                         continue_case = Some(item.clone());
@@ -518,12 +542,20 @@ impl App {
                 });
         } else {
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("历史案例")
-                        .size(13.0)
-                        .strong()
-                        .color(pal.text),
-                );
+                if ui
+                    .selectable_label(!self.history_archived, "历史案例")
+                    .clicked()
+                {
+                    self.history_archived = false;
+                    refresh = true;
+                }
+                if ui
+                    .selectable_label(self.history_archived, "已归档")
+                    .clicked()
+                {
+                    self.history_archived = true;
+                    refresh = true;
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if chrome_button(ui, "刷新", pal).clicked() {
                         refresh = true;
@@ -535,17 +567,30 @@ impl App {
                     .size(9.5)
                     .color(pal.muted),
             );
+            ui.label(
+                RichText::new("归档只从列表隐藏；删除会清理案例目录全部文件。")
+                    .size(10.0)
+                    .color(pal.muted),
+            );
             ui.add_space(6.0);
 
+            if refresh {
+                self.refresh_history();
+                refresh = false;
+            }
             let items = self.history.clone();
             if items.is_empty() {
                 ui.add_space(18.0);
                 ui.vertical_centered(|ui| {
                     ui.label(
-                        RichText::new("暂无历史案例")
-                            .size(12.0)
-                            .strong()
-                            .color(pal.text),
+                        RichText::new(if self.history_archived {
+                            "暂无归档案例"
+                        } else {
+                            "暂无历史案例"
+                        })
+                        .size(12.0)
+                        .strong()
+                        .color(pal.text),
                     );
                     ui.add_space(4.0);
                     ui.label(
@@ -565,22 +610,35 @@ impl App {
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     for (idx, item) in items.iter().enumerate() {
-                        let resp = ui
-                            .push_id(idx, |ui| {
-                                egui::Frame::default()
-                                    .fill(pal.card)
-                                    .stroke(Stroke::new(1.0_f32, pal.stroke))
-                                    .corner_radius(8)
-                                    .inner_margin(Margin::symmetric(10, 8))
-                                    .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                        ui.push_id(idx, |ui| {
+                            egui::Frame::default()
+                                .fill(pal.card)
+                                .stroke(Stroke::new(1.0_f32, pal.stroke))
+                                .corner_radius(8)
+                                .inner_margin(Margin::symmetric(10, 8))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    let body = ui
+                                        .with_layout(Layout::top_down(Align::Min), |ui| {
                                             ui.horizontal(|ui| {
-                                                ui.label(
-                                                    RichText::new(item.name.as_str())
-                                                        .size(12.0)
-                                                        .strong()
-                                                        .color(pal.text),
+                                                let name_width =
+                                                    (ui.available_width() - 100.0).max(80.0);
+                                                // 固定标题区域的宽度，并明确左对齐；add_sized 会把短标题居中。
+                                                ui.allocate_ui_with_layout(
+                                                    Vec2::new(name_width, 20.0),
+                                                    Layout::left_to_right(Align::Center),
+                                                    |ui| {
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(item.name.as_str())
+                                                                    .size(12.0)
+                                                                    .strong()
+                                                                    .color(pal.text),
+                                                            )
+                                                            .truncate(),
+                                                        )
+                                                        .on_hover_text(&item.name);
+                                                    },
                                                 );
                                                 ui.with_layout(
                                                     Layout::right_to_left(Align::Center),
@@ -588,7 +646,14 @@ impl App {
                                                         ui.label(
                                                             RichText::new(item.stage.as_str())
                                                                 .size(9.0)
-                                                                .color(pal.accent),
+                                                                .color(
+                                                                    if item.stage == "删除未完成"
+                                                                    {
+                                                                        pal.err
+                                                                    } else {
+                                                                        pal.accent
+                                                                    },
+                                                                ),
                                                         );
                                                     },
                                                 );
@@ -613,18 +678,69 @@ impl App {
                                                     .truncate(),
                                                 );
                                             }
-                                        });
-                                    })
-                                    .response
-                            })
-                            .inner
-                            .interact(egui::Sense::click());
-                        if resp.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
-                        if resp.clicked() {
-                            open_case = Some(item.clone());
-                        }
+                                        })
+                                        .response;
+                                    let open = ui.interact(
+                                        body.rect,
+                                        ui.id().with("open-case-body"),
+                                        egui::Sense::click(),
+                                    );
+                                    if open.hovered() {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    if open.clicked() {
+                                        open_case = Some(item.clone());
+                                    }
+                                    ui.add_space(5.0);
+                                    ui.horizontal(|ui| {
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                if ui
+                                                    .add_enabled(
+                                                        !busy,
+                                                        egui::Button::new(
+                                                            RichText::new("删除").color(pal.err),
+                                                        )
+                                                        .small(),
+                                                    )
+                                                    .on_hover_text(
+                                                        "永久删除整个案例目录；点击后先确认路径",
+                                                    )
+                                                    .on_disabled_hover_text(
+                                                        "任务运行或案例管理期间不可操作",
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    management =
+                                                        Some((item.clone(), HistoryAction::Delete));
+                                                }
+                                                let label = if self.history_archived {
+                                                    "恢复"
+                                                } else {
+                                                    "归档"
+                                                };
+                                                if ui
+                                            .add_enabled(!busy, egui::Button::new(label).small())
+                                            .on_hover_text(
+                                                "归档只隐藏列表，保留全部原文件；已归档案例可恢复",
+                                            )
+                                            .clicked()
+                                        {
+                                            management = Some((
+                                                item.clone(),
+                                                if self.history_archived {
+                                                    HistoryAction::Restore
+                                                } else {
+                                                    HistoryAction::Archive
+                                                },
+                                            ));
+                                        }
+                                            },
+                                        );
+                                    });
+                                })
+                        });
                         ui.add_space(6.0);
                     }
                 });
@@ -635,7 +751,7 @@ impl App {
             self.history_msgs.clear();
         }
         if refresh {
-            self.history = crate::store::scan_cases(&self.cfg.workspace);
+            self.refresh_history();
         }
         if let Some(item) = open_case {
             let session = item
@@ -648,22 +764,53 @@ impl App {
         if let Some(item) = continue_case {
             self.resume_case(&item);
         }
+        if let Some((item, action)) = management {
+            self.history_error = None;
+            self.request_history_action(&item, action);
+        }
     }
 
     /// 启动时恢复最近一个案例（沿用历史页的 resume 流程）
     pub(super) fn restore_last_case(&mut self) {
-        let mut items = crate::store::scan_cases(&self.cfg.workspace);
-        if items.is_empty() {
+        if let Err(error) = crate::case_history::load(std::path::Path::new(&self.cfg.workspace)) {
+            self.toast(format!("历史索引读取失败，未自动恢复案例：{error:#}"), true);
             return;
         }
-        // 案例目录名带时间戳，按名称倒序即最近优先
-        items.sort_by(|a, b| b.name.cmp(&a.name));
-        let newest = items.remove(0);
-        self.resume_case(&newest);
+        if let Some(newest) = crate::store::scan_cases(&self.cfg.workspace)
+            .into_iter()
+            .find(|item| item.stage != "删除未完成")
+        {
+            self.resume_case(&newest);
+        }
     }
 
     /// 载入历史案例到对话区，并让 Agent 恢复上下文
     pub(super) fn resume_case(&mut self, item: &crate::store::HistoryItem) {
+        if self.busy || self.history_job.is_some() {
+            self.toast(
+                "请等待当前任务或案例管理操作完成后再继续历史对话。".into(),
+                true,
+            );
+            return;
+        }
+        let catalog = match crate::case_history::load(std::path::Path::new(&self.cfg.workspace)) {
+            Ok(catalog) => catalog,
+            Err(error) => {
+                self.toast(format!("无法继续案例：{error:#}"), true);
+                return;
+            }
+        };
+        if !crate::case_history::plain_directory(&item.dir.join(crate::store::DIR_AGENT))
+            || catalog.is_archived(&item.dir)
+            || catalog.pending_item(&item.dir).is_some()
+        {
+            self.toast(
+                "案例已移除、已归档或删除未完成；请刷新列表，归档案例需先恢复。".into(),
+                true,
+            );
+            self.refresh_history();
+            return;
+        }
         let session = item
             .dir
             .join(crate::store::DIR_AGENT)
@@ -874,7 +1021,7 @@ impl App {
                 .frame(egui::Frame::NONE.inner_margin(Margin::symmetric(12, 4)))
                 .show_inside(ui, |ui| self.queue_ui(ui));
         }
-        if self.busy {
+        if self.busy || self.history_job.is_some() {
             self.task_feedback(ui);
         }
         let jump = self.scroll_to_latest;
@@ -941,10 +1088,10 @@ impl App {
             .fill(pal.accent_soft)
             .inner_margin(Margin::symmetric(16, 8))
             .show(ui, |ui| {
-                let elapsed = self
+                let elapsed = self.history_job_elapsed().unwrap_or_else(|| self
                     .turn_started
                     .map(|t| t.elapsed().as_secs())
-                    .unwrap_or(0);
+                    .unwrap_or(0));
                 let current = self.bubbles.iter().rev().find_map(|b| match b {
                     Bubble::Tool(card) if card.status == ToolStatus::Running => {
                         Some(tool_title(&card.name))
@@ -954,7 +1101,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     let external_wait = self.stopping && self.bubbles.iter().rev().any(|bubble| matches!(bubble, Bubble::Tool(card) if card.status==ToolStatus::Running && card.name.starts_with("mcp__")));
-                    let label = if external_wait { "等待外部工具确认停止" } else if self.stopping {
+                    let label = if self.history_job.is_some() { "正在处理案例目录，请稍候" } else if external_wait { "等待外部工具确认停止" } else if self.stopping {
                         "正在停止，请稍候"
                     } else {
                         current.unwrap_or("正在生成回复")
@@ -1154,11 +1301,16 @@ impl App {
                             .add_enabled(
                                 ready,
                                 egui::Button::new(
-                                    RichText::new(if self.busy || !self.pending.is_empty() {
-                                        "加入队列"
-                                    } else {
-                                        "发送"
-                                    })
+                                    RichText::new(
+                                        if self.busy
+                                            || self.history_job.is_some()
+                                            || !self.pending.is_empty()
+                                        {
+                                            "加入队列"
+                                        } else {
+                                            "发送"
+                                        },
+                                    )
                                     .strong()
                                     .color(pal.on_accent),
                                 )
@@ -1169,10 +1321,14 @@ impl App {
                         {
                             do_send = true;
                         }
-                        if self.busy || !self.pending.is_empty() || self.queue_paused {
+                        if self.busy
+                            || self.history_job.is_some()
+                            || !self.pending.is_empty()
+                            || self.queue_paused
+                        {
                             if ui
                                 .add_enabled(
-                                    ready,
+                                    ready && self.history_job.is_none(),
                                     egui::Button::new("↪").min_size(Vec2::new(30.0, 30.0)),
                                 )
                                 .on_hover_text("立即插入：中断当前操作，按这条补充继续")

@@ -134,7 +134,7 @@ impl App {
             if target != self.view {
                 // 设置草稿在页签间保留；取消和保存才重置，避免误点导航丢失配置。
                 if target == View::History {
-                    self.history = crate::store::scan_cases(&self.cfg.workspace);
+                    self.refresh_history();
                     self.history_open = None;
                     self.history_msgs.clear();
                 }
