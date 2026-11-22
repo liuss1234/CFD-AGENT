@@ -1,10 +1,10 @@
 //! Ollama 原生 `/api/chat` 客户端（流式 + 工具调用）
 
-use super::{truncate, ChatOut, Msg, ToolCall, ToolDef};
+use super::{ChatOut, Msg, ToolCall, ToolDef};
 use crate::config::LlmConfig;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader};
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 /// 请求整体超时（秒）
@@ -15,6 +15,7 @@ pub fn chat(
     cfg: &LlmConfig,
     msgs: &[Msg],
     tools: &[ToolDef],
+    cancel: &AtomicBool,
     on_delta: &mut dyn FnMut(&str),
 ) -> Result<ChatOut> {
     let base = cfg.ollama_base_url.trim().trim_end_matches('/');
@@ -36,40 +37,24 @@ pub fn chat(
         body["tools"] = Value::Array(tools.iter().map(tool_json).collect());
     }
 
-    let client = reqwest::blocking::Client::builder()
+    let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
         .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
         .build()
         .context("创建 HTTP 客户端失败")?;
 
-    let resp = client
-        .post(&url)
-        .json(&body)
-        .send()
-        .with_context(|| format!("无法连接 Ollama：{url}（请确认服务已启动）"))?;
-
-    let status = resp.status();
-    if !status.is_success() {
-        let text = resp.text().unwrap_or_default();
-        bail!("Ollama 返回 {status}：{}", truncate(&text, 600));
-    }
-
-    let reader = BufReader::new(resp);
+    let request = client.post(&url).json(&body);
     let mut content = String::new();
     let mut calls: Vec<ToolCall> = Vec::new();
 
-    for line in reader.lines() {
-        let line = match line {
-            Ok(l) => l,
-            Err(_) => continue,
-        };
+    super::transport::lines(request, cancel, Duration::from_secs(90), |line| {
         let line = line.trim();
         if line.is_empty() {
-            continue;
+            return Ok(true);
         }
         let v: Value = match serde_json::from_str(line) {
             Ok(v) => v,
-            Err(_) => continue,
+            Err(_) => return Ok(true),
         };
         if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
             bail!("Ollama 错误：{err}");
@@ -102,9 +87,10 @@ pub fn chat(
             }
         }
         if v.get("done").and_then(|d| d.as_bool()).unwrap_or(false) {
-            break;
+            return Ok(false);
         }
-    }
+        Ok(true)
+    })?;
 
     Ok(ChatOut {
         content,
@@ -116,7 +102,10 @@ pub fn chat(
 fn msg_json(m: &Msg) -> Value {
     let mut o = serde_json::Map::new();
     o.insert("role".into(), json!(m.role));
-    o.insert("content".into(), json!(m.content.clone().unwrap_or_default()));
+    o.insert(
+        "content".into(),
+        json!(m.content.clone().unwrap_or_default()),
+    );
     // Ollama 多模态：images 为纯 base64 数组（不带 data URI 前缀）
     if !m.images.is_empty() {
         let imgs: Vec<String> = m
@@ -124,7 +113,10 @@ fn msg_json(m: &Msg) -> Value {
             .iter()
             .map(|u| crate::media::strip_data_uri(u).to_string())
             .collect();
-        o.insert("images".into(), Value::Array(imgs.into_iter().map(Value::String).collect()));
+        o.insert(
+            "images".into(),
+            Value::Array(imgs.into_iter().map(Value::String).collect()),
+        );
     }
 
     if !m.tool_calls.is_empty() {
@@ -133,8 +125,7 @@ fn msg_json(m: &Msg) -> Value {
             .iter()
             .map(|tc| {
                 // Ollama 要求 arguments 是对象而非字符串
-                let args: Value =
-                    serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
+                let args: Value = serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
                 json!({
                     "function": { "name": tc.name, "arguments": args }
                 })

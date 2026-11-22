@@ -1,0 +1,179 @@
+//! 本地 HTTP 服务复现首字等待、流式输出和工具分片期间中断，不访问真实模型。
+use super::*;
+use std::{
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc,
+    },
+    time::{Duration, Instant},
+};
+
+fn request(stream: &mut TcpStream) -> serde_json::Value {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(4)))
+        .unwrap();
+    let mut bytes = Vec::new();
+    loop {
+        let mut buffer = [0u8; 4096];
+        let n = stream.read(&mut buffer).unwrap();
+        assert!(n > 0);
+        bytes.extend_from_slice(&buffer[..n]);
+        if let Some(end) = bytes.windows(4).position(|p| p == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&bytes[..end]).to_lowercase();
+            let count = head
+                .lines()
+                .find_map(|line| {
+                    line.strip_prefix("content-length:")
+                        .and_then(|s| s.trim().parse::<usize>().ok())
+                })
+                .unwrap();
+            if bytes.len() >= end + 4 + count {
+                return serde_json::from_slice(&bytes[end + 4..end + 4 + count]).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn agent_interrupt_keeps_partial_context_and_never_executes_old_tool_calls() {
+    use crate::{
+        agent::{self, AgentCmd, AgentEv},
+        config::Config,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        for round in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let body = request(&mut stream);
+            if round == 0 {
+                stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").unwrap();
+                let chunk = serde_json::json!({"choices":[{"delta":{"content":"旧回答片段","tool_calls":[{"index":0,"id":"old-tool","function":{"name":"write_file","arguments":"{\"path\":\"must-not-run.txt\",\"content\":\"bad\"}"}}]}}]});
+                writeln!(stream, "data: {chunk}\n").unwrap();
+                stream.flush().unwrap();
+                let mut byte = [0u8; 1];
+                let _ = stream.read(&mut byte);
+            } else {
+                let messages = body["messages"].as_array().unwrap();
+                assert!(messages.iter().any(|m| m["role"] == "assistant"
+                    && m["content"]
+                        .as_str()
+                        .is_some_and(|s| s.contains("旧回答片段") && s.contains("中断"))));
+                assert_eq!(messages.iter().filter(|m| m["role"] == "user").count(), 2);
+                assert!(messages.last().unwrap()["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("改为 1 mm"));
+                assert!(
+                    !messages.iter().any(|m| m.get("tool_calls").is_some()),
+                    "未完成的工具分片不能成为有效调用"
+                );
+                let data="data: {\"choices\":[{\"delta\":{\"content\":\"已按新指令继续\"}}]}\n\ndata: [DONE]\n\n";
+                write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",data.len()).unwrap();
+            }
+        }
+    });
+    let root = std::env::temp_dir().join(format!("qflux-steer-{}", crate::run_store::unique_id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let mut cfg = Config::default();
+    cfg.workspace = root.to_string_lossy().into();
+    cfg.llm.base_url = format!("http://{address}/v1");
+    cfg.llm.model = "mock-steer".into();
+    cfg.llm.api_key = "test".into();
+    let (tx, rx, cancel) = agent::spawn(cfg);
+    let send = |text: &str| {
+        tx.send(AgentCmd::User {
+            text: text.into(),
+            preview: None,
+            images: vec![],
+            files: vec![],
+        })
+        .unwrap()
+    };
+    send("先处理原任务");
+    let mut inserted = false;
+    let mut output = String::new();
+    let mut cancelled_at = None;
+    loop {
+        match rx.recv_timeout(Duration::from_secs(6)).unwrap() {
+            AgentEv::Delta(text) => {
+                output.push_str(&text);
+                if !inserted && text.contains("旧回答") {
+                    cancel.store(true, Ordering::SeqCst);
+                    cancelled_at = Some(Instant::now());
+                }
+            }
+            AgentEv::Busy(false) if !inserted => {
+                assert!(cancelled_at.unwrap().elapsed() < Duration::from_secs(2));
+                send("入口尺寸改为 1 mm，继续原任务");
+                inserted = true;
+            }
+            AgentEv::Busy(false) => break,
+            AgentEv::ToolStart { .. } => panic!("旧工具调用不应执行"),
+            AgentEv::Error(error) => panic!("{error}"),
+            _ => {}
+        }
+    }
+    assert!(output.contains("已按新指令继续"));
+    assert!(!root.join("must-not-run.txt").exists());
+    server.join().unwrap();
+}
+
+#[test]
+fn cancellation_closes_http_during_headers_text_and_tool_fragments() {
+    for provider in [Provider::OpenAi, Provider::Ollama] {
+        for phase in ["headers", "text", "tools"] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let (ready_tx, ready_rx) = mpsc::channel();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                request(&mut stream);
+                if phase != "headers" {
+                    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").unwrap();
+                    let fragment=match (provider,phase) {
+                        (Provider::OpenAi,"text")=>"data: {\"choices\":[{\"delta\":{\"content\":\"正在处理\"}}]}\n\n",
+                        (Provider::OpenAi,_)=>"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"old\",\"function\":{\"name\":\"run_command\",\"arguments\":\"{\"}}]}}]}\n\n",
+                        (Provider::Ollama,"text")=>"{\"message\":{\"content\":\"正在处理\"},\"done\":false}\n",
+                        _=>"{\"message\":{\"tool_calls\":[{\"function\":{\"name\":\"run_command\",\"arguments\":{}}}]},\"done\":false}\n",
+                    };
+                    stream.write_all(fragment.as_bytes()).unwrap();
+                    stream.flush().unwrap();
+                }
+                ready_tx.send(()).unwrap();
+                // 客户端取消必须关闭本地请求，而不是遗留仍在等待服务端的读线程。
+                let mut byte = [0u8; 1];
+                match stream.read(&mut byte) {
+                    Ok(0) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+                    other => panic!("取消后 HTTP 连接仍未关闭：{other:?}"),
+                }
+            });
+            let flag = Arc::new(AtomicBool::new(false));
+            let signal = flag.clone();
+            let stopper = std::thread::spawn(move || {
+                ready_rx.recv_timeout(Duration::from_secs(4)).unwrap();
+                std::thread::sleep(Duration::from_millis(150));
+                signal.store(true, Ordering::SeqCst);
+            });
+            let mut cfg = LlmConfig::default();
+            cfg.provider = provider;
+            cfg.base_url = format!("http://{address}/v1");
+            cfg.ollama_base_url = format!("http://{address}");
+            let start = Instant::now();
+            let result = chat_with_cancel(&cfg, &[Msg::user("测试取消")], &[], &flag, &mut |_| {});
+            assert!(
+                result
+                    .as_ref()
+                    .err()
+                    .is_some_and(|error| error.is::<Cancelled>()),
+                "{provider:?}/{phase}: {result:?}"
+            );
+            assert!(start.elapsed() < Duration::from_secs(3));
+            stopper.join().unwrap();
+            server.join().unwrap();
+        }
+    }
+}

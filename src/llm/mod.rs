@@ -3,10 +3,15 @@
 //! - OpenAI 兼容协议（DeepSeek / 通义 / Kimi / vLLM ...）
 //! - Ollama 原生 `/api/chat`
 //!
-//! 均使用 blocking reqwest 按行读取流式响应，避免异步运行时依赖。
+//! 使用可取消的 reqwest 流读取，界面和 Agent 调用仍保持同步接口。
 
+#[cfg(test)]
+mod control_tests;
 pub mod ollama;
 pub mod openai;
+mod transport;
+use std::sync::atomic::AtomicBool;
+pub use transport::Cancelled;
 
 use crate::config::{LlmConfig, Provider};
 use anyhow::{bail, Result};
@@ -132,12 +137,20 @@ pub fn chat(
     tools: &[ToolDef],
     on_delta: &mut dyn FnMut(&str),
 ) -> Result<ChatOut> {
-    if tools.is_empty() {
-        // 无工具时也走同一路径，只是不携带 tools 字段
-    }
+    chat_with_cancel(cfg, msgs, tools, &AtomicBool::new(false), on_delta)
+}
+
+/// 模型请求和本地 CFD 任务共用本轮取消信号，插入指令无需等待网络超时。
+pub fn chat_with_cancel(
+    cfg: &LlmConfig,
+    msgs: &[Msg],
+    tools: &[ToolDef],
+    cancel: &AtomicBool,
+    on_delta: &mut dyn FnMut(&str),
+) -> Result<ChatOut> {
     match cfg.provider {
-        Provider::OpenAi => openai::chat(cfg, msgs, tools, on_delta),
-        Provider::Ollama => ollama::chat(cfg, msgs, tools, on_delta),
+        Provider::OpenAi => openai::chat(cfg, msgs, tools, cancel, on_delta),
+        Provider::Ollama => ollama::chat(cfg, msgs, tools, cancel, on_delta),
     }
 }
 

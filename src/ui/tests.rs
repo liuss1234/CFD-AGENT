@@ -1,0 +1,601 @@
+//! 交互回归：真实 egui 布局、发送入队、停止反馈与工作流状态。
+//! 测试使用内存通道，不访问模型服务、不运行 CFD 程序、不改本机配置。
+
+use super::*;
+use std::sync::mpsc::{channel, Receiver, Sender};
+
+fn fixture() -> (App, Receiver<AgentCmd>, Sender<AgentEv>) {
+    let (cmd_tx, cmd_rx) = channel();
+    let (ev_tx, ev_rx) = channel();
+    let cfg = Config::default();
+    let app = App {
+        draft: cfg.clone(),
+        cfg,
+        view: View::Chat,
+        input: String::new(),
+        bubbles: Vec::new(),
+        cmd_tx,
+        ev_rx,
+        cancel: Arc::new(AtomicBool::new(false)),
+        busy: false,
+        pending: Vec::new(),
+        queue_paused: false,
+        preview_next: None,
+        preview_state: None,
+        stage: "待开始".into(),
+        collapsed: false,
+        notice: None,
+        test_rx: None,
+        startup_warning: None,
+        pal: Palette::QFLUX,
+        process_open: Vec::new(),
+        attachments: Vec::new(),
+        skills: Vec::new(),
+        logo: None,
+        user_icon: None,
+        ext_tab: ExtTab::Skills,
+        key_visible: false,
+        prev_ctrl_v: false,
+        expanded_size: Vec2::new(WIN_W, WIN_H),
+        focus_input: false,
+        scroll_to_latest: false,
+        turn_started: None,
+        stopping: false,
+        completed_stages: [false; 4],
+        case_dir: None,
+        output_viewer: crate::markdown::Viewer::default(),
+        result_files: Vec::new(),
+        connection_result: None,
+        stage_notes: Vec::new(),
+        live_log: String::new(),
+        history: Vec::new(),
+        history_open: None,
+        history_msgs: Vec::new(),
+        usage: (0, 0, 0, 0),
+    };
+    (app, cmd_rx, ev_tx)
+}
+
+#[test]
+fn latest_archive_is_prioritized_and_old_solver_versions_are_hidden() {
+    let (mut app, _, _) = fixture();
+    let root = std::env::temp_dir().join(format!(
+        "qflux-results-latest-{}-{}",
+        std::process::id(),
+        crate::run_store::unique_id()
+    ));
+    let results = root.join("04_results");
+    std::fs::create_dir_all(results.join("runs/old")).unwrap();
+    std::fs::create_dir_all(results.join("runs/current")).unwrap();
+    std::fs::write(results.join("runs/old/old.dat"), "old").unwrap();
+    std::fs::write(results.join("old-root.dat"), "legacy").unwrap();
+    std::fs::write(results.join("runs/current/current.dat"), "current").unwrap();
+    std::fs::write(
+        results.join("plot.png"),
+        "placeholder for file listing only",
+    )
+    .unwrap();
+    crate::run_store::write_json(
+        &results.join("latest.json"),
+        &serde_json::json!({"directory":"runs/current"}),
+    )
+    .unwrap();
+    app.case_dir = Some(root);
+    app.refresh_results();
+    assert!(app.result_files[0].ends_with("current.dat"));
+    assert!(app
+        .result_files
+        .iter()
+        .any(|path| path.ends_with("plot.png")));
+    assert!(!app
+        .result_files
+        .iter()
+        .any(|path| path.ends_with("old.dat") || path.ends_with("old-root.dat")));
+}
+
+fn context() -> egui::Context {
+    let ctx = egui::Context::default();
+    setup_fonts(&ctx);
+    apply_style(&ctx, Palette::QFLUX);
+    ctx
+}
+
+/// 与主窗口相同的页面顺序，收集真正绘制的文字矩形，检查按钮是否越界。
+fn render(
+    app: &mut App,
+    ctx: &egui::Context,
+    size: Vec2,
+    events: Vec<egui::Event>,
+) -> Vec<(String, egui::Rect)> {
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+        events,
+        ..Default::default()
+    };
+    let mut example = None;
+    let output = ctx.run(input, |ctx| {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ctx, |ui| {
+                app.title_bar(ui, ctx);
+                app.stage_bar(ui);
+                example = app.chat_panel(ui, ctx);
+            });
+        app.output_viewer.show_preview(
+            ctx,
+            &crate::markdown::MdStyle {
+                text: app.pal.text,
+                muted: app.pal.muted,
+                accent: app.pal.accent,
+                code_bg: app.pal.input_bg,
+                stroke: app.pal.stroke,
+                size: 13.0,
+            },
+        );
+    });
+    if let Some(text) = example {
+        app.insert_example(text);
+    }
+    fn collect(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::Shape::Text(text) => out.push((
+                text.galley.job.text.clone(),
+                egui::Rect::from_min_size(text.pos, text.galley.size()),
+            )),
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect(shape, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut text = Vec::new();
+    for shape in output.shapes {
+        collect(&shape.shape, &mut text);
+    }
+    text
+}
+
+#[test]
+fn running_send_queues_next_message_without_starting_a_second_turn() {
+    let (mut app, rx, _events) = fixture();
+    app.input = "检查网格".into();
+    app.send_input();
+    assert!(app.busy);
+    assert!(app.input.is_empty());
+    app.input = "下一条需求".into();
+    app.send_input();
+    assert!(app.input.is_empty());
+    assert_eq!(app.pending.len(), 1);
+    assert_eq!(app.pending[0].text, "下一条需求");
+    assert!(matches!(rx.try_recv(), Ok(AgentCmd::User { text, .. }) if text == "检查网格"));
+    assert!(rx.try_recv().is_err());
+    assert_eq!(app.bubbles.len(), 1);
+}
+
+#[test]
+fn queue_dispatches_fifo_only_after_previous_turn_has_finished() {
+    let (mut app, rx, events) = fixture();
+    app.send_text("当前操作".into(), vec![]);
+    app.send_text("后续一".into(), vec![PathBuf::from("a.step")]);
+    app.send_text("后续二".into(), vec![]);
+    assert!(matches!(rx.recv().unwrap(),AgentCmd::User{text,..} if text=="当前操作"));
+    assert!(rx.try_recv().is_err());
+    events.send(AgentEv::Busy(false)).unwrap();
+    app.pump();
+    assert!(
+        matches!(rx.recv().unwrap(),AgentCmd::User{text,files,..} if text=="后续一" && files.len()==1)
+    );
+    assert_eq!(app.pending.len(), 1);
+    events.send(AgentEv::Busy(false)).unwrap();
+    app.pump();
+    assert!(matches!(rx.recv().unwrap(),AgentCmd::User{text,..} if text=="后续二"));
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn insert_prioritizes_edited_message_preserving_other_queued_work() {
+    let (mut app, rx, events) = fixture();
+    app.send_text("旧操作".into(), vec![]);
+    rx.recv().unwrap();
+    app.send_text("普通排队".into(), vec![]);
+    app.preview_next = Some(true);
+    app.send_text("立即修改".into(), vec![]);
+    app.pending[1].text = "入口加密到 1 mm".into();
+    app.insert_pending(1);
+    assert!(app.stopping && app.cancel.load(Ordering::SeqCst));
+    assert!(rx.try_recv().is_err(), "旧操作未确认结束，不能启动新操作");
+    events
+        .send(AgentEv::TurnFinished {
+            failed: true,
+            interrupted: true,
+        })
+        .unwrap();
+    events.send(AgentEv::Busy(false)).unwrap();
+    app.pump();
+    assert!(
+        matches!(rx.recv().unwrap(),AgentCmd::User{text,preview,..} if text=="入口加密到 1 mm" && preview==Some(true))
+    );
+    assert_eq!(app.pending[0].text, "普通排队");
+}
+
+#[test]
+fn stop_and_failure_pause_queue_without_dropping_messages() {
+    let (mut app, rx, events) = fixture();
+    app.send_text("开始".into(), vec![]);
+    rx.recv().unwrap();
+    app.send_text("待执行".into(), vec![]);
+    app.stop();
+    events.send(AgentEv::Busy(false)).unwrap();
+    app.pump();
+    assert!(app.queue_paused && !app.busy && app.pending.len() == 1);
+    assert!(rx.try_recv().is_err());
+    app.queue_paused = false;
+    app.dispatch_pending();
+    rx.recv().unwrap();
+    app.send_text("后续".into(), vec![]);
+    events
+        .send(AgentEv::TurnFinished {
+            failed: true,
+            interrupted: false,
+        })
+        .unwrap();
+    events.send(AgentEv::Busy(false)).unwrap();
+    app.pump();
+    assert!(app.queue_paused && app.pending.len() == 1 && rx.try_recv().is_err());
+}
+
+#[test]
+fn queue_does_not_cross_case_boundaries_or_send_empty_edited_message() {
+    let (mut app, rx, _) = fixture();
+    app.case_dir = Some(PathBuf::from("case-a"));
+    app.busy = true;
+    app.send_text("在 A 中划网格".into(), vec![]);
+    app.case_dir = Some(PathBuf::from("case-b"));
+    app.busy = false;
+    app.dispatch_pending();
+    assert!(app.queue_paused && rx.try_recv().is_err());
+    app.case_dir = Some(PathBuf::from("case-a"));
+    app.queue_paused = false;
+    app.pending[0].text.clear();
+    app.dispatch_pending();
+    assert!(app.queue_paused && rx.try_recv().is_err());
+}
+
+#[test]
+fn busy_composer_and_queue_controls_fit_the_smallest_supported_window() {
+    let (mut app, _rx, _) = fixture();
+    let ctx = context();
+    app.busy = true;
+    app.input = "修改入口尺寸".into();
+    for index in 0..5 {
+        app.send_text(format!("排队消息 {index}"), vec![]);
+    }
+    let size = Vec2::new(440.0, 600.0);
+    render(&mut app, &ctx, size, vec![]);
+    let labels = render(&mut app, &ctx, size, vec![]);
+    for name in ["加入队列", "↪", "停止", "暂停队列"] {
+        let rect = labels
+            .iter()
+            .find(|(label, _)| label == name)
+            .unwrap_or_else(|| panic!("未绘制 {name}"))
+            .1;
+        assert!(
+            rect.min.x >= 0.0 && rect.max.x <= size.x && rect.min.y >= 0.0 && rect.max.y <= size.y,
+            "{name}: {rect:?}"
+        );
+    }
+}
+
+#[test]
+fn disconnected_send_keeps_text_and_attachments() {
+    let (mut app, rx, _events) = fixture();
+    drop(rx);
+    app.input = "保留我的输入".into();
+    app.attachments.push(PathBuf::from("mesh.msh"));
+    app.send_input();
+    assert_eq!(app.input, "保留我的输入");
+    assert_eq!(app.attachments.len(), 1);
+    assert!(!app.busy);
+    assert!(app.bubbles.is_empty());
+    assert!(app.notice.as_ref().unwrap().2);
+}
+
+#[test]
+fn stop_waits_for_worker_acknowledgment() {
+    let (mut app, _rx, _events) = fixture();
+    app.send_text("开始".into(), Vec::new());
+    app.stop();
+    assert!(app.busy && app.stopping);
+    assert!(app.cancel.load(Ordering::SeqCst));
+    app.on_event(AgentEv::Busy(false));
+    assert!(!app.busy && !app.stopping);
+}
+
+#[test]
+fn direct_solve_displays_prerequisites_without_changing_validation_flags() {
+    let (mut app, _rx, _events) = fixture();
+    app.on_event(AgentEv::Stage("求解计算".into()));
+    app.on_event(AgentEv::Progress([false, false, true, false]));
+    assert_eq!(app.completed_stages, [false, false, true, false]);
+    assert_eq!(app.display_completed_stages(), [true, true, true, false]);
+}
+
+#[test]
+fn controls_stay_visible_at_supported_window_sizes() {
+    let (mut app, _rx, _events) = fixture();
+    let ctx = context();
+    // 多附件、长输入、长日志与运行/停止状态同时出现时，也不应挤掉主操作。
+    app.input = "很长的参数说明，边界条件与网格要求。\n".repeat(60);
+    for i in 0..8 {
+        app.attachments
+            .push(PathBuf::from(format!("很长的几何附件名称-{i}.step")));
+    }
+    for (size, busy, stopping, action) in [
+        (Vec2::new(440.0, 600.0), false, false, "发送"),
+        (Vec2::new(560.0, 780.0), true, false, "停止"),
+        (Vec2::new(880.0, 900.0), true, true, "正在停止…"),
+    ] {
+        app.busy = busy;
+        app.stopping = stopping;
+        app.live_log = "日志".repeat(300);
+        render(&mut app, &ctx, size, Vec::new());
+        let labels = render(&mut app, &ctx, size, Vec::new());
+        for required in [
+            action,
+            "对话",
+            "历史案例",
+            "结果文件",
+            "设置",
+            "收起",
+            "＋ 附件",
+        ] {
+            let rect = labels
+                .iter()
+                .find(|(label, _)| label == required)
+                .unwrap_or_else(|| panic!("未绘制 {required}, size={size:?}"))
+                .1;
+            assert!(
+                rect.left() >= -1.0
+                    && rect.right() <= size.x + 1.0
+                    && rect.top() >= 0.0
+                    && rect.bottom() <= size.y,
+                "按钮 {required} 越界: {rect:?}, size={size:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn failed_tool_is_visible_when_process_is_collapsed() {
+    let (mut app, _rx, _events) = fixture();
+    let ctx = context();
+    app.bubbles.push(Bubble::Tool(ToolCard {
+        name: "run_mesh".into(),
+        detail: String::new(),
+        logs: vec!["failed mesh".into()],
+        status: ToolStatus::Err,
+        summary: "网格文件缺失".into(),
+        expanded: false,
+    }));
+    let labels = render(&mut app, &ctx, Vec2::new(WIN_W, WIN_H), Vec::new());
+    assert!(labels.iter().any(|(text, _)| text == "失败"));
+    assert!(labels.iter().any(|(text, _)| text == "网格文件缺失"));
+}
+
+#[test]
+fn clicking_example_fills_draft_without_enqueuing_task() {
+    let (mut app, rx, _events) = fixture();
+    let ctx = context();
+    let size = Vec2::new(WIN_W, WIN_H);
+    app.input = "保留已有参数".into();
+    render(&mut app, &ctx, size, Vec::new());
+    let labels = render(&mut app, &ctx, size, Vec::new());
+    let point = labels
+        .iter()
+        .find(|(text, _)| text == "建立翼型几何，导出 STEP")
+        .unwrap()
+        .1
+        .center();
+    for pressed in [true, false] {
+        render(
+            &mut app,
+            &ctx,
+            size,
+            vec![
+                egui::Event::PointerMoved(point),
+                egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    assert!(app.input.starts_with("保留已有参数"));
+    assert!(app.input.contains("新建案例 naca0012"));
+    assert!(rx.try_recv().is_err());
+    assert!(!app.busy);
+}
+
+#[test]
+fn ctrl_enter_submits_once_from_editor() {
+    let (mut app, rx, _events) = fixture();
+    let ctx = context();
+    let size = Vec2::new(WIN_W, WIN_H);
+    app.focus_input = true;
+    app.input = "网格检查".into();
+    render(&mut app, &ctx, size, Vec::new());
+    render(&mut app, &ctx, size, Vec::new());
+    render(
+        &mut app,
+        &ctx,
+        size,
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::CTRL,
+        }],
+    );
+    assert!(matches!(rx.try_recv(), Ok(AgentCmd::User { text, .. }) if text == "网格检查"));
+    assert!(rx.try_recv().is_err());
+    assert!(app.input.is_empty());
+    assert!(app.busy);
+}
+
+#[test]
+fn stage_bar_completes_all_prerequisites_as_confirmed() {
+    let (mut app, _commands, _events) = fixture();
+    for (stage, expected) in [
+        ("几何建模", [false, false, false, false]),
+        ("网格划分", [true, false, false, false]),
+        ("求解计算", [true, true, false, false]),
+        ("后处理", [true, true, true, false]),
+        ("已完成", [true, true, true, true]),
+    ] {
+        app.on_event(AgentEv::Stage(stage.into()));
+        assert_eq!(app.display_completed_stages(), expected);
+        assert_eq!(app.completed_stages, [false; 4]);
+    }
+}
+
+#[test]
+fn answer_renders_table_headers_emphasis_and_copy_actions() {
+    let (mut app, _commands, _events) = fixture();
+    let ctx = context();
+    app.bubbles.push(Bubble::Assistant { text: "## 关键结果\n> **求解未收敛**\n\n| 指标 | 判定 |\n| --- | --- |\n| 最大残差 | 未达标 |\n\n```python\nprint('check')\n```".into(), process: false });
+    render(&mut app, &ctx, Vec2::new(WIN_W, WIN_H), Vec::new());
+    let labels = render(&mut app, &ctx, Vec2::new(WIN_W, WIN_H), Vec::new());
+    for required in [
+        "关键结果",
+        "求解未收敛",
+        "指标",
+        "判定",
+        "复制表格",
+        "复制代码",
+        "复制回答",
+    ] {
+        assert!(
+            labels.iter().any(|(label, _)| label == required),
+            "缺少渲染元素 {required}"
+        );
+    }
+    assert!(!labels.iter().any(|(label, _)| label.contains("| --- |")));
+}
+
+#[test]
+fn results_page_finds_nested_archived_files_only() {
+    let (mut app, _commands, _events) = fixture();
+    let root = std::env::temp_dir().join(format!("agent-results-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("04_results/plots")).unwrap();
+    std::fs::write(root.join("04_results/report.md"), "# 结果").unwrap();
+    std::fs::write(root.join("04_results/plots/image.png"), "placeholder").unwrap();
+    std::fs::write(root.join("geometry.py"), "do not list").unwrap();
+    app.case_dir = Some(root.clone());
+    app.refresh_results();
+    assert_eq!(app.result_files.len(), 2);
+    assert!(app
+        .result_files
+        .iter()
+        .all(|p| p.starts_with(root.join("04_results"))));
+    for file in &app.result_files {
+        std::fs::remove_file(file).unwrap();
+    }
+    std::fs::remove_file(root.join("geometry.py")).unwrap();
+    std::fs::remove_dir(root.join("04_results/plots")).unwrap();
+    std::fs::remove_dir(root.join("04_results")).unwrap();
+    std::fs::remove_dir(root).unwrap();
+}
+
+#[test]
+fn local_markdown_file_can_be_opened_in_rich_preview() {
+    let (mut app, _commands, _events) = fixture();
+    let ctx = context();
+    let size = Vec2::new(WIN_W, WIN_H);
+    let path = std::env::temp_dir().join(format!("agent-rich-preview-{}.md", std::process::id()));
+    std::fs::write(
+        &path,
+        "## 检查报告\n| 指标 | 结果 |\n| --- | --- |\n| 连续性 | 未达标 |\n",
+    )
+    .unwrap();
+    app.bubbles.push(Bubble::Assistant {
+        text: format!("[检查报告](<{}>)", path.display()),
+        process: false,
+    });
+    render(&mut app, &ctx, size, Vec::new());
+    let labels = render(&mut app, &ctx, size, Vec::new());
+    let point = labels
+        .iter()
+        .find(|(label, _)| label == "预览")
+        .unwrap()
+        .1
+        .center();
+    for pressed in [true, false] {
+        render(
+            &mut app,
+            &ctx,
+            size,
+            vec![
+                egui::Event::PointerMoved(point),
+                egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let labels = render(&mut app, &ctx, size, Vec::new());
+        if labels.iter().any(|(label, _)| label == "指标") {
+            assert!(labels.iter().any(|(label, _)| label == "结果预览"));
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Markdown 文件未在结果预览中显示表格"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn switching_case_drops_previous_results_list() {
+    let (mut app, _commands, _events) = fixture();
+    app.case_dir = Some(PathBuf::from("previous-case"));
+    app.result_files
+        .push(PathBuf::from("previous-case/04_results/old.csv"));
+    app.on_event(AgentEv::CaseDir("current-case".into()));
+    assert!(app.result_files.is_empty());
+    assert_eq!(app.case_dir, Some(PathBuf::from("current-case")));
+}
+
+#[test]
+fn table_cells_are_vertically_centered_and_numeric_columns_align_right() {
+    let (mut app, _commands, _events) = fixture();
+    let ctx = context();
+    app.bubbles.push(Bubble::Assistant { process:false, text:"| 项目 | 数值 |\n| --- | ---: |\n| 简短说明 | 1.2 |\n| 第一行说明<br>第二行说明<br>第三行说明 | 125.30 |".into() });
+    render(&mut app, &ctx, Vec2::new(560.0, 900.0), Vec::new());
+    let labels = render(&mut app, &ctx, Vec2::new(560.0, 900.0), Vec::new());
+    let rect = |name: &str| {
+        labels
+            .iter()
+            .find(|(label, _)| label == name)
+            .unwrap_or_else(|| panic!("缺少 {name}"))
+            .1
+    };
+    assert!((rect("简短说明").center().y - rect("1.2").center().y).abs() < 1.0);
+    assert!(
+        (rect("第一行说明\n第二行说明\n第三行说明").center().y - rect("125.30").center().y).abs()
+            < 1.0
+    );
+    assert!((rect("1.2").right() - rect("125.30").right()).abs() < 1.0);
+    assert!((rect("数值").right() - rect("125.30").right()).abs() < 1.0);
+}

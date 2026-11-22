@@ -20,6 +20,8 @@ pub enum AgentCmd {
     /// 用户消息：文本 + 图片（截图）路径 + 其它附件路径
     User {
         text: String,
+        /// 本轮可临时覆盖几何/网格窗口设置，不写入全局配置。
+        preview: Option<bool>,
         images: Vec<PathBuf>,
         files: Vec<PathBuf>,
     },
@@ -33,6 +35,17 @@ pub enum AgentCmd {
 #[derive(Clone, Debug)]
 pub enum AgentEv {
     Busy(bool),
+    /// 轮次终态用于决定队列是否自动继续；中断不会把半成品标记完成。
+    TurnFinished {
+        failed: bool,
+        interrupted: bool,
+    },
+    /// 外部调用取消结果不确定时暂停队列，防止与仍在运行的外部任务重叠。
+    QueueHold(String),
+    /// 真实工作流验收结果，界面不可仅凭阶段先后推断完成。
+    Progress([bool; 4]),
+    CaseDir(String),
+    Artifact(PathBuf),
     /// 新的助手消息开始
     AssistantStart,
     /// 流式文本增量
@@ -47,7 +60,10 @@ pub enum AgentEv {
         ctx_chars: usize,
     },
     /// 工具开始执行
-    ToolStart { name: String, detail: String },
+    ToolStart {
+        name: String,
+        detail: String,
+    },
     /// 工具输出行
     ToolLog(String),
     /// 工具结束
@@ -115,23 +131,43 @@ struct Agent {
 }
 
 impl Agent {
+    /// 只发布已通过产物/求解校验的环节完成状态。
+    fn publish_progress(&self) {
+        let _ = self.ev.send(AgentEv::CaseDir(self.wf.case_dir.clone()));
+        let _ = self.ev.send(AgentEv::Progress([
+            self.wf.geometry_done,
+            self.wf.mesh_done,
+            self.wf.solve_done,
+            self.wf.post_done,
+        ]));
+    }
+
     fn run(&mut self) {
         while let Ok(cmd) = self.cmd_rx.recv() {
             match cmd {
-                AgentCmd::User { text, images, files } => {
+                AgentCmd::User {
+                    text,
+                    preview,
+                    images,
+                    files,
+                } => {
                     if text.trim().is_empty() && images.is_empty() && files.is_empty() {
                         continue;
                     }
                     self.host_tried = false;
                     // 整轮兜底：工具或渲染逻辑 panic 时也要把 Busy 状态复位，避免 UI 假死
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        self.turn(&text, &images, &files)
+                        self.turn(&text, &images, &files, preview)
                     }));
                     if result.is_err() {
-                        let _ = self
-                            .ev
-                            .send(AgentEv::Error("本轮执行发生内部错误，已中止；输入已保留，可直接重发".into()));
+                        let _ = self.ev.send(AgentEv::Error(
+                            "本轮执行发生内部错误，已中止；输入已保留，可直接重发".into(),
+                        ));
                         let _ = self.ev.send(AgentEv::AssistantEnd);
+                        let _ = self.ev.send(AgentEv::TurnFinished {
+                            failed: true,
+                            interrupted: false,
+                        });
                         let _ = self.ev.send(AgentEv::Busy(false));
                         // 维持 user/assistant 交替，否则下一轮请求会被服务端拒绝
                         if self
@@ -148,6 +184,14 @@ impl Agent {
                     // 切到历史案例：恢复工作流状态，再把过往问答载入上下文
                     self.wf.reset(case_dir.clone());
                     store::load_state_into(&mut self.wf, Path::new(&case_dir));
+                    // 恢复时将旧版本漏记的后处理阶段同步回状态文件。
+                    if let Err(error) =
+                        store::write_state(Path::new(&case_dir), &self.wf, None, None)
+                    {
+                        let _ = self
+                            .ev
+                            .send(AgentEv::Error(format!("恢复案例状态写入失败：{error}")));
+                    }
                     self.history.clear();
                     self.history
                         .push(Msg::system(prompt::build(&self.cfg, &self.wf)));
@@ -162,8 +206,13 @@ impl Agent {
                     }
                     self.trim_history();
                     self.refresh_system();
-                    let _ = self.ev.send(AgentEv::Stage(self.wf.stage.label().to_string()));
-                    let _ = self.ev.send(AgentEv::Toast("已载入历史对话，可继续提问".into()));
+                    self.publish_progress();
+                    let _ = self
+                        .ev
+                        .send(AgentEv::Stage(self.wf.stage.label().to_string()));
+                    let _ = self
+                        .ev
+                        .send(AgentEv::Toast("已载入历史对话，可继续提问".into()));
                 }
                 AgentCmd::Config(cfg) => {
                     self.cfg = cfg;
@@ -227,7 +276,9 @@ impl Agent {
         // 独立进程启动，不阻塞 Agent 线程；失败的退出码由轮询结果体现
         let spawned = cmd.spawn();
         if let Err(e) = spawned {
-            let _ = self.ev.send(AgentEv::ToolLog(format!("启动 QFLUX 宿主失败：{e}")));
+            let _ = self
+                .ev
+                .send(AgentEv::ToolLog(format!("启动 QFLUX 宿主失败：{e}")));
             return;
         }
         // 最多等 15 秒，宿主注册后可被 MCP 列出
@@ -238,9 +289,7 @@ impl Agent {
             std::thread::sleep(std::time::Duration::from_millis(1000));
             if let Ok(content) = self.mcp.call(list_tool, "{}") {
                 if content.contains("host_id") {
-                    let _ = self
-                        .ev
-                        .send(AgentEv::ToolLog("QFLUX 宿主已就绪".into()));
+                    let _ = self.ev.send(AgentEv::ToolLog("QFLUX 宿主已就绪".into()));
                     return;
                 }
             }
@@ -252,14 +301,21 @@ impl Agent {
     }
 
     /// 单轮对话：反复「模型 → 工具 → 模型」直到模型给出最终文本
-    fn turn(&mut self, text: &str, images: &[PathBuf], files: &[PathBuf]) {
-        self.cancel.store(false, Ordering::SeqCst);
+    fn turn(&mut self, text: &str, images: &[PathBuf], files: &[PathBuf], preview: Option<bool>) {
+        // 发送方在入队前复位取消标记；此处不清除刚发起的停止请求。
         // 本轮会话记录：用户原话 + 工具时间线 + 最终回答，结束时落到案例目录
         let turn_ts = store::now_text();
         let turn_text = text.trim().to_string();
+        if crate::progress::requested(text, &self.wf) {
+            crate::progress::enter(&mut self.wf);
+            let _ = self.ev.send(AgentEv::Stage(self.wf.stage.label().into()));
+            self.publish_progress();
+        }
         let stage_at_start = self.wf.stage;
         let mut session_events: Vec<serde_json::Value> = Vec::new();
         let mut final_text: Option<String> = None;
+        let mut terminal_error = false;
+        let mut last_tool_ok = None;
         let (body, uris) = self.compose_message(text, images, files);
         self.history.push(Msg::user_with_images(body, uris));
         self.trim_history();
@@ -272,6 +328,9 @@ impl Agent {
         let mut last_sig = String::new();
         let mut dup = 0usize;
         loop {
+            if self.cancel.load(Ordering::SeqCst) {
+                break;
+            }
             // 每轮独立开一条助手气泡：UI 才能在工具介入时把该轮文本标记为「中间过程」
             let _ = self.ev.send(AgentEv::AssistantStart);
             self.refresh_system();
@@ -280,15 +339,35 @@ impl Agent {
             let ev_tx = self.ev.clone();
             let mut streamed = String::new();
 
-            let out = llm::chat(&self.cfg.llm, &self.history, &tools, &mut |delta| {
-                streamed.push_str(delta);
-                let _ = ev_tx.send(AgentEv::Delta(delta.to_string()));
-            });
+            let out = llm::chat_with_cancel(
+                &self.cfg.llm,
+                &self.history,
+                &tools,
+                &self.cancel,
+                &mut |delta| {
+                    streamed.push_str(delta);
+                    let _ = ev_tx.send(AgentEv::Delta(delta.to_string()));
+                },
+            );
 
+            let out = if self.cancel.load(Ordering::SeqCst) {
+                Err(llm::Cancelled.into())
+            } else {
+                out
+            };
             let out = match out {
                 Ok(o) => o,
                 Err(e) => {
-                    let _ = self.ev.send(AgentEv::Error(format!("{e:#}")));
+                    if e.is::<llm::Cancelled>() {
+                        let marker = "\n\n（本轮已中断，已保留进展。）";
+                        let _ = self.ev.send(AgentEv::Delta(marker.into()));
+                        let text = format!("{streamed}{marker}");
+                        self.history.push(Msg::assistant(text.clone()));
+                        final_text = Some(text);
+                    } else {
+                        terminal_error = true;
+                        let _ = self.ev.send(AgentEv::Error(format!("{e:#}")));
+                    }
                     break;
                 }
             };
@@ -322,9 +401,9 @@ impl Agent {
                     out.content
                 };
                 if content.trim().is_empty() {
-                    let _ = self
-                        .ev
-                        .send(AgentEv::Error("模型没有返回内容，请重试或检查模型配置".into()));
+                    let _ = self.ev.send(AgentEv::Error(
+                        "模型没有返回内容，请重试或检查模型配置".into(),
+                    ));
                 } else {
                     final_text = Some(content.clone());
                     self.history.push(Msg::assistant(content));
@@ -338,8 +417,10 @@ impl Agent {
             } else {
                 Some(out.content.clone())
             };
-            self.history
-                .push(Msg::assistant_with_calls(assistant_text, out.tool_calls.clone()));
+            self.history.push(Msg::assistant_with_calls(
+                assistant_text,
+                out.tool_calls.clone(),
+            ));
 
             let mut abort_from: Option<(usize, &'static str)> = None;
             let mut stuck = false;
@@ -380,6 +461,14 @@ impl Agent {
                     detail: summarize_call(call),
                 });
 
+                // 原生 MCP 与普通绘图脚本共用后处理阶段，不再依赖命令名恰好匹配内置 CLI。
+                if crate::progress::post_tool(&call.name, &call.arguments) {
+                    crate::progress::enter(&mut self.wf);
+                    let _ = self.ev.send(AgentEv::Stage(self.wf.stage.label().into()));
+                }
+                let outputs_before = crate::progress::snapshot(&self.wf.case_dir);
+                let mut produced_images = Vec::new();
+
                 let ev_tx = self.ev.clone();
                 let mut emit = |e: ToolEv| match e {
                     ToolEv::Log(line) => {
@@ -399,16 +488,57 @@ impl Agent {
                             self.ensure_qflux_host();
                         }
                         // 外部 MCP 工具
-                        match self.mcp.call(&call.name, &call.arguments) {
-                            Ok(content) => tools::ToolOut { ok: true, content },
-                            Err(e) => tools::ToolOut {
-                                ok: false,
-                                content: format!("MCP 调用失败：{e:#}"),
-                            },
+                        let root = if self.wf.case_dir.trim().is_empty() {
+                            PathBuf::from(&self.cfg.workspace).join("_previews")
+                        } else {
+                            PathBuf::from(&self.wf.case_dir)
+                                .join("04_results")
+                                .join("mcp-images")
+                        };
+                        match self.mcp.call_with_assets_controlled(
+                            &call.name,
+                            &call.arguments,
+                            Some(&root),
+                            Some(&self.cancel),
+                        ) {
+                            Ok((content, images)) => {
+                                produced_images = images.clone();
+                                for image in images {
+                                    session_events.push(serde_json::json!({
+                                        "ts": store::now_text(), "role": "assistant",
+                                        "text": format!("![工具结果图片](<{}>)", image.display()),
+                                    }));
+                                    let _ = self.ev.send(AgentEv::Artifact(image));
+                                }
+                                tools::ToolOut { ok: true, content }
+                            }
+                            Err(e) => {
+                                if self.cancel.load(Ordering::SeqCst) {
+                                    let _ = self.ev.send(AgentEv::QueueHold(
+                                        "外部 MCP 操作已请求取消；请核对外部工具状态后继续队列。"
+                                            .into(),
+                                    ));
+                                }
+                                tools::ToolOut {
+                                    ok: false,
+                                    content: format!("MCP 调用失败：{e:#}"),
+                                }
+                            }
                         }
                     } else {
+                        let mut execution_cfg = self.cfg.clone();
+                        if let Some(visible) = preview {
+                            execution_cfg.geometry.visualize = visible;
+                            execution_cfg.mesh.visualize = visible;
+                        }
+                        let tool_cfg = if matches!(call.name.as_str(), "run_geometry" | "run_mesh")
+                        {
+                            &mut execution_cfg
+                        } else {
+                            &mut self.cfg
+                        };
                         let mut ctx = ToolCtx {
-                            cfg: &mut self.cfg,
+                            cfg: tool_cfg,
                             wf: &mut self.wf,
                             cancel: &self.cancel,
                             emit: &mut emit,
@@ -428,6 +558,18 @@ impl Agent {
                     ok: result.ok,
                     content: sanitize_tool_output(&result.content),
                 };
+
+                last_tool_ok = Some(result.ok);
+                crate::progress::finish(
+                    &mut self.wf,
+                    &call.name,
+                    &call.arguments,
+                    result.ok,
+                    &outputs_before,
+                    &produced_images,
+                );
+                let _ = self.ev.send(AgentEv::Stage(self.wf.stage.label().into()));
+                self.publish_progress();
 
                 let summary = first_line(&result.content, 160);
                 let _ = self.ev.send(AgentEv::ToolEnd {
@@ -470,9 +612,9 @@ impl Agent {
                 let _ = self
                     .ev
                     .send(AgentEv::Stage(self.wf.stage.label().to_string()));
+                self.publish_progress();
 
-                self.history
-                    .push(Msg::tool(call, result.content.clone()));
+                self.history.push(Msg::tool(call, result.content.clone()));
             }
 
             // 中途中断时补齐未执行工具的占位结果，保证消息序列完整
@@ -496,19 +638,27 @@ impl Agent {
             // 仅保留极高的安全上限，防止模型陷入自身死循环而无限空转。
             if rounds >= 300 {
                 let _ = self.ev.send(AgentEv::Toast(
-                    "工具调用已达 300 轮，为避免空转先暂停；请把问题拆小或告诉我下一步"
-                        .into(),
+                    "工具调用已达 300 轮，为避免空转先暂停；请把问题拆小或告诉我下一步".into(),
                 ));
                 break;
             }
         }
 
+        if self.cancel.load(Ordering::SeqCst) && final_text.is_none() {
+            let marker = "本轮操作已中断；未验收的中间产物不能作为完成结果。";
+            self.history.push(Msg::assistant(marker));
+            final_text = Some(marker.into());
+            let _ = self.ev.send(AgentEv::AssistantStart);
+            let _ = self.ev.send(AgentEv::Delta(marker.into()));
+        }
         // 本轮结束：更新状态 / 摘要，并把用户原话、工具时间线、最终回答追加到会话文件
         let case = self.wf.case_dir.trim().to_string();
         if !case.is_empty() {
             let root = PathBuf::from(&case);
             if root.is_dir() {
-                if let Err(e) = store::write_state(&root, &self.wf, Some(&turn_text), final_text.as_deref()) {
+                if let Err(e) =
+                    store::write_state(&root, &self.wf, Some(&turn_text), final_text.as_deref())
+                {
                     let _ = self
                         .ev
                         .send(AgentEv::Error(format!("案例状态写入失败：{e}")));
@@ -548,8 +698,14 @@ impl Agent {
         }
 
         let _ = self.ev.send(AgentEv::AssistantEnd);
-        let _ = self.ev.send(AgentEv::Busy(false));
+        let _ = self.ev.send(AgentEv::TurnFinished {
+            // 仅判断本轮，避免上一轮 Failed 状态让后续普通问答永久暂停队列。
+            failed: terminal_error || last_tool_ok == Some(false),
+            interrupted: self.cancel.load(Ordering::SeqCst),
+        });
+        // 在结束事件之前复位，不能在新消息派发后清掉用户刚按下的中断。
         self.cancel.store(false, Ordering::SeqCst);
+        let _ = self.ev.send(AgentEv::Busy(false));
     }
 
     /// 组装用户消息：图片转 Data URI；附件复制到案例交付目录并附上摘要
@@ -617,7 +773,10 @@ impl Agent {
                         .strip_prefix(&case)
                         .map(|r| r.display().to_string())
                         .unwrap_or_else(|_| dest.display().to_string());
-                    body.push_str(&format!("  已放入交付目录：{rel}（原路径：{}）\n", p.display()));
+                    body.push_str(&format!(
+                        "  已放入交付目录：{rel}（原路径：{}）\n",
+                        p.display()
+                    ));
                 }
                 None => body.push_str(&format!(
                     "  原路径：{}（尚未创建案例，创建后请让我导入到对应交付目录）\n",
@@ -633,7 +792,9 @@ impl Agent {
                 }
             }
         }
-        body.push_str("\n（已创建案例的附件按类型归入 01_geometry / 02_mesh / 03_project / 04_results）\n");
+        body.push_str(
+            "\n（已创建案例的附件按类型归入 01_geometry / 02_mesh / 03_project / 04_results）\n",
+        );
         (body, uris)
     }
 
@@ -705,10 +866,7 @@ fn sanitize_tool_output(raw: &str) -> String {
         i = end;
     }
     if bytes.len() > TOOL_RESULT_MAX_BYTES {
-        out.push_str(&format!(
-            "\n…（结果已截断，原始 {} 字节）",
-            bytes.len()
-        ));
+        out.push_str(&format!("\n…（结果已截断，原始 {} 字节）", bytes.len()));
     }
     out
 }
@@ -744,8 +902,13 @@ fn summarize_dropped(msgs: &[Msg]) -> String {
             }
             "tool" => {
                 let name = m.tool_name.clone().unwrap_or_else(|| "工具".into());
-                let head = m.content.as_deref().map(|c| first_line(c, 40)).unwrap_or_default();
-                let failed = head.contains("失败") || head.contains("错误") || head.contains("Error");
+                let head = m
+                    .content
+                    .as_deref()
+                    .map(|c| first_line(c, 40))
+                    .unwrap_or_default();
+                let failed =
+                    head.contains("失败") || head.contains("错误") || head.contains("Error");
                 if failed {
                     fails += 1;
                 }
@@ -830,7 +993,11 @@ fn summarize_call(call: &llm::ToolCall) -> String {
 }
 
 fn first_line(s: &str, max: usize) -> String {
-    let line = s.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    let line = s
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim();
     let mut out: String = line.chars().take(max).collect();
     if line.chars().count() > max {
         out.push('…');
@@ -889,18 +1056,40 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
 
         let server = std::thread::spawn(move || {
             for round in 0..2 {
-                let (mut stream, _) = listener.accept().unwrap();
+                // 模拟服务自身也要有截止时间，避免请求提前结束后 server.join 永久等待。
+                let accept_deadline = Instant::now() + Duration::from_secs(10);
+                let (mut stream, _) = loop {
+                    match listener.accept() {
+                        Ok(connection) => break connection,
+                        Err(error)
+                            if error.kind() == std::io::ErrorKind::WouldBlock
+                                && Instant::now() < accept_deadline =>
+                        {
+                            std::thread::sleep(Duration::from_millis(5))
+                        }
+                        Err(error) => panic!("模拟服务第 {round} 轮未收到请求：{error}"),
+                    }
+                };
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                stream
+                    .set_write_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
                 // 读取完整 HTTP 请求（headers + content-length 指定的 body）
                 let mut buf = Vec::new();
                 let mut tmp = [0u8; 4096];
                 loop {
-                    let n = stream.read(&mut tmp).unwrap_or(0);
-                    if n == 0 {
-                        break;
-                    }
+                    let n = stream.read(&mut tmp).expect("mock HTTP 读取失败");
+                    assert!(
+                        n > 0,
+                        "mock HTTP 在收到完整请求前关闭，已读 {} 字节",
+                        buf.len()
+                    );
                     buf.extend_from_slice(&tmp[..n]);
                     if let Some(pos) = find_subslice(&buf, b"\r\n\r\n") {
                         let head = String::from_utf8_lossy(&buf[..pos]).to_ascii_lowercase();
@@ -917,6 +1106,14 @@ mod tests {
                     }
                 }
 
+                let request_end = find_subslice(&buf, b"\r\n\r\n").unwrap();
+                let request_json: serde_json::Value =
+                    serde_json::from_slice(&buf[request_end + 4..]).expect("mock 请求 JSON 不完整");
+                assert_eq!(request_json["model"], "mock");
+                assert_eq!(
+                    request_json["messages"].as_array().unwrap().len(),
+                    if round == 0 { 2 } else { 5 }
+                );
                 let body = if round == 0 {
                     // 同一分片内的两个工具调用
                     concat!(
@@ -933,17 +1130,20 @@ mod tests {
                         "data: [DONE]\n\n"
                     )
                 };
-                let _ = stream.write_all(
-                    format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}"
-                    )
-                    .as_bytes(),
-                );
-                let _ = stream.flush();
+                // 模拟响应提供明确长度，避免 Windows 并发回归时依赖 socket 关闭判定正文结束。
+                stream.write_all(format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()
+                ).as_bytes()).unwrap();
+                stream.flush().unwrap();
             }
         });
 
-        let dir = std::env::temp_dir().join(format!("qfa-e2e-{port}"));
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("qfa-e2e-{}-{port}-{nonce}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut cfg = Config::default();
         cfg.llm.provider = Provider::OpenAi; // 测试用 mock 走 OpenAI 兼容协议
@@ -954,6 +1154,7 @@ mod tests {
 
         let (tx, rx, _cancel) = spawn(cfg);
         tx.send(AgentCmd::User {
+            preview: None,
             text: "创建 demo 案例并写脚本".into(),
             images: Vec::new(),
             files: Vec::new(),
@@ -962,6 +1163,7 @@ mod tests {
 
         let mut text = String::new();
         let mut busy_seen = false;
+        let mut tool_results = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -970,6 +1172,10 @@ mod tests {
             }
             match rx.recv_timeout(left) {
                 Ok(AgentEv::Delta(d)) => text.push_str(&d),
+                Ok(AgentEv::Error(error)) => panic!("Agent 请求/执行失败：{error}"),
+                Ok(AgentEv::ToolEnd { name, ok, summary }) => {
+                    tool_results.push((name, ok, summary))
+                }
                 Ok(AgentEv::Busy(b)) => {
                     if b {
                         busy_seen = true;
@@ -983,6 +1189,12 @@ mod tests {
         }
 
         assert!(text.contains("已创建案例"), "未收到最终文本：{text}");
+        assert!(
+            tool_results
+                .iter()
+                .any(|(name, ok, _)| name == "create_case" && *ok),
+            "未成功创建案例：{tool_results:?}"
+        );
         // 案例目录现在带时间前缀（YYYYMMDD-HHMM_demo），按显示名定位
         let case = std::fs::read_dir(&dir)
             .unwrap()
@@ -997,10 +1209,7 @@ mod tests {
             .expect("未找到 demo 案例目录");
         let file = case.join("geo.py");
         assert!(file.is_file(), "工具未写入文件：{}", file.display());
-        assert_eq!(
-            std::fs::read_to_string(&file).unwrap(),
-            "# mock geometry"
-        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "# mock geometry");
         // 会话与状态应落在 00_agent/
         let agent_dir = case.join(store::DIR_AGENT);
         assert!(agent_dir.join(store::SESSION_FILE).is_file());
@@ -1017,9 +1226,7 @@ mod tests {
     }
 
     fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-        haystack
-            .windows(needle.len())
-            .position(|w| w == needle)
+        haystack.windows(needle.len()).position(|w| w == needle)
     }
 }
 

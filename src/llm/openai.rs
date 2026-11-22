@@ -2,11 +2,11 @@
 //!
 //! 采用 SSE 流式读取：文本增量通过回调实时上屏，工具调用增量在结束时合并。
 
-use super::{truncate, ChatOut, Msg, ToolCall, ToolDef, Usage};
+use super::{ChatOut, Msg, ToolCall, ToolDef, Usage};
 use crate::config::LlmConfig;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// 请求整体超时（秒），推理模型首字可能较慢
@@ -19,6 +19,7 @@ pub fn chat(
     cfg: &LlmConfig,
     msgs: &[Msg],
     tools: &[ToolDef],
+    cancel: &AtomicBool,
     on_delta: &mut dyn FnMut(&str),
 ) -> Result<ChatOut> {
     let base = cfg.base_url.trim().trim_end_matches('/');
@@ -42,7 +43,7 @@ pub fn chat(
         body["tools"] = Value::Array(tools.iter().map(tool_json).collect());
     }
 
-    let client = reqwest::blocking::Client::builder()
+    let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
         .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
         .build()
@@ -52,11 +53,14 @@ pub fn chat(
     // 记录已上屏字符数：重试时若已有文本流出，则不再重放，避免内容重复
     let mut emitted = 0usize;
     for attempt in 0..2 {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(super::Cancelled.into());
+        }
         let mut emit = |s: &str| {
             emitted += s.chars().count();
             on_delta(s);
         };
-        match request_once(&client, &url, cfg, &body, &mut emit) {
+        match request_once(&client, &url, cfg, &body, cancel, &mut emit) {
             Ok(out) => return Ok(out),
             Err(e) => {
                 // 非瞬时错误、或已流出文本时不重试
@@ -75,7 +79,8 @@ pub fn chat(
 fn is_transient(e: &anyhow::Error) -> bool {
     for cause in e.chain() {
         if let Some(re) = cause.downcast_ref::<reqwest::Error>() {
-            return re.is_timeout() || re.is_connect() || re.is_request();
+            // 协议错误不能当成可重试连接错误，避免重复请求后掩盖已返回的工具计划。
+            return re.is_timeout() || re.is_connect();
         }
     }
     format!("{e:#}").contains("空闲超时")
@@ -83,78 +88,33 @@ fn is_transient(e: &anyhow::Error) -> bool {
 
 /// 单次请求：发送并解析流
 fn request_once(
-    client: &reqwest::blocking::Client,
+    client: &reqwest::Client,
     url: &str,
     cfg: &LlmConfig,
     body: &Value,
+    cancel: &AtomicBool,
     on_delta: &mut dyn FnMut(&str),
 ) -> Result<ChatOut> {
     let mut req = client.post(url).json(body);
     if !cfg.api_key.trim().is_empty() {
         req = req.bearer_auth(cfg.api_key.trim());
     }
-    let resp = req
-        .send()
-        .with_context(|| format!("无法连接 LLM 接口：{url}（请检查网络、代理或 Base URL）"))?;
-    let status = resp.status();
-    if !status.is_success() {
-        let text = resp.text().unwrap_or_default();
-        bail!("LLM 接口返回 {status}：{}", truncate(&text, 600));
-    }
-    parse_stream(resp, on_delta)
-}
-
-/// 逐行解析 SSE（同时兼容非流式的完整响应）
-fn parse_stream(
-    resp: reqwest::blocking::Response,
-    on_delta: &mut dyn FnMut(&str),
-) -> Result<ChatOut> {
-    // 读线程只负责按行搬运，主线程用 recv_timeout 实现空闲看门狗
-    let (tx, rx) = std::sync::mpsc::channel::<std::io::Result<String>>();
-    std::thread::spawn(move || {
-        let mut reader = BufReader::new(resp);
-        loop {
-            let mut line = String::new();
-            match reader.read_line(&mut line) {
-                Ok(0) => break,
-                Ok(_) => {
-                    if tx.send(Ok(line)).is_err() {
-                        break;
-                    }
-                }
-                Err(e) => {
-                    let _ = tx.send(Err(e));
-                    break;
-                }
-            }
-        }
-    });
-
     let mut content = String::new();
     let mut calls: Vec<ToolCall> = Vec::new();
     let mut usage = Usage::default();
 
-    loop {
-        let raw = match rx.recv_timeout(Duration::from_secs(IDLE_TIMEOUT_SECS)) {
-            Ok(Ok(l)) => l,
-            Ok(Err(_)) => continue, // 连接提前关闭时忽略残行
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                // 服务端发完响应头后静默：中止并让上层按瞬时错误处理
-                bail!("LLM 流空闲超时（{IDLE_TIMEOUT_SECS} 秒无数据），已中止本次请求");
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-        };
+    super::transport::lines(req, cancel, Duration::from_secs(IDLE_TIMEOUT_SECS), |raw| {
         let line = raw.trim();
         if line.is_empty() || line.starts_with(':') {
-            continue;
+            return Ok(true);
         }
         let data = line.strip_prefix("data:").map(str::trim).unwrap_or(line);
         if data == "[DONE]" {
-            break;
+            return Ok(false);
         }
         let v: Value = match serde_json::from_str(data) {
             Ok(v) => v,
-            Err(_) => continue,
+            Err(_) => return Ok(true),
         };
         if let Some(err) = api_error(&v) {
             bail!("LLM 错误：{err}");
@@ -168,7 +128,7 @@ fn parse_stream(
             .and_then(|c| c.as_array())
             .and_then(|a| a.first())
         else {
-            continue;
+            return Ok(true);
         };
 
         if let Some(delta) = choice.get("delta") {
@@ -180,10 +140,7 @@ fn parse_stream(
             }
             if let Some(tcs) = delta.get("tool_calls").and_then(|x| x.as_array()) {
                 for (i, tc) in tcs.iter().enumerate() {
-                    let idx = tc
-                        .get("index")
-                        .and_then(|x| x.as_u64())
-                        .unwrap_or(i as u64) as usize;
+                    let idx = tc.get("index").and_then(|x| x.as_u64()).unwrap_or(i as u64) as usize;
                     merge_tool_call(&mut calls, idx, tc);
                 }
             }
@@ -202,7 +159,8 @@ fn parse_stream(
                 }
             }
         }
-    }
+        Ok(true)
+    })?;
 
     let mut final_calls = Vec::new();
     for (i, mut c) in calls.into_iter().enumerate() {

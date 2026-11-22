@@ -1,6 +1,6 @@
 [package]
 name = "qflux-agent"
-version = "0.1.6"
+version = "0.1.8"
 edition = "2021"
 description = "QFLUX CFD 全流程 AI 智能体（桌面悬浮窗）"
 
@@ -11,13 +11,26 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 anyhow = "1"
+# 可取消网络请求使用现有 Tokio 依赖，取消时释放 HTTP 流。
+tokio = { version = "1", features = ["rt-multi-thread", "time", "net"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
 encoding_rs = "0.8"
 # 图标解码（assets/QFlux.png → 窗口图标 / 标题栏 Logo）
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
+# 本地结果文件的 file:// URI 与路径转义。
+url = "2"
+base64 = "0.22"
+# 对产物与归档来源建立流式 SHA256，避免把旧文件当成本次结果。
+sha2 = "0.10"
 # 读取剪贴板图片（Ctrl+V 粘贴截图）
 arboard = { version = "3.7", features = ["image-data"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [profile.release]
 opt-level = 3

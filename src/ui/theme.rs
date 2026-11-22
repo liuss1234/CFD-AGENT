@@ -12,16 +12,33 @@ use super::Palette;
 pub(super) fn setup_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     if let Some(bytes) = load_cjk_font() {
+        fonts.font_data.insert(
+            "cjk".to_owned(),
+            Arc::new(egui::FontData::from_owned(bytes)),
+        );
         fonts
-            .font_data
-            .insert("cjk".to_owned(), Arc::new(egui::FontData::from_owned(bytes)));
-        for family in [FontFamily::Proportional, FontFamily::Monospace] {
-            fonts
-                .families
-                .entry(family)
-                .or_default()
-                .insert(0, "cjk".to_owned());
-        }
+            .families
+            .entry(FontFamily::Proportional)
+            .or_default()
+            .insert(0, "cjk".to_owned());
+        // 等宽族先使用真正的等宽英数字，只有中文字符回退到微软雅黑。
+        fonts
+            .families
+            .entry(FontFamily::Monospace)
+            .or_default()
+            .push("cjk".to_owned());
+    }
+    // 英文与数字使用系统 Segoe UI，中文由微软雅黑回退，避免各区域字体杂乱。
+    if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
+        fonts.font_data.insert(
+            "ui-latin".into(),
+            Arc::new(egui::FontData::from_owned(bytes)),
+        );
+        fonts
+            .families
+            .entry(FontFamily::Proportional)
+            .or_default()
+            .insert(0, "ui-latin".into());
     }
     // 粗体字族：用于 Markdown 的 **强调**；缺字体时由渲染层回退到强调色
     if let Some(bytes) = load_bold_font() {
@@ -35,6 +52,13 @@ pub(super) fn setup_fonts(ctx: &egui::Context) {
             .cloned()
             .unwrap_or_default();
         families.insert(0, "cjk_bold".to_owned());
+        if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\seguisb.ttf") {
+            fonts.font_data.insert(
+                "ui-semibold".into(),
+                Arc::new(egui::FontData::from_owned(bytes)),
+            );
+            families.insert(0, "ui-semibold".into());
+        }
         let _ = fonts
             .families
             .insert(FontFamily::Name("bold".into()), families);

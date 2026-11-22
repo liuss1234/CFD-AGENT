@@ -15,6 +15,15 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+// 显式启用的验收驱动仅在测试构建中加载，不进入桌面软件。
+#[cfg(test)]
+#[path = "acceptance_tests.rs"]
+mod acceptance_tests;
+
+#[cfg(test)]
+#[path = "repair_tests.rs"]
+mod repair_tests;
+
 /// 执行过程中回传给界面的信息
 pub enum ToolEv {
     /// 子进程输出行
@@ -137,13 +146,13 @@ fn collect_into(root: &Path, target: &Path, exts: &[&str]) -> Vec<String> {
 }
 
 /// 把求解结果（从工程目录 / 案例根）复制到 04_results
-fn collect_results(src_dir: &Path, results: &Path) -> Vec<String> {
+fn collect_results(src_dir: &Path, results: &Path) -> Result<Vec<String>> {
     let mut copied = Vec::new();
     let Ok(entries) = std::fs::read_dir(src_dir) else {
-        return copied;
+        return Ok(copied);
     };
     if std::fs::create_dir_all(results).is_err() {
-        return copied;
+        bail!("无法创建结果目录：{}", results.display());
     }
     for e in entries.flatten() {
         let p = e.path();
@@ -160,17 +169,25 @@ fn collect_results(src_dir: &Path, results: &Path) -> Vec<String> {
         ) {
             continue;
         }
+        if p.file_stem()
+            .and_then(|stem| stem.to_str())
+            .and_then(|stem| stem.rsplit('-').next())
+            .and_then(|part| part.parse::<u64>().ok())
+            == Some(0)
+        {
+            continue;
+        }
         let Some(name) = p.file_name().map(|s| s.to_string_lossy().to_string()) else {
             continue;
         };
-        if results.join(&name).exists() {
-            continue;
+        std::fs::copy(&p, results.join(&name))
+            .with_context(|| format!("结果复制失败：{}", p.display()))?;
+        if crate::validation::sha256(&p)? != crate::validation::sha256(&results.join(&name))? {
+            bail!("归档期间源文件改变：{}", p.display());
         }
-        if std::fs::copy(&p, results.join(&name)).is_ok() {
-            copied.push(name);
-        }
+        copied.push(name);
     }
-    copied
+    Ok(copied)
 }
 
 /// 仅在求解或合并通过残差验收后归档结果；失败工况不创建 04_results。
@@ -179,19 +196,33 @@ fn archive_qflux_results(
     verified: bool,
     root: &Path,
     project: &Path,
-) -> Vec<String> {
+) -> Result<Vec<String>> {
     if !verified || !matches!(stage, QStage::Solve | QStage::Recombine) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let results = root.join(DIR_RESULTS);
-    // 当前 QFLUX 将流场、监测量与残差写入 core/data；旧案例仍兼容工程根目录。
-    let mut copied = collect_results(&project.join(adapters::CORE_SUBDIR).join("data"), &results);
-    for name in collect_results(project, &results) {
-        if !copied.contains(&name) {
-            copied.push(name);
-        }
+    let relative = PathBuf::from("runs").join(crate::run_store::unique_id());
+    let destination = results.join(&relative);
+    std::fs::create_dir_all(&destination)?;
+    let source = result_data_dir(project);
+    let copied = collect_results(&source, &destination)?;
+    if copied.is_empty() {
+        bail!("没有可归档的本次结果，未更新 latest.json");
     }
-    copied
+    let files=copied.iter().map(|name|Ok(json!({"name":name,"source":source.join(name),"sha256":crate::validation::sha256(&destination.join(name))?,"bytes":destination.join(name).metadata()?.len()}))).collect::<Result<Vec<_>>>()?;
+    let source_record = project.join("run.json");
+    let provenance = if source_record.exists() {
+        serde_json::from_slice::<Value>(&std::fs::read(source_record)?)?
+    } else {
+        json!({"legacy":true})
+    };
+    let manifest = json!({"directory":relative.to_string_lossy().replace('\\',"/"),"source_directory":project,"files":files,"provenance":provenance});
+    crate::run_store::write_json(&destination.join("manifest.json"), &manifest)?;
+    crate::run_store::write_json(&results.join("latest.json"), &manifest)?;
+    Ok(copied
+        .iter()
+        .map(|name| relative.join(name).to_string_lossy().into_owned())
+        .collect())
 }
 
 /// 工具执行上下文
@@ -213,11 +244,22 @@ struct RunReport {
     content: String,
 }
 
+impl RunReport {
+    /// 保留完整失败日志，同时让统一工具入口正确传播失败标志。
+    fn into_result(self) -> Result<String> {
+        if self.ok {
+            Ok(self.content)
+        } else {
+            Err(anyhow::anyhow!(self.content))
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 工具 Schema
 // ---------------------------------------------------------------------------
 pub fn defs() -> Vec<ToolDef> {
-    vec![
+    let mut definitions = vec![
         ToolDef {
             name: "configure".into(),
             description: "修改智能体配置。只传需要修改的字段。用于设置几何工具、网格软件、QFLUX 路径/可执行文件名、核数、数据时刻、残差收敛阈值、工作目录、LLM 提供商与模型。".into(),
@@ -227,9 +269,13 @@ pub fn defs() -> Vec<ToolDef> {
                     "geometry_tool": {"type": "string", "description": "几何工具名称，如 FreeCAD、SolidWorks、SpaceClaim"},
                     "geometry_exe": {"type": "string", "description": "几何工具可执行文件完整路径或命令名"},
                     "geometry_args": {"type": "string", "description": "几何脚本运行参数模板，占位符 {exe} {script} {case_dir}"},
+                    "geometry_check_exe": {"type":"string","description":"独立几何校验器，留空使用 FreeCAD"},
+                    "geometry_check_args": {"type":"string","description":"校验参数模板：{exe} {script} {input} {report} {case_dir}"},
                     "mesh_tool": {"type": "string", "description": "网格软件名称，如 Gmsh、ICEM CFD、Pointwise"},
                     "mesh_exe": {"type": "string", "description": "网格软件可执行文件完整路径或命令名"},
                     "mesh_args": {"type": "string", "description": "网格参数模板，占位符 {exe} {input} {output} {case_dir}"},
+                    "mesh_check_exe": {"type":"string","description":"网格校验 Python/程序，留空使用 python+gmsh"},
+                    "mesh_check_args": {"type":"string","description":"校验参数模板：{exe} {script} {input} {report} {case_dir}"},
                     "qflux_path": {"type": "string", "description": "QFLUX 安装根目录"},
                     "qflux_ui_to_core": {"type": "string", "description": "qfx 转 case 的可执行文件名"},
                     "qflux_partition": {"type": "string", "description": "分区可执行文件名"},
@@ -237,9 +283,11 @@ pub fn defs() -> Vec<ToolDef> {
                     "qflux_recombine": {"type": "string", "description": "结果合并可执行文件名"},
                     "qflux_mpi": {"type": "string", "description": "MPI 启动器，如 mpiexec；留空表示串行"},
                     "qflux_env_script": {"type": "string", "description": "加载许可证/环境变量的脚本路径（.bat/.sh）"},
+                    "qflux_check_exe":{"type":"string","description":"与 qfxPyApi ABI 匹配的 Python，用于独立读取结果场"},
+                    "qflux_check_args":{"type":"string","description":"可选自定义结果校验参数模板"},
                     "qflux_data_time": {"type": "number", "description": "QFLUX 分区/合并使用的数据时刻，定常默认 0"},
                     "qflux_residual_tolerance": {"type": "number", "exclusiveMinimum": 0, "description": "最大残差收敛阈值，默认 1e-4"},
-                    "cores": {"type": "integer", "description": "并行核数"},
+                    "cores": {"type": "integer", "minimum": 1, "maximum": 4096, "description": "并行核数"},
                     "case_dir": {"type": "string", "description": "当前案例目录"},
                     "workspace": {"type": "string", "description": "工作目录（案例根目录）"},
                     "llm_provider": {"type": "string", "enum": ["openai", "ollama"], "description": "模型后端"},
@@ -311,6 +359,7 @@ pub fn defs() -> Vec<ToolDef> {
                 "properties": {
                     "input": {"type": "string", "description": "输入文件相对路径；留空自动查找 .geo/.step/.stp/.brep/.iges"},
                     "output": {"type": "string", "description": "输出文件相对路径，默认 mesh.msh"}
+                    ,"dimension":{"type":"integer","enum":[2,3],"description":"网格维度，默认3；2D 案例显式传2"}
                 }
             }),
         },
@@ -353,14 +402,78 @@ pub fn defs() -> Vec<ToolDef> {
                 "properties": {"lines": {"type": "integer", "description": "行数，默认 60，最多 300"}}
             }),
         },
-    ]
+    ];
+    for definition in &mut definitions {
+        definition.parameters["additionalProperties"] = json!(false);
+    }
+    definitions
+}
+
+/// 对已注册的简单工具 Schema 做执行前校验；校验通过前绝不改配置或启动程序。
+fn validate_tool_args(name: &str, args: &Value) -> Result<()> {
+    fn check(value: &Value, schema: &Value, path: &str) -> Result<()> {
+        let valid = match schema["type"].as_str().unwrap_or("") {
+            "object" => value.is_object(),
+            "array" => value.is_array(),
+            "string" => value.is_string(),
+            "integer" => value.is_i64() || value.is_u64(),
+            "number" => value.as_f64().is_some_and(f64::is_finite),
+            "boolean" => value.is_boolean(),
+            _ => true,
+        };
+        if !valid {
+            bail!("参数 {path} 类型不正确，要求 {}", schema["type"]);
+        }
+        if let Some(options) = schema["enum"].as_array() {
+            if !options.contains(value) {
+                bail!("参数 {path} 不在允许取值中");
+            }
+        }
+        if let Some(number) = value.as_f64() {
+            if schema["minimum"].as_f64().is_some_and(|min| number < min)
+                || schema["maximum"].as_f64().is_some_and(|max| number > max)
+                || schema["exclusiveMinimum"]
+                    .as_f64()
+                    .is_some_and(|min| number <= min)
+            {
+                bail!("参数 {path} 超出允许范围");
+            }
+        }
+        if let Some(object) = value.as_object() {
+            if let Some(required) = schema["required"].as_array() {
+                for key in required.iter().filter_map(Value::as_str) {
+                    if !object.contains_key(key) {
+                        bail!("缺少参数 {path}.{key}");
+                    }
+                }
+            }
+            let properties = schema["properties"].as_object();
+            for (key, value) in object {
+                match properties.and_then(|p| p.get(key)) {
+                    Some(property) => check(value, property, &format!("{path}.{key}"))?,
+                    None => bail!("未知参数 {path}.{key}；请使用该工具已声明的字段"),
+                }
+            }
+        }
+        if let Some(array) = value.as_array() {
+            for (index, value) in array.iter().enumerate() {
+                check(value, &schema["items"], &format!("{path}[{index}]"))?;
+            }
+        }
+        Ok(())
+    }
+    let definition = defs()
+        .into_iter()
+        .find(|definition| definition.name == name)
+        .ok_or_else(|| anyhow::anyhow!("未知工具：{name}"))?;
+    check(args, &definition.parameters, name)
 }
 
 // ---------------------------------------------------------------------------
 // 执行入口
 // ---------------------------------------------------------------------------
 pub fn execute(name: &str, raw_args: &str, ctx: &mut ToolCtx) -> ToolOut {
-    let args: Value = if raw_args.trim().is_empty() {
+    let mut args: Value = if raw_args.trim().is_empty() {
         json!({})
     } else {
         match serde_json::from_str(raw_args) {
@@ -374,6 +487,35 @@ pub fn execute(name: &str, raw_args: &str, ctx: &mut ToolCtx) -> ToolOut {
         }
     };
 
+    // 保留旧版字符串参数与中文阶段别名兼容，但不再丢弃类型错误的数组元素。
+    if name == "run_command" {
+        if let Some(text) = args.get("args").and_then(Value::as_str) {
+            let parts = adapters::split_args(text);
+            args["args"] = json!(parts);
+        }
+    }
+    if name == "qflux_run" {
+        if let Some(stage) = args
+            .get("stage")
+            .and_then(Value::as_str)
+            .and_then(QStage::parse)
+        {
+            args["stage"] = json!(match stage {
+                QStage::Preprocess => "preprocess",
+                QStage::Partition => "partition",
+                QStage::Solve => "solve",
+                QStage::Recombine => "recombine",
+            });
+        }
+    }
+    if let Err(error) = validate_tool_args(name, &args) {
+        return ToolOut {
+            ok: false,
+            content: format!("工具参数无效：{error:#}"),
+        };
+    }
+
+    let step_count = ctx.wf.steps.len();
     let res = match name {
         "configure" => tool_configure(&args, ctx),
         "get_state" => tool_get_state(ctx),
@@ -395,10 +537,24 @@ pub fn execute(name: &str, raw_args: &str, ctx: &mut ToolCtx) -> ToolOut {
             ok: true,
             content: s,
         },
-        Err(e) => ToolOut {
-            ok: false,
-            content: format!("执行失败：{e:#}"),
-        },
+        Err(e) => {
+            if matches!(
+                name,
+                "run_command" | "run_geometry" | "run_mesh" | "qflux_run"
+            ) {
+                ctx.wf.stage = Stage::Failed;
+                if ctx.wf.steps.len() > step_count {
+                    if let Some(step) = ctx.wf.steps.last_mut() {
+                        step.status = StepStatus::Err;
+                    }
+                }
+                (ctx.emit)(ToolEv::Stage(Stage::Failed.label().into()));
+            }
+            ToolOut {
+                ok: false,
+                content: format!("执行失败：{e:#}"),
+            }
+        }
     }
 }
 
@@ -424,6 +580,12 @@ fn tool_configure(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
     if let Some(v) = get_str(args, "geometry_args") {
         cfg.geometry.args_template = v;
     }
+    if let Some(v) = args.get("geometry_check_exe").and_then(Value::as_str) {
+        cfg.geometry.check_exe = v.trim().into();
+    }
+    if let Some(v) = args.get("geometry_check_args").and_then(Value::as_str) {
+        cfg.geometry.check_args_template = v.into();
+    }
     if let Some(v) = get_str(args, "mesh_tool") {
         cfg.mesh.name = v;
     }
@@ -432,6 +594,12 @@ fn tool_configure(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
     }
     if let Some(v) = get_str(args, "mesh_args") {
         cfg.mesh.args_template = v;
+    }
+    if let Some(v) = args.get("mesh_check_exe").and_then(Value::as_str) {
+        cfg.mesh.check_exe = v.trim().into();
+    }
+    if let Some(v) = args.get("mesh_check_args").and_then(Value::as_str) {
+        cfg.mesh.check_args_template = v.into();
     }
     if let Some(v) = get_str(args, "qflux_path") {
         cfg.qflux.root = v;
@@ -448,11 +616,17 @@ fn tool_configure(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
     if let Some(v) = get_str(args, "qflux_recombine") {
         cfg.qflux.recombine = v;
     }
-    if let Some(v) = get_str(args, "qflux_mpi") {
-        cfg.qflux.mpi = v;
+    if let Some(v) = args.get("qflux_mpi").and_then(Value::as_str) {
+        cfg.qflux.mpi = v.trim().into();
     }
     if let Some(v) = get_str(args, "qflux_env_script") {
         cfg.qflux.env_script = v;
+    }
+    if let Some(v) = args.get("qflux_check_exe").and_then(Value::as_str) {
+        cfg.qflux.check_exe = v.trim().into();
+    }
+    if let Some(v) = args.get("qflux_check_args").and_then(Value::as_str) {
+        cfg.qflux.check_args_template = v.into();
     }
     if let Some(v) = data_time {
         cfg.qflux.data_time = v;
@@ -605,6 +779,7 @@ fn tool_list_files(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
 ///
 /// 几何环节的完成判据：`01_geometry/` 中至少存在一个可被网格器读取的实体文件。
 /// 脚本退出码为 0 但没有产物，说明只做了内存中的建模或未导出，不能算完成。
+#[cfg(test)]
 fn geometry_artifact(dir: &Path) -> Option<(String, u64)> {
     const EXTS: &[&str] = &["step", "stp", "brep", "iges", "igs", "stl", "x_t", "x_b"];
     let entries = std::fs::read_dir(dir).ok()?;
@@ -655,8 +830,22 @@ fn tool_run_geometry(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
     if !script.is_file() {
         bail!("脚本不存在：{}", script.display());
     }
-    let spec = adapters::geometry_cmd(ctx.cfg, &root, &script)?;
-    let mut rep = run_and_report(ctx, &spec, "几何建模", Stage::Geometry, ctx.cfg.command_timeout_mins)?;
+    let spec = crate::preview::geometry(ctx.cfg, &root, &script)?;
+    let before = crate::validation::snapshot(
+        &[root.clone(), root.join(DIR_GEOMETRY)],
+        &["step", "stp", "iges", "igs", "brep", "stl", "x_t", "x_b"],
+    );
+    ctx.wf.geometry_done = false;
+    ctx.wf.mesh_done = false;
+    ctx.wf.solve_done = false;
+    ctx.wf.post_done = false;
+    let mut rep = run_and_report(
+        ctx,
+        &spec,
+        "几何建模",
+        Stage::Geometry,
+        ctx.cfg.command_timeout_mins,
+    )?;
     if rep.ok {
         // 几何工具可能把 STEP 导出到案例根目录，统一归集到 01_geometry
         let moved = collect_into(
@@ -670,30 +859,40 @@ fn tool_run_geometry(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
                 moved.join("、")
             ));
         }
-        // 产物校验：退出码 0 但没有非空几何文件，视为几何建模未完成
-        match geometry_artifact(&root.join(DIR_GEOMETRY)) {
-            Some((name, size)) => {
-                ctx.wf.geometry_done = true;
-                if ctx.wf.stage == Stage::Failed {
-                    ctx.wf.stage = Stage::Geometry;
+        let after = crate::validation::snapshot(
+            &[root.join(DIR_GEOMETRY)],
+            &["step", "stp", "iges", "igs", "brep", "stl", "x_t", "x_b"],
+        );
+        let changed = after
+            .keys()
+            .filter(|path| crate::validation::changed(path, &before).unwrap_or(false))
+            .cloned()
+            .collect::<Vec<_>>();
+        if changed.is_empty() {
+            return artifact_failure(
+                ctx,
+                &rep,
+                "本次未生成/更新有效的几何文件；已有旧产物不能证明本次建模成功。",
+            );
+        }
+        for path in changed {
+            match check_artifact(ctx, &root, &path, "geometry", 3) {
+                Ok(report) => rep.content.push_str(&format!(
+                    "\n几何独立回读：{}；面数={}，实体数={}，闭合={}；尺寸={}",
+                    path.display(),
+                    report["faces"],
+                    report["solids"],
+                    report["closed"],
+                    report["bbox"]
+                )),
+                Err(error) => {
+                    return artifact_failure(ctx, &rep, &format!("几何文件有效性未通过：{error:#}"))
                 }
-                rep.content.push_str(&format!(
-                    "\n几何产物：{DIR_GEOMETRY}/{name}（{size} 字节）。\
-                     请确认已完成几何清理、流体域抽取与闭合检查（自由边/是否 watertight）。"
-                ));
-            }
-            None => {
-                ctx.wf.geometry_done = false;
-                ctx.wf.stage = Stage::Failed;
-                bail!(
-                    "几何脚本退出码为 0，但 {DIR_GEOMETRY}/ 中没有有效的几何文件\
-                     （step/stp/brep/iges/stl，且要求非空）。\
-                     请确认脚本已导出实体，并完成几何清理与流体域抽取后再继续。"
-                );
             }
         }
+        ctx.wf.geometry_done = true;
     }
-    Ok(rep.content)
+    rep.into_result()
 }
 
 fn tool_run_mesh(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
@@ -721,9 +920,55 @@ fn tool_run_mesh(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
     if let Some(parent) = output.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let spec = adapters::mesh_cmd(ctx.cfg, &root, &input, &output)?;
-    let mut rep = run_and_report(ctx, &spec, "网格划分", Stage::Mesh, ctx.cfg.command_timeout_mins)?;
+    let dimension = args["dimension"].as_u64().unwrap_or(3) as u8;
+    let mut before = crate::validation::Snapshot::new();
+    if let Ok(stamp) = crate::validation::stamp(&output) {
+        before.insert(output.clone(), stamp);
+    }
+    let mut spec = crate::preview::mesh(ctx.cfg, &root, &input, &output, dimension)?;
+    // 默认 Gmsh 模板与请求维度保持一致，自定义模板仍由用户显式控制。
+    if dimension == 2
+        && (ctx.cfg.mesh.args_template.is_empty()
+            || ctx.cfg.mesh.args_template == crate::config::DEFAULT_MESH_ARGS)
+    {
+        for argument in &mut spec.args {
+            if argument == "-3" {
+                *argument = "-2".into();
+            }
+        }
+    }
+    ctx.wf.mesh_done = false;
+    ctx.wf.solve_done = false;
+    ctx.wf.post_done = false;
+    let mut rep = run_and_report(
+        ctx,
+        &spec,
+        "网格划分",
+        Stage::Mesh,
+        ctx.cfg.command_timeout_mins,
+    )?;
     if rep.ok {
+        if !crate::validation::changed(&output, &before).unwrap_or(false) {
+            return artifact_failure(
+                ctx,
+                &rep,
+                "本次没有生成/更新非空网格文件，不能使用旧网格标记完成。",
+            );
+        }
+        match check_artifact(ctx, &root, &output, "mesh", dimension) {
+            Ok(report) => rep.content.push_str(&format!(
+                "\n网格独立回读：{} 维，节点={}，单元={}，最小 SICN={}，尺寸={}，命名={}",
+                report["dimension"],
+                report["nodes"],
+                report["cells"],
+                report["min_sicn"],
+                report["bbox"],
+                report["physical_groups"]
+            )),
+            Err(error) => {
+                return artifact_failure(ctx, &rep, &format!("网格产物校验未通过：{error:#}"))
+            }
+        }
         ctx.wf.mesh_done = true;
         if ctx.wf.stage == Stage::Failed {
             ctx.wf.stage = Stage::Mesh;
@@ -736,10 +981,42 @@ fn tool_run_mesh(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
                 .unwrap_or_else(|_| output.display().to_string())
         ));
     }
-    Ok(rep.content)
+    rep.into_result()
+}
+
+/// 将外部读取器的日志汇入原步骤，失败时保持所有界面/工具状态一致。
+fn check_artifact(
+    ctx: &mut ToolCtx,
+    root: &Path,
+    path: &Path,
+    kind: &str,
+    dimension: u8,
+) -> Result<Value> {
+    let cfg = &*ctx.cfg;
+    let wf = &mut *ctx.wf;
+    let emit = &mut *ctx.emit;
+    crate::validation::run(cfg, root, path, kind, dimension, ctx.cancel, |event| {
+        if let ToolEv::Log(line) = &event {
+            wf.push_log(line);
+        }
+        emit(event);
+    })
+}
+
+fn artifact_failure(ctx: &mut ToolCtx, rep: &RunReport, reason: &str) -> Result<String> {
+    ctx.wf.stage = Stage::Failed;
+    if let Some(step) = ctx.wf.steps.last_mut() {
+        step.status = StepStatus::Err;
+        step.note.push_str(&format!("；{reason}"));
+    }
+    (ctx.emit)(ToolEv::Stage(Stage::Failed.label().into()));
+    bail!("{}\n产物核验失败：{}", rep.content, reason)
 }
 
 fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
+    if !(1..=4096).contains(&ctx.cfg.qflux.cores) {
+        bail!("QFLUX 核数必须是 1 到 4096 的整数");
+    }
     let stage_s = get_str(args, "stage").ok_or_else(|| anyhow::anyhow!("缺少参数 stage"))?;
     let stage = QStage::parse(&stage_s).ok_or_else(|| {
         anyhow::anyhow!("stage 必须是 preprocess / partition / solve / recombine")
@@ -770,10 +1047,23 @@ fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
 
     // 工程文件与 QFLUX case 统一在 03_project 目录中运行
     let project = root.join(DIR_PROJECT);
-    let cwd = if project.is_dir() {
-        project.clone()
+    std::fs::create_dir_all(&project)?;
+    // 每次前处理使用新的完整运行目录，避免较新的旧残差/场混入本次验收。
+    let cwd = if stage == QStage::Preprocess {
+        let qfx = qfx.as_ref().context("前处理缺少 QFX")?;
+        if !qfx.is_file() || qfx.metadata()?.len() == 0 {
+            bail!("QFX 不存在或为空：{}", qfx.display());
+        }
+        ctx.wf.solve_done = false;
+        ctx.wf.post_done = false;
+        crate::run_store::prepare(&project, qfx)?
     } else {
-        root.clone()
+        crate::run_store::active(&project)?
+    };
+    let qfx = if stage == QStage::Preprocess {
+        Some(cwd.join("input.qfx"))
+    } else {
+        qfx
     };
     if adapters::qflux_is_serial(ctx.cfg) {
         match stage {
@@ -794,23 +1084,33 @@ fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
                 ));
             }
             QStage::Recombine => {
-                let idx = ctx.wf.begin_step(Stage::Post, "QFLUX 结果核验（串行）");
-                let check = verify_solve(&cwd, ctx.cfg.qflux.residual_tolerance);
+                let idx = ctx.wf.begin_step(Stage::Solve, "QFLUX 结果核验（串行）");
+                let mut check = verify_solve(&cwd, ctx.cfg.qflux.residual_tolerance);
+                validate_final_field(ctx, &cwd, &mut check);
                 ctx.wf.solve_done = check.ok;
-                ctx.wf.post_done = check.ok;
-                ctx.wf.stage = if check.ok { Stage::Done } else { Stage::Failed };
+                ctx.wf.post_done = false;
+                ctx.wf.stage = if check.ok {
+                    Stage::Solve
+                } else {
+                    Stage::Failed
+                };
                 ctx.wf.end_step(idx, check.ok, check.detail.clone());
                 let _ = (ctx.emit)(ToolEv::Stage(ctx.wf.stage.label().to_string()));
-                let copied = archive_qflux_results(stage, check.ok, &root, &cwd);
+                let copied = archive_qflux_results(stage, check.ok, &root, &cwd)?;
                 let archived = if copied.is_empty() {
                     String::new()
                 } else {
                     format!("\n已归档到 {DIR_RESULTS}/：{}", copied.join("、"))
                 };
-                return Ok(format!(
+                let message = format!(
                     "串行模式：qcore 已直接写出结果，无需 recombine.exe。求解核验：{}{}",
                     check.detail, archived
-                ));
+                );
+                return if check.ok {
+                    Ok(message)
+                } else {
+                    Err(anyhow::anyhow!(message))
+                };
             }
             _ => {}
         }
@@ -820,7 +1120,7 @@ fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
         QStage::Preprocess => ("前处理（uiToCore）", Stage::Preprocess),
         QStage::Partition => ("网格分区", Stage::Partition),
         QStage::Solve => ("QFLUX 求解", Stage::Solve),
-        QStage::Recombine => ("结果合并", Stage::Post),
+        QStage::Recombine => ("结果合并", Stage::Solve),
     };
     // 求解默认不限时（长时运算），其余阶段沿用通用命令超时
     let timeout_mins = if stage == QStage::Solve {
@@ -828,11 +1128,22 @@ fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
     } else {
         ctx.cfg.command_timeout_mins
     };
+    let outputs_before = crate::validation::snapshot(
+        &[cwd.join(adapters::CORE_SUBDIR).join("data"), cwd.clone()],
+        &["dat"],
+    );
+    if stage == QStage::Solve {
+        ctx.wf.solve_done = false;
+        ctx.wf.post_done = false;
+    }
     let mut rep = run_and_report(ctx, &spec, title, ui_stage, timeout_mins)?;
     let mut verified = true;
     if rep.ok {
         match stage {
             QStage::Preprocess => {
+                let memory =
+                    adapters::resolve_core_memory(&cwd.join(adapters::CORE_SUBDIR).join("case"))?;
+                crate::run_store::ready(&project, &cwd, &memory)?;
                 ctx.wf.stage = Stage::Preprocess;
             }
             QStage::Partition => {
@@ -840,21 +1151,41 @@ fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
             }
             QStage::Solve => {
                 // 退出码只说明进程结束；必须用残差与数据产物核验后才算完成
-                let check = verify_solve(&cwd, ctx.cfg.qflux.residual_tolerance);
+                let mut check = verify_solve(&cwd, ctx.cfg.qflux.residual_tolerance);
+                if check.ok {
+                    let fresh = final_field(&cwd).is_ok_and(|(_, path)| {
+                        crate::validation::changed(&path, &outputs_before).unwrap_or(false)
+                    }) && read_residuals(&result_data_dir(&cwd)).iter().all(|series| {
+                        crate::validation::changed(
+                            &result_data_dir(&cwd).join(&series.file),
+                            &outputs_before,
+                        )
+                        .unwrap_or(false)
+                    });
+                    if !fresh {
+                        check.ok = false;
+                        check
+                            .detail
+                            .push_str("；本次没有更新残差和完整末场，拒绝沿用旧结果");
+                    }
+                }
+                validate_final_field(ctx, &cwd, &mut check);
                 rep.content
                     .push_str(&format!("\n求解核验：{}", check.detail));
                 verified = apply_solve_check(&mut ctx.wf, &check);
             }
             QStage::Recombine => {
                 // 防止未收敛案例在单独执行 recombine 后绕过 solve 阶段的归档门禁。
-                let check = verify_solve(&cwd, ctx.cfg.qflux.residual_tolerance);
+                let mut check = verify_solve(&cwd, ctx.cfg.qflux.residual_tolerance);
+                validate_final_field(ctx, &cwd, &mut check);
                 rep.content
                     .push_str(&format!("\n合并后求解核验：{}", check.detail));
                 verified = check.ok;
                 if check.ok {
                     ctx.wf.solve_done = true;
-                    ctx.wf.post_done = true;
-                    ctx.wf.stage = Stage::Done;
+                    // 合并仍属求解环节；云图、统计与报告产出后再完成后处理。
+                    ctx.wf.post_done = false;
+                    ctx.wf.stage = Stage::Solve;
                 } else {
                     ctx.wf.solve_done = false;
                     ctx.wf.post_done = false;
@@ -868,7 +1199,7 @@ fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
         }
         let _ = (ctx.emit)(ToolEv::Stage(ctx.wf.stage.label().to_string()));
         // 求解 / 合并完成后，把结果文件复制到 04_results 作为交付物
-        let copied = archive_qflux_results(stage, verified, &root, &cwd);
+        let copied = archive_qflux_results(stage, verified, &root, &cwd)?;
         if !copied.is_empty() {
             let mut shown = copied.clone();
             shown.truncate(8);
@@ -888,7 +1219,8 @@ fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
         ctx.wf.stage = Stage::Failed;
         let _ = (ctx.emit)(ToolEv::Stage(ctx.wf.stage.label().to_string()));
     }
-    Ok(rep.content)
+    rep.ok &= verified;
+    rep.into_result()
 }
 
 fn tool_run_command(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
@@ -903,19 +1235,13 @@ fn tool_run_command(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
              列目录请改用 list_files，读取文件请改用 read_file。"
         );
     }
-    let mut parts: Vec<String> = args
+    // 旧字符串形式已由入口标准化；这里再次严格解析，不能静默丢弃错误类型。
+    let parts: Vec<String> = args
         .get("args")
-        .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|x| x.as_str().map(|s| s.to_string()))
-                .collect()
-        })
+        .map(|value| serde_json::from_value(value.clone()))
+        .transpose()
+        .context("args 必须是字符串数组")?
         .unwrap_or_default();
-    // 兼容模型把参数写成单个字符串的情况
-    if let Some(s) = args.get("args").and_then(|v| v.as_str()) {
-        parts = adapters::split_args(s);
-    }
     let cwd = match get_str(args, "cwd") {
         Some(p) => Some(resolve_path(ctx, &p)?),
         None => {
@@ -932,6 +1258,7 @@ fn tool_run_command(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
         args: parts,
         cwd,
         env: Vec::new(),
+        windows_raw_args: None,
     };
     // 通用命令（如直接跑 python 脚本）也要推进进度条：按程序/参数特征推断环节
     if let Some(st) = infer_stage(&spec.program, &spec.args) {
@@ -940,8 +1267,14 @@ fn tool_run_command(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
         }
     }
     let cur_stage = ctx.wf.stage;
-    let rep = run_and_report(ctx, &spec, "执行命令", cur_stage, ctx.cfg.command_timeout_mins)?;
-    Ok(rep.content)
+    let rep = run_and_report(
+        ctx,
+        &spec,
+        "执行命令",
+        cur_stage,
+        ctx.cfg.command_timeout_mins,
+    )?;
+    rep.into_result()
 }
 
 /// 按命令特征推断所处环节（用于 run_command，避免进度条长期停在「待开始」）
@@ -958,7 +1291,7 @@ fn infer_stage(program: &str, args: &[String]) -> Option<Stage> {
     } else if joined.contains("partition") {
         Stage::Partition
     } else if joined.contains("recombine") {
-        Stage::Post
+        Stage::Solve
     } else if joined.contains("mesh.py") || joined.contains("mesh.geo") {
         Stage::Mesh
     } else if joined.contains("solve.py") || joined.contains("qsolver") {
@@ -1062,7 +1395,17 @@ fn run_and_report(
                 let _ = writeln!(f, "{prefix}{line}");
             }
         },
-    )?;
+    );
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            let message = format!("启动/执行失败：{error:#}");
+            wf.end_step(idx, false, message.clone());
+            wf.stage = Stage::Failed;
+            emit(ToolEv::Stage(Stage::Failed.label().into()));
+            return Err(error.context(message));
+        }
+    };
 
     let ok = outcome.success;
     let code_text = if outcome.timed_out {
@@ -1078,7 +1421,8 @@ fn run_and_report(
     if outcome.timed_out {
         if let Some(step) = ctx.wf.steps.get_mut(idx) {
             step.status = StepStatus::Err;
-            step.note.push_str(&format!("；超时（{timeout_mins} 分钟）"));
+            step.note
+                .push_str(&format!("；超时（{timeout_mins} 分钟）"));
         }
     }
 
@@ -1107,6 +1451,10 @@ fn run_and_report(
         format!("共 {} 行", outcome.total_lines)
     );
     ctx.wf.end_step(idx, ok, note);
+    if !ok {
+        ctx.wf.stage = Stage::Failed;
+        (ctx.emit)(ToolEv::Stage(Stage::Failed.label().into()));
+    }
     Ok(RunReport { ok, content })
 }
 
@@ -1124,7 +1472,11 @@ fn apply_solve_check(wf: &mut Workflow, check: &SolveCheck) -> bool {
     if !check.ok {
         wf.post_done = false;
     }
-    wf.stage = if check.ok { Stage::Post } else { Stage::Failed };
+    wf.stage = if check.ok {
+        Stage::Solve
+    } else {
+        Stage::Failed
+    };
     if !check.ok {
         if let Some(step) = wf.steps.last_mut() {
             step.status = StepStatus::Err;
@@ -1248,8 +1600,7 @@ fn verify_solve(dir: &Path, tolerance: f64) -> SolveCheck {
         };
     }
     // 当前安装版把残差与数据写入 core/data；旧案例仍兼容工程根目录。
-    let data_dir = dir.join(adapters::CORE_SUBDIR).join("data");
-    let dirs = [data_dir, dir.to_path_buf()];
+    let dirs = [result_data_dir(dir)];
     let records = dirs
         .iter()
         .map(|candidate| read_residuals(candidate))
@@ -1296,7 +1647,7 @@ fn verify_solve(dir: &Path, tolerance: f64) -> SolveCheck {
     let bad = records
         .iter()
         .flat_map(|record| record.values.iter())
-        .any(|(_, value)| !value.is_finite());
+        .any(|(_, value)| !value.is_finite() || *value < 0.0);
     let max = records
         .iter()
         .flat_map(|record| record.values.iter())
@@ -1321,22 +1672,128 @@ fn verify_solve(dir: &Path, tolerance: f64) -> SolveCheck {
     if bad {
         return SolveCheck {
             ok: false,
-            detail: format!("残差出现 NaN/Inf 或非法数值：{summary}，本次不记为求解完成。"),
+            detail: format!("残差出现 NaN/Inf、负值或非法数值：{summary}，本次不记为求解完成。"),
         };
     }
-    let ok = max <= tolerance;
+    let mut ok = max <= tolerance;
+    let mut field_detail = String::new();
+    if ok {
+        match final_field(dir) {
+            Ok((iteration, path))
+                if records.iter().all(|record| record.iter == Some(iteration)) =>
+            {
+                field_detail = format!("；非初始化末场：{}（迭代 {}）", path.display(), iteration);
+            }
+            Ok((iteration, _)) => {
+                ok = false;
+                field_detail = format!("；残差与末场迭代 {iteration} 不一致，不能确认本轮结果");
+            }
+            Err(error) => {
+                ok = false;
+                field_detail = format!("；末场核验失败：{error:#}");
+            }
+        }
+    }
     SolveCheck {
         ok,
         detail: format!(
-            "检查 {} 个残差文件；最大残差 {max:.2e}（阈值 {tolerance:.1e}）：{summary} → {}",
+            "检查 {} 个残差文件；最大残差 {max:.2e}（阈值 {tolerance:.1e}）：{summary}{field_detail} → {}",
             records.len(),
             if ok {
-                "已收敛"
+                "残差及末场文件检查通过（守恒与物理精度另行验收）"
             } else {
                 "未达到收敛阈值"
             }
         ),
     }
+}
+
+fn result_data_dir(dir: &Path) -> PathBuf {
+    let data = dir.join(adapters::CORE_SUBDIR).join("data");
+    if data.is_dir() {
+        data
+    } else {
+        dir.to_path_buf()
+    }
+}
+
+/// 只有残差、末场迭代和官方独立回读均通过，才允许归档与完成标记。
+fn validate_final_field(ctx: &mut ToolCtx, dir: &Path, check: &mut SolveCheck) {
+    if !check.ok {
+        return;
+    }
+    let result = final_field(dir).and_then(|(_, path)| check_artifact(ctx, dir, &path, "field", 3));
+    match result {
+        Ok(report) => {
+            check.detail.push_str(&format!(
+                "；官方 API 场回读通过：{} 个网格区",
+                report["zones"].as_array().map_or(0, Vec::len)
+            ));
+            let limits = &report["native_residual_limits"];
+            for series in read_residuals(&result_data_dir(dir)) {
+                let region = series.file.strip_suffix("-Residual.dat").unwrap_or("");
+                for (name, value) in series.values {
+                    if let Some(limit) = limits
+                        .get(region)
+                        .and_then(|r| r.get(&name))
+                        .and_then(Value::as_f64)
+                    {
+                        if value > limit {
+                            check.ok = false;
+                            check.detail.push_str(&format!(
+                                "；工程实际门槛未满足：{region}/{name}={value:.3e} > {limit:.3e}"
+                            ));
+                        }
+                    }
+                }
+            }
+            check
+                .detail
+                .push_str(&format!("；工程实际逐方程门槛：{limits}"));
+        }
+        Err(error) => {
+            check.ok = false;
+            check
+                .detail
+                .push_str(&format!("；末场独立回读未通过：{error:#}"));
+        }
+    }
+}
+
+/// 仅接受同一数据目录下唯一的最新非初始化 DAT；禁止用残差表或初始场代替结果。
+fn final_field(dir: &Path) -> Result<(u64, PathBuf)> {
+    let data = result_data_dir(dir);
+    let mut fields = std::fs::read_dir(&data)?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter_map(|path| {
+            if !path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("dat"))
+            {
+                return None;
+            }
+            let iteration = path
+                .file_stem()?
+                .to_str()?
+                .rsplit('-')
+                .next()?
+                .parse::<u64>()
+                .ok()?;
+            if iteration == 0 || path.metadata().ok()?.len() == 0 {
+                return None;
+            }
+            Some((iteration, path))
+        })
+        .collect::<Vec<_>>();
+    fields.sort_by_key(|field| field.0);
+    let field = fields
+        .pop()
+        .context("缺少非初始化、非空的最终流场 <case>-<迭代>.dat")?;
+    if fields.last().is_some_and(|other| other.0 == field.0) {
+        bail!("存在同迭代的多个流场，来源不明确，请在隔离运行目录中重算");
+    }
+    Ok(field)
 }
 
 fn log_file_path(ctx: &ToolCtx) -> Option<PathBuf> {
@@ -1681,18 +2138,25 @@ mod tests {
         std::fs::write(data.join("demo-00005.dat"), b"flow field").unwrap();
 
         for stage in [QStage::Solve, QStage::Recombine] {
-            let copied = archive_qflux_results(stage, false, &root, &project);
+            let copied = archive_qflux_results(stage, false, &root, &project).unwrap();
             assert!(copied.is_empty());
             assert!(!root.join(DIR_RESULTS).exists());
         }
 
-        let copied = archive_qflux_results(QStage::Solve, true, &root, &project);
-        assert_eq!(copied, vec!["demo-00005.dat"]);
-        assert!(root.join(DIR_RESULTS).join("demo-00005.dat").is_file());
+        std::fs::write(
+            data.join("fluid-Residual.dat"),
+            "#iter continuity\n5 1e-7\n",
+        )
+        .unwrap();
+        let copied = archive_qflux_results(QStage::Solve, true, &root, &project).unwrap();
+        assert!(copied.iter().any(|path| path.ends_with("demo-00005.dat")));
+        assert!(copied
+            .iter()
+            .all(|path| root.join(DIR_RESULTS).join(path).is_file()));
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// 单核串行无需外部 partition/recombine 程序，但仍验收并归档结果。
+    /// 单核无需外部 partition/recombine；没有官方读取器时不能放行合成场。
     #[test]
     fn serial_qflux_skips_partition_and_recombine_commands() {
         let root = std::env::temp_dir().join(format!("qfa-serial-{}", std::process::id()));
@@ -1732,12 +2196,12 @@ mod tests {
         .unwrap();
         std::fs::write(data.join("SaveData-00001.dat"), b"field").unwrap();
         let recombine = execute("qflux_run", r#"{"stage":"recombine"}"#, &mut ctx);
-        assert!(recombine.ok, "{}", recombine.content);
+        assert!(!recombine.ok, "未配置独立读取器，不得将合成场判为已验收");
         assert!(recombine.content.contains("无需 recombine.exe"));
-        assert!(ctx.wf.solve_done && ctx.wf.post_done);
-        assert_eq!(ctx.wf.stage, Stage::Done);
-        assert!(root.join(DIR_RESULTS).join("SaveData-00001.dat").is_file());
-        assert!(root.join(DIR_RESULTS).join("fluid-Residual.dat").is_file());
+        assert!(!ctx.wf.solve_done);
+        assert!(!ctx.wf.post_done, "合并与残差核验不能代替出图/统计后处理");
+        assert_eq!(ctx.wf.stage, Stage::Failed);
+        assert!(!root.join(DIR_RESULTS).join("latest.json").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1879,7 +2343,8 @@ mod tests {
         let mut wf = Workflow::default();
         wf.reset(dir.to_string_lossy().to_string());
         let cancel = Arc::new(AtomicBool::new(false));
-        let exe = std::env::var("COMSPEC").unwrap_or_else(|_| "C:\\Windows\\System32\\cmd.exe".into());
+        let exe =
+            std::env::var("COMSPEC").unwrap_or_else(|_| "C:\\Windows\\System32\\cmd.exe".into());
         if !Path::new(&exe).exists() {
             return; // 非 Windows 环境跳过
         }
@@ -1899,19 +2364,23 @@ mod tests {
             cancel: &cancel,
             emit: &mut emit,
         };
-        let out = execute("run_geometry", r#"{"script":"01_geometry/geo.py"}"#, &mut ctx);
+        let out = execute(
+            "run_geometry",
+            r#"{"script":"01_geometry/geo.py"}"#,
+            &mut ctx,
+        );
         assert!(!out.ok);
         assert!(
-            out.content.contains("没有有效的几何文件"),
+            out.content.contains("本次未生成"),
             "应说明缺少产物，实际：{}",
             out.content
         );
         assert!(!ctx.wf.geometry_done, "无产物时不能标记几何完成");
     }
 
-    /// 存在非空 STEP：几何正常完成
+    /// 仅有旧 STEP，脚本不生成新文件时不能完成几何。
     #[test]
-    fn run_geometry_marks_done_with_step() {
+    fn run_geometry_rejects_stale_step() {
         let dir = std::env::temp_dir().join(format!("qfa-geo-step-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1920,7 +2389,8 @@ mod tests {
         let mut wf = Workflow::default();
         wf.reset(dir.to_string_lossy().to_string());
         let cancel = Arc::new(AtomicBool::new(false));
-        let exe = std::env::var("COMSPEC").unwrap_or_else(|_| "C:\\Windows\\System32\\cmd.exe".into());
+        let exe =
+            std::env::var("COMSPEC").unwrap_or_else(|_| "C:\\Windows\\System32\\cmd.exe".into());
         if !Path::new(&exe).exists() {
             return;
         }
@@ -1941,10 +2411,14 @@ mod tests {
             cancel: &cancel,
             emit: &mut emit,
         };
-        let out = execute("run_geometry", r#"{"script":"01_geometry/geo.py"}"#, &mut ctx);
-        assert!(out.ok, "实际：{}", out.content);
-        assert!(out.content.contains("几何产物"), "实际：{}", out.content);
-        assert!(ctx.wf.geometry_done);
+        let out = execute(
+            "run_geometry",
+            r#"{"script":"01_geometry/geo.py"}"#,
+            &mut ctx,
+        );
+        assert!(!out.ok, "实际：{}", out.content);
+        assert!(out.content.contains("本次未生成"), "实际：{}", out.content);
+        assert!(!ctx.wf.geometry_done);
     }
 
     /// run_command 对未列入白名单的程序返回可读拒绝，而不是执行
@@ -2062,6 +2536,11 @@ mod tests {
 
         let text = "#iter continuity U.x\n1 1.0 1.0\n2 3.0e-6 2.0e-6\n";
         std::fs::write(dir.join("fluid-Residual.dat"), text).unwrap();
+        std::fs::write(
+            dir.join("case-00002.dat"),
+            b"synthetic field for file/iteration gate",
+        )
+        .unwrap();
         let summary = verify_solve(&dir, 1e-4);
         assert!(summary.ok, "{}", summary.detail);
         let _ = std::fs::remove_dir_all(&dir);
@@ -2096,6 +2575,11 @@ mod tests {
                      1 0.0 1.0 1.0 1.0 7.5e-1 1.0 5.3e-2 5.3e1\n\
                      2 0.0 2.0e-6 3.0e-6 1.0e-6 4.0e-6 5.0e-6 6.5e-2 3.2e1\n";
         std::fs::write(data.join("fluid-Residual.dat"), text).unwrap();
+        std::fs::write(
+            data.join("case-00002.dat"),
+            b"synthetic field for file/iteration gate",
+        )
+        .unwrap();
         let summary = verify_solve(&dir, 1e-4);
         assert!(summary.ok, "{}", summary.detail);
         assert!(

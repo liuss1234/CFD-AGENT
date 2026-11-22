@@ -2,3 +2,15 @@
 /dist/
 *.log
 *.pdb
+
+# Python 验证脚本的本地缓存
+__pycache__/
+*.py[cod]
+
+# 本地凭证与运行配置；示例模板可单独提交。
+.env
+.env.*
+!.env.example
+/config.json
+/config.local.json
+/credentials.json

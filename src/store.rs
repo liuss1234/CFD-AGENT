@@ -91,8 +91,8 @@ pub fn prepare_case(base: &Path, name: &str) -> (PathBuf, bool) {
             let Some(dir_name) = path.file_name().map(|s| s.to_string_lossy().to_string()) else {
                 continue;
             };
-            let matched = dir_name == name
-                || (is_stamped(&dir_name) && display_name(&dir_name) == name);
+            let matched =
+                dir_name == name || (is_stamped(&dir_name) && display_name(&dir_name) == name);
             if !matched {
                 continue;
             }
@@ -237,7 +237,15 @@ pub fn scan_cases(workspace: &str) -> Vec<HistoryItem> {
         let first_user = msgs
             .iter()
             .find(|m| m.role == "user")
-            .map(|m| m.text.lines().next().unwrap_or("").chars().take(60).collect())
+            .map(|m| {
+                m.text
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .chars()
+                    .take(60)
+                    .collect()
+            })
             .unwrap_or_default();
         let turns = msgs.iter().filter(|m| m.role == "user").count();
         items.push(HistoryItem {
@@ -292,6 +300,7 @@ pub fn load_state_into(wf: &mut Workflow, root: &Path) {
             })
             .collect();
     }
+    crate::progress::repair_saved(wf, root);
 }
 
 /// 写入 case_state.json（规则提取，不调用模型）
@@ -327,7 +336,9 @@ pub fn write_state(
             .map(|s| s.to_string())
             .unwrap_or_default()
     };
-    let last_user = last_user.map(|s| s.to_string()).unwrap_or_else(|| keep("last_user"));
+    let last_user = last_user
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| keep("last_user"));
     let last_assistant = last_assistant
         .map(|s| s.to_string())
         .unwrap_or_else(|| keep("last_assistant"));
@@ -411,7 +422,10 @@ pub fn write_summary(root: &Path, wf: &Workflow) -> std::io::Result<()> {
         ("求解计算", wf.solve_done),
         ("后处理", wf.post_done),
     ] {
-        md.push_str(&format!("- {label}：{}\n", if done { "已完成" } else { "未完成" }));
+        md.push_str(&format!(
+            "- {label}：{}\n",
+            if done { "已完成" } else { "未完成" }
+        ));
     }
     md.push_str("\n## 关键步骤\n\n");
     if wf.steps.is_empty() {
@@ -464,7 +478,10 @@ mod tests {
         assert!(is_stamped("20261116-1530_cylinder"));
         assert!(!is_stamped("cylinder-2d"));
         assert_eq!(display_name("20261116-1530_cylinder"), "cylinder");
-        assert_eq!(stamp_of("20261116-1530_cylinder").as_deref(), Some("2026-11-16 15:30"));
+        assert_eq!(
+            stamp_of("20261116-1530_cylinder").as_deref(),
+            Some("2026-11-16 15:30")
+        );
     }
 
     #[test]

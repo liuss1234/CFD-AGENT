@@ -139,12 +139,22 @@ impl LlmConfig {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ToolPaths {
+    /// 显示原生执行窗口；关闭时继续走已有后台链路。
+    pub visualize: bool,
+    /// FreeCAD GUI 可执行文件，留空从 FreeCADCmd 同目录查找。
+    pub gui_exe: String,
+    /// Gmsh GUI 使用能导入 gmsh 且带 FLTK 的外部 Python，默认 python。
+    pub gui_python: String,
     /// 工具显示名（FreeCAD / SolidWorks / Gmsh / ICEM CFD ...）
     pub name: String,
     /// 可执行文件路径或 PATH 中的命令名
     pub exe: String,
     /// 参数模板，支持占位符
     pub args_template: String,
+    /// 外部产物校验器；留空时 FreeCAD 使用自身 CLI，Gmsh 使用 PATH 中的 python+gmsh API。
+    pub check_exe: String,
+    /// 自定义校验参数，可用 {script} {input} {report} {case_dir}；结果须遵守校验 JSON 契约。
+    pub check_args_template: String,
 }
 
 impl ToolPaths {
@@ -153,6 +163,7 @@ impl ToolPaths {
             name: "FreeCAD".into(),
             exe: "freecadcmd".into(),
             args_template: DEFAULT_GEOMETRY_ARGS.into(),
+            ..Default::default()
         }
     }
 
@@ -161,6 +172,7 @@ impl ToolPaths {
             name: "Gmsh".into(),
             exe: "gmsh".into(),
             args_template: DEFAULT_MESH_ARGS.into(),
+            ..Default::default()
         }
     }
 }
@@ -198,6 +210,10 @@ pub struct QFluxConfig {
     pub solve_timeout_mins: u64,
     /// MCP 控制类工具执行前，若检测到 QFLUX 宿主未运行，自动以 `QFLUX.exe --lc` 拉起宿主
     pub auto_host: bool,
+    /// 与 qfxPyApi ABI 匹配的外部 Python，用于独立读取末场；不在 Agent 内加载厂商 DLL。
+    pub check_exe: String,
+    /// 可选自定义场校验参数，默认执行内置的官方 API 调度脚本。
+    pub check_args_template: String,
 }
 
 impl Default for QFluxConfig {
@@ -216,6 +232,8 @@ impl Default for QFluxConfig {
             residual_tolerance: 1e-4,
             solve_timeout_mins: 0,
             auto_host: true,
+            check_exe: String::new(),
+            check_args_template: String::new(),
         }
     }
 }
@@ -362,6 +380,7 @@ impl Config {
              - QFLUX 根目录: {}\n\
              - QFLUX 命令: uiToCore={}, partition={}, qcore={}, recombine={}, mpi={}, 核数={}\n\
              - QFLUX 数据时刻: {}；最大残差阈值: {:.1e}\n\
+             - 结果场独立回读: {}\n\
              - 环境脚本: {}\n\
              - 工作目录: {}\n\
              - 交付目录: 01_geometry / 02_mesh / 03_project / 04_results\n\
@@ -382,6 +401,7 @@ impl Config {
             self.qflux.cores,
             self.qflux.data_time,
             self.qflux.residual_tolerance,
+            blank(&self.qflux.check_exe, "未配置（未回读时不会标记求解完成）"),
             blank(&self.qflux.env_script, "无"),
             self.workspace,
             if self.enabled_skills.is_empty() {

@@ -14,8 +14,14 @@ mod theme;
 use theme::{apply_style, setup_fonts};
 
 mod chat;
+mod queue;
+use queue::PendingMessage;
 mod settings;
 mod shell;
+#[cfg(test)]
+mod snapshot;
+#[cfg(test)]
+mod tests;
 mod widgets;
 use widgets::*;
 
@@ -32,8 +38,17 @@ use std::time::{Duration, Instant};
 // ---------------------------------------------------------------------------
 // 尺寸参数（统一调整）
 // ---------------------------------------------------------------------------
-const WIN_W: f32 = 440.0;
-const WIN_H: f32 = 690.0;
+pub(crate) const WIN_W: f32 = 560.0;
+pub(crate) const WIN_H: f32 = 780.0;
+pub(crate) const MIN_WIN_W: f32 = 440.0;
+pub(crate) const MIN_WIN_H: f32 = 600.0;
+/// 长输入在编辑器内部滚动，最多占用窗口高度的 22%。
+const INPUT_MIN_H: f32 = 58.0;
+const INPUT_MAX_H: f32 = 150.0;
+/// 输入区工具栏、边距与附件行的预留高度（逻辑像素）。
+const COMPOSER_CHROME_H: f32 = 108.0;
+const ATTACHMENT_ROW_H: f32 = 36.0;
+const UI_POLL_MS: u64 = 120;
 const COLLAPSED_W: f32 = 300.0;
 const COLLAPSED_H: f32 = 58.0;
 /// 窗口为直角，内部卡片统一 8px 圆角
@@ -129,6 +144,7 @@ impl Palette {
 enum View {
     Chat,
     History,
+    Results,
     Settings,
 }
 
@@ -149,13 +165,18 @@ enum PickMode {
 }
 
 enum Bubble {
+    /// 工具原生图片始终可见，不归入默认折叠的工具日志。
+    Artifact(PathBuf),
     /// 用户消息；`files` 为附件文件名（含截图）
     User {
         text: String,
         files: Vec<String>,
     },
     /// 助手文本；`process` 为真表示该段属于中间过程（推理/过渡语）
-    Assistant { text: String, process: bool },
+    Assistant {
+        text: String,
+        process: bool,
+    },
     Tool(ToolCard),
     Notice {
         text: String,
@@ -168,6 +189,7 @@ enum ToolStatus {
     Running,
     Ok,
     Err,
+    Interrupted,
 }
 
 struct ToolCard {
@@ -190,6 +212,10 @@ pub struct App {
     ev_rx: Receiver<AgentEv>,
     cancel: Arc<AtomicBool>,
     busy: bool,
+    pending: Vec<PendingMessage>,
+    queue_paused: bool,
+    preview_next: Option<bool>,
+    preview_state: Option<PathBuf>,
     stage: String,
     collapsed: bool,
     notice: Option<(String, Instant, bool)>,
@@ -202,7 +228,7 @@ pub struct App {
     attachments: Vec<PathBuf>,
     /// 已安装技能
     skills: Vec<skill::SkillMeta>,
-    /// 标题栏 Logo 纹理（assets/QFlux-AI-v6.png，解码失败时为 None）
+    /// 标题栏 Logo 纹理（assets/QFlux-AI-transparent.png，解码失败时为 None）
     logo: Option<egui::TextureHandle>,
     /// 用户头像纹理（assets/user.png，解码失败时回退到绘制剪影）
     user_icon: Option<egui::TextureHandle>,
@@ -212,8 +238,20 @@ pub struct App {
     key_visible: bool,
     /// 上一帧 Ctrl+V 是否处于按下（用于边沿触发）
     prev_ctrl_v: bool,
-    /// 输入区实测高度（按内容测量，避免附件/多行把对话区挤掉）
-    input_h: f32,
+    /// 展开窗口尺寸、输入焦点与返回最新消息的请求。
+    expanded_size: Vec2,
+    focus_input: bool,
+    scroll_to_latest: bool,
+    /// 本轮计时与停止反馈；不把「已请求停止」误显示为「已停止」。
+    turn_started: Option<Instant>,
+    stopping: bool,
+    completed_stages: [bool; 4],
+    /// 当前案例用于解析回答中的相对结果路径；查看历史时使用对应历史案例目录。
+    case_dir: Option<PathBuf>,
+    output_viewer: crate::markdown::Viewer,
+    result_files: Vec<PathBuf>,
+    /// 连接结果常驻设置页，避免浮层消失后找不到失败原因。
+    connection_result: Option<Result<String, String>>,
     /// 本轮各环节的最新结果（环节名, 是否成功），用于逐条展示与进度条着色
     stage_notes: Vec<(String, bool)>,
     /// 正在执行命令的最新一行输出（实时显示在「正在处理」下方）
@@ -229,6 +267,18 @@ pub struct App {
 }
 
 impl App {
+    /// 仅影响界面：处于某一阶段即表示前序环节已具备，实际产物校验由工作流独立负责。
+    fn display_completed_stages(&self) -> [bool; 4] {
+        let mut completed = self.completed_stages;
+        if self.stage == "已完成" {
+            return [true; 4];
+        }
+        if let Some(active) = stage_index(&self.stage) {
+            completed[..active].fill(true);
+        }
+        completed
+    }
+
     pub fn new(cc: &eframe::CreationContext<'_>, cfg: Config, warning: Option<String>) -> Self {
         setup_fonts(&cc.egui_ctx);
         let pal = Palette::of(cfg.theme);
@@ -238,13 +288,21 @@ impl App {
         let mut app = Self {
             draft: cfg.clone(),
             cfg,
-            view: if first_run { View::Settings } else { View::Chat },
+            view: if first_run {
+                View::Settings
+            } else {
+                View::Chat
+            },
             input: String::new(),
             bubbles: Vec::new(),
             cmd_tx,
             ev_rx,
             cancel,
             busy: false,
+            pending: Vec::new(),
+            queue_paused: false,
+            preview_next: None,
+            preview_state: None,
             stage: "待开始".into(),
             stage_notes: Vec::new(),
             live_log: String::new(),
@@ -259,7 +317,16 @@ impl App {
             ext_tab: ExtTab::Skills,
             key_visible: false,
             prev_ctrl_v: false,
-            input_h: 118.0,
+            expanded_size: Vec2::new(WIN_W, WIN_H),
+            focus_input: !first_run,
+            scroll_to_latest: true,
+            turn_started: None,
+            stopping: false,
+            completed_stages: [false; 4],
+            case_dir: None,
+            output_viewer: crate::markdown::Viewer::default(),
+            result_files: Vec::new(),
+            connection_result: None,
             attachments: Vec::new(),
             skills: skill::list(),
             history: Vec::new(),
@@ -282,17 +349,31 @@ impl App {
             match self.ev_rx.try_recv() {
                 Ok(ev) => self.on_event(ev),
                 Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => break,
+                Err(TryRecvError::Disconnected) => {
+                    if self.busy {
+                        self.busy = false;
+                        self.queue_paused = true;
+                        self.stopping = false;
+                        self.bubbles.push(Bubble::Notice {
+                            text: "执行线程已断开，请重新启动软件后重试。".into(),
+                            error: true,
+                        });
+                    }
+                    break;
+                }
             }
         }
+        self.dispatch_pending();
         if let Some(rx) = &self.test_rx {
             match rx.try_recv() {
                 Ok(Ok(msg)) => {
                     self.toast(format!("连接成功：{msg}"), false);
+                    self.connection_result = Some(Ok(msg));
                     self.test_rx = None;
                 }
                 Ok(Err(e)) => {
                     self.toast(format!("连接失败：{e}"), true);
+                    self.connection_result = Some(Err(e));
                     self.test_rx = None;
                 }
                 Err(TryRecvError::Empty) => {}
@@ -311,13 +392,52 @@ impl App {
 
     fn on_event(&mut self, ev: AgentEv) {
         match ev {
+            AgentEv::Artifact(path) => self.bubbles.push(Bubble::Artifact(path)),
             AgentEv::Busy(b) => {
                 if b && !self.busy {
                     // 新一轮开始：清空上一轮的环节状态
                     self.stage_notes.clear();
                     self.live_log.clear();
+                    self.turn_started = Some(Instant::now());
+                }
+                if !b {
+                    self.stopping = false;
                 }
                 self.busy = b
+            }
+            AgentEv::TurnFinished {
+                failed,
+                interrupted,
+            } => {
+                if failed && !interrupted {
+                    self.queue_paused = true;
+                }
+            }
+            AgentEv::QueueHold(reason) => {
+                self.queue_paused = true;
+                self.toast(reason, true);
+            }
+            AgentEv::Progress(completed) => self.completed_stages = completed,
+            AgentEv::CaseDir(path) => {
+                let next = if path.is_empty() {
+                    None
+                } else {
+                    Some(PathBuf::from(path))
+                };
+                if self.case_dir != next {
+                    if self.case_dir.is_none() {
+                        for message in &mut self.pending {
+                            if message.case_dir.is_none() {
+                                message.case_dir = next.clone();
+                            }
+                        }
+                    }
+                    self.case_dir = next;
+                    self.result_files.clear();
+                    if self.view == View::Results {
+                        self.refresh_results();
+                    }
+                }
             }
             AgentEv::Usage {
                 input,
@@ -329,15 +449,13 @@ impl App {
                 text: String::new(),
                 process: false,
             }),
-            AgentEv::Delta(d) => {
-                match self.bubbles.last_mut() {
-                    Some(Bubble::Assistant { text, .. }) => text.push_str(&d),
-                    _ => self.bubbles.push(Bubble::Assistant {
-                        text: d,
-                        process: false,
-                    }),
-                }
-            }
+            AgentEv::Delta(d) => match self.bubbles.last_mut() {
+                Some(Bubble::Assistant { text, .. }) => text.push_str(&d),
+                _ => self.bubbles.push(Bubble::Assistant {
+                    text: d,
+                    process: false,
+                }),
+            },
             AgentEv::AssistantEnd => {
                 let empty = matches!(
                     self.bubbles.last(),
@@ -348,6 +466,10 @@ impl App {
                 }
             }
             AgentEv::ToolStart { name, detail } => {
+                if matches!(name.as_str(), "run_geometry" | "run_mesh") {
+                    self.preview_state = None;
+                }
+                self.live_log.clear();
                 // 工具介入说明上一段模型文本只是过渡语，归入中间过程
                 if let Some(Bubble::Assistant { process, .. }) = self.bubbles.last_mut() {
                     *process = true;
@@ -362,6 +484,9 @@ impl App {
                 }));
             }
             AgentEv::ToolLog(line) => {
+                if let Some(path) = line.strip_prefix("[PREVIEW_STATE] ") {
+                    self.preview_state = Some(PathBuf::from(path.trim()));
+                }
                 self.live_log = line.trim().to_string();
                 for b in self.bubbles.iter_mut().rev() {
                     if let Bubble::Tool(card) = b {
@@ -379,7 +504,13 @@ impl App {
                 for b in self.bubbles.iter_mut().rev() {
                     if let Bubble::Tool(card) = b {
                         if card.status == ToolStatus::Running && card.name == name {
-                            card.status = if ok { ToolStatus::Ok } else { ToolStatus::Err };
+                            card.status = if ok {
+                                ToolStatus::Ok
+                            } else if self.stopping {
+                                ToolStatus::Interrupted
+                            } else {
+                                ToolStatus::Err
+                            };
                             card.summary = summary;
                             break;
                         }
@@ -434,16 +565,43 @@ impl App {
     // -----------------------------------------------------------------------
     fn send_input(&mut self) {
         let text = self.input.trim().to_string();
-        if (text.is_empty() && self.attachments.is_empty()) || self.busy {
+        if text.is_empty() && self.attachments.is_empty() {
             return;
         }
-        let files = std::mem::take(&mut self.attachments);
-        self.input.clear();
-        self.send_text(text, files);
+        // 只有成功入队后才清空草稿，线程断开时仍能复制或重发。
+        if self.send_text(text, self.attachments.clone()) {
+            self.attachments.clear();
+            self.input.clear();
+            self.focus_input = true;
+        }
+    }
+
+    /// 示例只填入草稿，已有内容保留；必须由用户再执行发送。
+    fn insert_example(&mut self, text: String) {
+        if !self.input.trim().is_empty() {
+            self.input.push('\n');
+        }
+        self.input.push_str(&text);
+        self.focus_input = true;
     }
 
     /// 发送消息；附件按图片/文件拆分后交给 Agent
-    fn send_text(&mut self, text: String, files: Vec<PathBuf>) {
+    fn send_text(&mut self, text: String, files: Vec<PathBuf>) -> bool {
+        if text.trim().is_empty() && files.is_empty() {
+            return false;
+        }
+        if self.busy || !self.pending.is_empty() {
+            return self.enqueue(text, files);
+        }
+        self.queue_paused = false;
+        self.dispatch_text(text, files, self.preview_next)
+    }
+
+    /// 单轮发送入口只供空闲执行器使用；附件和气泡在真正派发时建立。
+    fn dispatch_text(&mut self, text: String, files: Vec<PathBuf>, preview: Option<bool>) -> bool {
+        if self.busy {
+            return false;
+        }
         let names: Vec<String> = files
             .iter()
             .map(|p| {
@@ -452,18 +610,34 @@ impl App {
                     .unwrap_or_else(|| p.display().to_string())
             })
             .collect();
-        self.bubbles.push(Bubble::User {
-            text: text.clone(),
-            files: names,
-        });
-        let (images, docs): (Vec<PathBuf>, Vec<PathBuf>) = files
-            .into_iter()
-            .partition(|p| crate::media::is_image(p));
-        let _ = self.cmd_tx.send(AgentCmd::User {
-            text,
-            images,
-            files: docs,
-        });
+        let (images, docs): (Vec<PathBuf>, Vec<PathBuf>) =
+            files.into_iter().partition(|p| crate::media::is_image(p));
+        self.cancel.store(false, Ordering::SeqCst);
+        if self
+            .cmd_tx
+            .send(AgentCmd::User {
+                preview,
+                text: text.clone(),
+                images,
+                files: docs,
+            })
+            .is_err()
+        {
+            self.toast(
+                "发送失败：执行线程已断开，草稿已保留。请重新启动软件。".into(),
+                true,
+            );
+            return false;
+        }
+        self.bubbles.push(Bubble::User { text, files: names });
+        // 同一帧锁定发送，防止快速连点把请求重复排队。
+        self.busy = true;
+        self.stopping = false;
+        self.turn_started = Some(Instant::now());
+        self.stage_notes.clear();
+        self.live_log.clear();
+        self.scroll_to_latest = true;
+        true
     }
 
     /// 把剪贴板图片保存为临时 PNG 并加入附件
@@ -537,17 +711,34 @@ impl App {
     }
 
     fn stop(&mut self) {
+        if !self.busy || self.stopping {
+            return;
+        }
+        self.stopping = true;
+        self.queue_paused = true;
         self.cancel.store(true, Ordering::SeqCst);
-        self.toast("正在停止…".into(), false);
+        self.toast("正在停止，待发送消息将保留并暂停…".into(), false);
     }
 
     fn set_collapsed(&mut self, ctx: &egui::Context, collapsed: bool) {
+        if collapsed == self.collapsed {
+            return;
+        }
+        if collapsed {
+            self.expanded_size = ctx.input(|i| i.screen_rect().size());
+        }
         self.collapsed = collapsed;
         let size = if collapsed {
             Vec2::new(COLLAPSED_W, COLLAPSED_H)
         } else {
-            Vec2::new(WIN_W, WIN_H)
+            self.expanded_size
         };
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(if collapsed {
+            Vec2::new(COLLAPSED_W, COLLAPSED_H)
+        } else {
+            Vec2::new(MIN_WIN_W, MIN_WIN_H)
+        }));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(!collapsed));
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
     }
 
@@ -598,10 +789,7 @@ impl App {
                 }
                 self.toast(format!("已关联网格软件：{name}"), false);
             }
-            None => self.toast(
-                "未在该路径找到 Gmsh（gmsh.exe），请重新选择".into(),
-                true,
-            ),
+            None => self.toast("未在该路径找到 Gmsh（gmsh.exe），请重新选择".into(), true),
         }
     }
 
@@ -630,10 +818,14 @@ impl App {
                     self.draft.qflux.env_script = s.clone();
                 }
             }
-            self.toast(format!("已自动关联 QFLUX 命令：{}", names.join(" / ")), false);
+            self.toast(
+                format!("已自动关联 QFLUX 命令：{}", names.join(" / ")),
+                false,
+            );
         } else {
             self.toast(
-                "未在所选目录找到 QFLUX 可执行文件（uiToCore / partition / qcore / recombine）".into(),
+                "未在所选目录找到 QFLUX 可执行文件（uiToCore / partition / qcore / recombine）"
+                    .into(),
                 true,
             );
         }
@@ -672,50 +864,21 @@ impl eframe::App for App {
                 self.collapsed_ui(ui, ctx);
                 return;
             }
-            // 整窗空白区域均可拖动窗口：必须在标题栏和正文之前登记，
-            // 这样后绘制的控件（标签页、按钮、卡片、输入框）都盖在它上面，
-            // 点击一律优先给控件，只有真正的空白处才由它接管拖动。
-            let bg = ui.max_rect();
-            let bg_resp = ui.interact(
-                bg,
-                egui::Id::new("window-bg-drag"),
-                egui::Sense::click_and_drag(),
-            );
-            if bg_resp.hovered() && bg_resp.drag_started() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-            }
-
             self.title_bar(ui, ctx);
-            self.stage_bar(ui);
-            let (rect, _) = ui.allocate_exact_size(
-                Vec2::new(ui.available_width(), 1.0),
-                egui::Sense::hover(),
+            if self.view == View::Chat {
+                self.stage_bar(ui);
+            }
+            let (rect, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), egui::Sense::hover());
+            ui.painter().hline(
+                rect.x_range(),
+                rect.center().y,
+                Stroke::new(1.0_f32, pal.stroke),
             );
-            ui.painter()
-                .hline(rect.x_range(), rect.center().y, Stroke::new(1.0_f32, pal.stroke));
 
             match self.view {
                 View::Chat => {
-                    // 输入区高度取上一帧实测值：附件增删、换行都不会把对话区挤掉
-                    let avail = ui.available_height();
-                    let reserved = self.input_h.clamp(96.0, (avail - 80.0).max(96.0));
-                    let chat_h = (avail - reserved).max(80.0);
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(ui.available_width(), chat_h),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ScrollArea::vertical()
-                                .drag_to_scroll(false)
-                                .max_height(chat_h)
-                                .auto_shrink([false, false])
-                                .stick_to_bottom(true)
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    example = self.chat_ui(ui);
-                                });
-                        },
-                    );
-                    self.input_ui(ui, ctx);
+                    example = self.chat_panel(ui, ctx);
                 }
                 View::History => {
                     egui::Frame::default()
@@ -723,6 +886,11 @@ impl eframe::App for App {
                         .show(ui, |ui| {
                             self.history_ui(ui);
                         });
+                }
+                View::Results => {
+                    egui::Frame::NONE
+                        .inner_margin(Margin::symmetric(16, 8))
+                        .show(ui, |ui| self.results_ui(ui));
                 }
                 View::Settings => {
                     egui::Frame::default()
@@ -735,18 +903,30 @@ impl eframe::App for App {
         });
 
         if let Some(text) = example {
-            self.send_text(text, Vec::new());
+            self.insert_example(text);
+            ctx.request_repaint();
+        }
+
+        if !self.collapsed {
+            self.resize_grip(ctx);
         }
 
         self.notice_overlay(ctx);
+        if !self.collapsed {
+            self.output_viewer.show_preview(
+                ctx,
+                &crate::markdown::MdStyle {
+                    text: pal.text,
+                    muted: pal.muted,
+                    accent: pal.accent,
+                    code_bg: pal.input_bg,
+                    stroke: pal.stroke,
+                    size: 14.0,
+                },
+            );
+        }
 
-        if self.busy {
-            ctx.request_repaint_after(Duration::from_millis(120));
-        } else if self.notice.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(250));
-        }
-        if self.test_rx.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(200));
-        }
+        // mpsc 事件不会主动唤醒 egui：空闲时也定期拉取，首次发送与后台通知不再等鼠标移动。
+        ctx.request_repaint_after(Duration::from_millis(UI_POLL_MS));
     }
 }

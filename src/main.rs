@@ -1,6 +1,6 @@
 //! QFLUX 智能体 — 桌面悬浮窗入口
 //!
-//! 编译型实现：Rust + egui/eframe，单文件可执行程序，无运行时依赖（Windows 需 VC 运行库）。
+//! 编译型实现：Rust + egui/eframe，主程序为单文件；CFD 任务依赖外部 FreeCAD、Gmsh、QFlux 和相应运行时。
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -11,15 +11,30 @@ mod llm;
 mod markdown;
 mod mcp;
 mod media;
+mod preview;
 mod process;
+mod progress;
 mod prompt;
+mod run_store;
 mod skill;
 mod store;
 mod tools;
 mod ui;
+mod validation;
 mod workflow;
 
 fn main() -> eframe::Result<()> {
+    if let Some(path) = std::env::args_os()
+        .nth(1)
+        .filter(|arg| arg == "--preview-job")
+        .and_then(|_| std::env::args_os().nth(2))
+    {
+        let result = preview::run(std::path::Path::new(&path));
+        if let Err(error) = &result {
+            eprintln!("预览执行失败：{error:#}");
+        }
+        std::process::exit(if result.is_ok() { 0 } else { 1 });
+    }
     let (mut cfg, warning) = config::Config::load_or_default();
     // 首次启动时自动登记 QFLUX 安装目录内的 MCP 服务端
     if mcp::autodetect(&mut cfg).is_some() {
@@ -28,12 +43,12 @@ fn main() -> eframe::Result<()> {
     let always_on_top = cfg.always_on_top;
 
     let viewport = egui::ViewportBuilder::default()
-        .with_title("QFLUX 智能体")
-        .with_inner_size([440.0, 690.0])
-        .with_min_inner_size([300.0, 420.0])
+        .with_title("Agent")
+        .with_inner_size([ui::WIN_W, ui::WIN_H])
+        .with_min_inner_size([ui::MIN_WIN_W, ui::MIN_WIN_H])
         .with_decorations(false)
         .with_transparent(false)
-        .with_resizable(false)
+        .with_resizable(true)
         .with_window_level(if always_on_top {
             egui::WindowLevel::AlwaysOnTop
         } else {
@@ -49,7 +64,7 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "QFLUX 智能体",
+        "Agent",
         options,
         Box::new(move |cc| Ok(Box::new(ui::App::new(cc, cfg, warning)))),
     )

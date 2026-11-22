@@ -1,13 +1,13 @@
 //! 附件与多模态素材处理
 //!
 //! 提供免依赖的 Base64 编码、图片 Data URI 生成、按后缀判断文件类型，
-//! 以及内置应用图标（assets/QFlux-AI-v6.png）的解码与纹理上传。
+//! 以及内置透明应用图标的解码与纹理上传。
 
 use anyhow::{bail, Context, Result};
 use std::path::Path;
 
 /// 内置应用图标（编译期嵌入，不依赖外部文件）
-const LOGO_PNG: &[u8] = include_bytes!("../assets/QFlux-AI-v6.png");
+const LOGO_PNG: &[u8] = include_bytes!("../assets/QFlux-AI-transparent.png");
 
 /// 内置用户头像（人形剪影，透明底，编译期嵌入）
 const USER_PNG: &[u8] = include_bytes!("../assets/user.png");
@@ -160,6 +160,18 @@ pub fn is_text_like(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn application_icon_has_real_transparency_and_opaque_nodes() {
+        let (rgba, width, height) = icon_rgba().unwrap();
+        assert_eq!(rgba[3], 0);
+        assert_eq!(rgba[((width * height - 1) * 4 + 3) as usize], 0);
+        let transparent = rgba.chunks_exact(4).filter(|pixel| pixel[3] == 0).count();
+        assert!(transparent > (width * height) as usize / 2);
+        assert!(rgba
+            .chunks_exact(4)
+            .any(|pixel| pixel[0] > 245 && pixel[1] > 245 && pixel[2] > 245 && pixel[3] > 240));
+    }
 
     #[test]
     fn base64_basic() {

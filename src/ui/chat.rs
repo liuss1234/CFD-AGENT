@@ -2,8 +2,8 @@
 //!
 //! 拆分自 `ui.rs`，仅做位置搬移，行为保持不变。
 
-use super::*;
 use super::widgets::*;
+use super::*;
 
 impl App {
     pub(super) fn chat_ui(&mut self, ui: &mut Ui) -> Option<String> {
@@ -13,9 +13,15 @@ impl App {
         let show_all = self.cfg.show_process;
         let logo = self.logo.clone();
         let user_icon = self.user_icon.clone();
+        let bases: Vec<PathBuf> = self
+            .case_dir
+            .iter()
+            .cloned()
+            .chain(std::iter::once(PathBuf::from(&self.cfg.workspace)))
+            .collect();
 
         if self.bubbles.is_empty() {
-            ui.add_space(28.0);
+            ui.add_space(20.0);
             ui.vertical_centered(|ui| {
                 // 标志：圆角方块内三条流程条，暗示「流程编排」
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(52.0), egui::Sense::hover());
@@ -34,14 +40,14 @@ impl App {
                 }
                 ui.add_space(14.0);
                 ui.label(
-                    RichText::new("从一句话，到完整 CFD 结果")
+                    RichText::new("这次想完成哪一步？")
                         .size(17.0)
                         .strong()
                         .color(pal.text),
                 );
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("几何建模 → 网格划分 → 求解计算 → 后处理，全过程由智能体编排")
+                    RichText::new("可以从建模开始，也可以导入已有模型或网格继续。")
                         .size(11.0)
                         .color(pal.muted),
                 );
@@ -52,13 +58,15 @@ impl App {
             ui.horizontal(|ui| {
                 ui.add_space(2.0);
                 ui.label(
-                    RichText::new("快速开始")
+                    RichText::new("选择任务 · 点击填入，可编辑后发送")
                         .size(10.0)
                         .strong()
                         .color(pal.muted),
                 );
-                let (r, _) =
-                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), egui::Sense::hover());
+                let (r, _) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), 1.0),
+                    egui::Sense::hover(),
+                );
                 ui.painter()
                     .hline(r.x_range(), r.center().y, Stroke::new(1.0_f32, pal.stroke));
             });
@@ -97,16 +105,20 @@ impl App {
                                 .inner_margin(Margin::symmetric(6, 2))
                                 .show(ui, |ui| {
                                     ui.label(
-                                        RichText::new(tag)
-                                            .size(9.0)
-                                            .strong()
-                                            .color(pal.accent),
+                                        RichText::new(tag).size(9.0).strong().color(pal.accent),
                                     );
                                 });
                             ui.add_space(6.0);
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(text).size(11.5).color(pal.text),
+                                    RichText::new(match tag {
+                                        "几何" => "建立翼型几何，导出 STEP",
+                                        "网格" => "设置网格尺寸与边界层，检查网格质量",
+                                        "求解+后处理" => "配置边界条件，求解并检查收敛",
+                                        _ => "从圆柱绕流开始，体验完整流程",
+                                    })
+                                    .size(12.5)
+                                    .color(pal.text),
                                 )
                                 .wrap(),
                             );
@@ -120,7 +132,7 @@ impl App {
                 if resp.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
-                if resp.clicked() {
+                if resp.on_hover_text("仅填入输入框，不会立即执行").clicked() {
                     example = Some(text.to_string());
                 }
                 ui.add_space(7.0);
@@ -213,19 +225,37 @@ impl App {
             }
 
             let open = show_all || self.process_open.contains(&i);
+            self.output_viewer
+                .begin_document(ui.id().with(("conversation-turn", i)));
             for k in i..seg_end {
                 let is_last = k + 1 == len;
                 match &mut self.bubbles[k] {
+                    Bubble::Artifact(path) => {
+                        let st = crate::markdown::MdStyle {
+                            text: pal.text,
+                            muted: pal.muted,
+                            accent: pal.accent,
+                            code_bg: pal.input_bg,
+                            stroke: pal.stroke,
+                            size: 14.0,
+                        };
+                        ui.push_id(("artifact", k), |ui| {
+                            self.output_viewer.picture(
+                                ui,
+                                "工具结果图片",
+                                &path.to_string_lossy(),
+                                &bases,
+                                &st,
+                            )
+                        });
+                    }
                     Bubble::User { .. } => {}
                     Bubble::Assistant { text, process } => {
                         if *process && !open {
                             continue;
                         }
                         ui.add_space(7.0);
-                        let mut shown = text.clone();
-                        if busy && is_last {
-                            shown.push_str(" ▍");
-                        }
+                        let shown = text.clone();
                         // 助手回答按 Markdown 排版，不套重卡片（贴近 Codex / Trae 的对话区）
                         ui.horizontal_top(|ui| {
                             draw_avatar_logo(ui, &logo, pal);
@@ -241,23 +271,42 @@ impl App {
                                         accent: pal.accent,
                                         code_bg: pal.input_bg,
                                         stroke: pal.stroke,
-                                        size: 12.5,
+                                        size: 14.0,
                                     };
                                     // 必须改用纵向布局：外层是 horizontal_top，
                                     // 若沿用横向布局，后续段落会并排挤在右侧并被压成竖排单字。
                                     ui.with_layout(Layout::top_down(Align::Min), |ui| {
                                         ui.set_max_width(body_w);
-                                        crate::markdown::render(ui, &shown, &st);
+                                        ui.push_id(("answer", k), |ui| {
+                                            crate::markdown::render(
+                                                ui,
+                                                &shown,
+                                                &st,
+                                                &mut self.output_viewer,
+                                                &bases,
+                                            )
+                                        });
+                                        if !*process
+                                            && !(busy && is_last)
+                                            && !text.trim().is_empty()
+                                        {
+                                            if ui.small_button("复制回答").clicked() {
+                                                ui.ctx().copy_text(text.clone());
+                                            }
+                                        }
                                     });
                                 });
                         });
                     }
                     Bubble::Tool(card) => {
-                        if !open {
+                        // 失败入口始终可见，不能藏在默认折叠的中间过程中。
+                        if !open
+                            && !matches!(card.status, ToolStatus::Err | ToolStatus::Interrupted)
+                        {
                             continue;
                         }
                         ui.add_space(6.0);
-                        draw_tool_card(ui, card, pal);
+                        ui.push_id(("tool", k), |ui| draw_tool_card(ui, card, pal));
                     }
                     Bubble::Notice { text, error } => {
                         ui.add_space(6.0);
@@ -274,8 +323,11 @@ impl App {
                                         Vec2::new(14.0, 14.0),
                                         egui::Sense::hover(),
                                     );
-                                    ui.painter()
-                                        .circle_filled(r.center(), 6.0, color.gamma_multiply(0.16));
+                                    ui.painter().circle_filled(
+                                        r.center(),
+                                        6.0,
+                                        color.gamma_multiply(0.16),
+                                    );
                                     ui.painter().text(
                                         r.center(),
                                         Align2::CENTER_CENTER,
@@ -298,52 +350,6 @@ impl App {
             i = seg_end;
         }
 
-        if self.busy {
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.add_space(6.0);
-                let mut text = if self.stage.trim().is_empty() || self.stage == "待开始" {
-                    "正在处理…".to_string()
-                } else {
-                    format!("正在处理 · {}", self.stage)
-                };
-                // 累计用量与上下文占用：便于判断是否接近上下文上限
-                let (u_in, u_out, u_cached, ctx) = self.usage;
-                if u_in + u_out + u_cached > 0 {
-                    text.push_str(&format!(" · ↑{} ↓{}", u_in + u_cached, u_out));
-                }
-                if ctx > 0 {
-                    text.push_str(&format!(" · 上下文 {:.1}k 字", ctx as f64 / 1000.0));
-                }
-                ui.label(RichText::new(text).size(11.0).color(pal.muted));
-            });
-            // 最新一行命令输出（实时刷新，便于观察求解迭代等长任务）
-            if !self.live_log.is_empty() {
-                ui.horizontal(|ui| {
-                    ui.add_space(18.0);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(self.live_log.as_str())
-                                .size(10.0)
-                                .color(pal.muted),
-                        )
-                        .truncate(),
-                    );
-                });
-            }
-            // 环节级结果逐行展示：保持最新状态，成功的也保留
-            for (label, ok) in &self.stage_notes {
-                ui.horizontal(|ui| {
-                    ui.add_space(18.0);
-                    ui.label(
-                        RichText::new(format!("{} {}", label, if *ok { "成功" } else { "失败" }))
-                            .size(10.5)
-                            .color(if *ok { pal.ok } else { pal.err }),
-                    );
-                });
-            }
-        }
         ui.add_space(8.0);
         example
     }
@@ -376,7 +382,10 @@ impl App {
                         .add_enabled(
                             !busy,
                             egui::Button::new(
-                                RichText::new("继续对话").size(10.5).strong().color(pal.accent),
+                                RichText::new("继续对话")
+                                    .size(10.5)
+                                    .strong()
+                                    .color(pal.accent),
                             )
                             .fill(pal.accent_soft)
                             .stroke(Stroke::new(1.0_f32, pal.accent.gamma_multiply(0.45)))
@@ -406,7 +415,9 @@ impl App {
             if msgs.is_empty() {
                 ui.add_space(12.0);
                 ui.label(
-                    RichText::new("该案例暂无会话记录").size(11.0).color(pal.muted),
+                    RichText::new("该案例暂无会话记录")
+                        .size(11.0)
+                        .color(pal.muted),
                 );
             }
             ScrollArea::vertical()
@@ -415,7 +426,13 @@ impl App {
                 .drag_to_scroll(true)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    for m in &msgs {
+                    let mut turn = 0;
+                    for (message_index, m) in msgs.iter().enumerate() {
+                        if m.role == "user" {
+                            turn += 1;
+                        }
+                        self.output_viewer
+                            .begin_document(ui.id().with(("history-turn", turn)));
                         match m.role.as_str() {
                             "user" => {
                                 ui.add_space(8.0);
@@ -456,13 +473,21 @@ impl App {
                                     accent: pal.accent,
                                     code_bg: pal.input_bg,
                                     stroke: pal.stroke,
-                                    size: 11.5,
+                                    size: 14.0,
                                 };
                                 ui.horizontal_top(|ui| {
                                     ui.add_space(2.0);
                                     ui.with_layout(Layout::top_down(Align::Min), |ui| {
                                         ui.set_max_width(ui.available_width() - 4.0);
-                                        crate::markdown::render(ui, &m.text, &st);
+                                        ui.push_id(("history-answer", message_index), |ui| {
+                                            crate::markdown::render(
+                                                ui,
+                                                &m.text,
+                                                &st,
+                                                &mut self.output_viewer,
+                                                &[item.dir.clone()],
+                                            )
+                                        });
                                     });
                                 });
                             }
@@ -472,11 +497,7 @@ impl App {
                                 let color = if m.ok { pal.ok } else { pal.err };
                                 let time = m.ts.split(' ').nth(1).unwrap_or("");
                                 ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(time)
-                                            .size(8.5)
-                                            .color(pal.muted),
-                                    );
+                                    ui.label(RichText::new(time).size(8.5).color(pal.muted));
                                     ui.add(
                                         egui::Label::new(
                                             RichText::new(format!(
@@ -528,9 +549,11 @@ impl App {
                     );
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new("完成一次仿真对话后，案例目录下会生成 00_agent/session.jsonl")
-                            .size(10.0)
-                            .color(pal.muted),
+                        RichText::new(
+                            "完成一次仿真对话后，案例目录下会生成 00_agent/session.jsonl",
+                        )
+                        .size(10.0)
+                        .color(pal.muted),
                     );
                 });
                 return;
@@ -661,7 +684,11 @@ impl App {
                     name: m.name.clone(),
                     detail: String::new(),
                     logs: Vec::new(),
-                    status: if m.ok { ToolStatus::Ok } else { ToolStatus::Err },
+                    status: if m.ok {
+                        ToolStatus::Ok
+                    } else {
+                        ToolStatus::Err
+                    },
                     summary: m.summary.clone(),
                     expanded: false,
                 })),
@@ -669,9 +696,13 @@ impl App {
             })
             .collect();
         self.process_open.clear();
+        self.completed_stages = [false; 4];
+        self.scroll_to_latest = true;
+        self.focus_input = true;
         self.stage_notes.clear();
         self.live_log.clear();
         self.stage = item.stage.clone();
+        self.case_dir = Some(item.dir.clone());
         let case_dir = item.dir.display().to_string();
         let _ = self.cmd_tx.send(AgentCmd::Resume {
             case_dir,
@@ -683,82 +714,377 @@ impl App {
         self.toast(format!("已载入历史案例：{}", item.name), false);
     }
 
+    /// 汇总已归档结果，不要求模型先给出 Markdown 链接；限制文件数，避免大型场目录拖慢 UI。
+    pub(super) fn refresh_results(&mut self) {
+        self.result_files.clear();
+        let Some(case) = &self.case_dir else {
+            return;
+        };
+        let base = case.join("04_results");
+        let current = crate::run_store::latest_archive(&base);
+        let mut directories = vec![base.clone()];
+        if let Some(current) = &current {
+            directories.push(current.clone());
+        }
+        let mut visited = 0;
+        while let Some(directory) = directories.pop() {
+            visited += 1;
+            if visited > 64 || self.result_files.len() >= 200 {
+                break;
+            }
+            let Ok(entries) = std::fs::read_dir(directory) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                if kind.is_dir() {
+                    if current.is_some() && entry.path() == base.join("runs") {
+                        continue;
+                    }
+                    directories.push(entry.path());
+                } else if kind.is_file() {
+                    if current.is_some()
+                        && entry.path().parent() == Some(base.as_path())
+                        && entry.path().extension().is_some_and(|ext| {
+                            matches!(
+                                ext.to_string_lossy().to_lowercase().as_str(),
+                                "dat" | "res" | "out" | "chk"
+                            )
+                        })
+                    {
+                        continue;
+                    }
+                    self.result_files.push(entry.path());
+                }
+                if self.result_files.len() >= 200 {
+                    break;
+                }
+            }
+        }
+        self.result_files.sort_by_key(|path| {
+            (
+                current
+                    .as_ref()
+                    .map_or(true, |current| !path.starts_with(current)),
+                path.clone(),
+            )
+        });
+    }
+
+    pub(super) fn results_ui(&mut self, ui: &mut Ui) {
+        let pal = self.pal;
+        ui.horizontal(|ui| {
+            ui.heading("结果文件");
+            if ui.button("刷新").clicked() {
+                self.refresh_results();
+            }
+        });
+        let Some(case) = self.case_dir.clone() else {
+            ui.label("请先创建案例或从历史案例继续对话，之后可在这里查看结果。");
+            return;
+        };
+        ui.add(
+            egui::Label::new(
+                RichText::new(case.join("04_results").display().to_string())
+                    .size(11.0)
+                    .color(pal.muted),
+            )
+            .wrap()
+            .selectable(true),
+        );
+        ui.label(
+            RichText::new(format!(
+                "显示 {} 个文件（最多 200 个）；优先本次归档，其它后处理文件请核对来源。历史求解版本保留在 runs 目录。",
+                self.result_files.len()
+            ))
+            .size(11.0)
+            .color(pal.muted),
+        );
+        if self.result_files.is_empty() {
+            ui.label("尚无已归档结果。执行后处理后点击刷新；未通过验收的求解结果不会自动归档。");
+        }
+        let style = crate::markdown::MdStyle {
+            text: pal.text,
+            muted: pal.muted,
+            accent: pal.accent,
+            code_bg: pal.input_bg,
+            stroke: pal.stroke,
+            size: 14.0,
+        };
+        ScrollArea::vertical()
+            .id_salt("case-results")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for path in &self.result_files {
+                    ui.push_id(path, |ui| {
+                        egui::Frame::NONE
+                            .fill(pal.card)
+                            .stroke(Stroke::new(1.0_f32, pal.stroke))
+                            .corner_radius(8)
+                            .inner_margin(Margin::symmetric(12, 10))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                                self.output_viewer.begin_document(ui.id().with(path));
+                                if crate::media::is_image(path) {
+                                    self.output_viewer.picture(
+                                        ui,
+                                        &name,
+                                        &path.to_string_lossy(),
+                                        &[],
+                                        &style,
+                                    );
+                                } else {
+                                    self.output_viewer.link(
+                                        ui,
+                                        &name,
+                                        &path.to_string_lossy(),
+                                        &[],
+                                        &style,
+                                    );
+                                }
+                            });
+                        ui.add_space(6.0);
+                    });
+                }
+            });
+    }
+
+    /// 底部面板先布局，输入、附件增减都不再依赖上一帧估计高度。
+    pub(super) fn chat_panel(&mut self, ui: &mut Ui, ctx: &egui::Context) -> Option<String> {
+        let editor_h = self.editor_height(ui, ctx);
+        let composer_h = editor_h
+            + COMPOSER_CHROME_H
+            + 28.0
+            + if self.attachments.is_empty() {
+                0.0
+            } else {
+                ATTACHMENT_ROW_H
+            };
+        egui::TopBottomPanel::bottom("chat-composer")
+            .exact_height(composer_h)
+            .frame(egui::Frame::NONE.inner_margin(Margin::symmetric(12, 8)))
+            .show_inside(ui, |ui| self.input_ui(ui, ctx));
+        if !self.pending.is_empty() {
+            egui::TopBottomPanel::bottom("pending-panel")
+                .resizable(false)
+                .max_height(190.0)
+                .frame(egui::Frame::NONE.inner_margin(Margin::symmetric(12, 4)))
+                .show_inside(ui, |ui| self.queue_ui(ui));
+        }
+        if self.busy {
+            self.task_feedback(ui);
+        }
+        let jump = self.scroll_to_latest;
+        self.scroll_to_latest = false;
+        let mut example = None;
+        let output = ScrollArea::vertical()
+            .id_salt("conversation")
+            .drag_to_scroll(false)
+            .auto_shrink([false, false])
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                egui::Frame::NONE
+                    .inner_margin(Margin::symmetric(16, 4))
+                    .show(ui, |ui| {
+                        example = self.chat_ui(ui);
+                    });
+                if jump {
+                    ui.scroll_to_cursor(Some(Align::BOTTOM));
+                }
+            });
+        if output.content_size.y > output.inner_rect.height() + 12.0
+            && output.state.offset.y + output.inner_rect.height() < output.content_size.y - 24.0
+        {
+            // 用户回看历史时保持阅读位置；通过明确入口返回最新输出。
+            egui::Area::new(egui::Id::new("latest-message"))
+                .fixed_pos(egui::pos2(
+                    output.inner_rect.center().x - 46.0,
+                    output.inner_rect.bottom() - 36.0,
+                ))
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    if ui.button("回到最新消息").clicked() {
+                        self.scroll_to_latest = true;
+                    }
+                });
+        }
+        example
+    }
+
+    /// 按真实字体与可用宽度测量换行，不依赖上一帧面板高度，长输入首帧也不溢出。
+    fn editor_height(&self, ui: &Ui, ctx: &egui::Context) -> f32 {
+        let max_h =
+            (ctx.input(|i| i.screen_rect().height()) * 0.22).clamp(INPUT_MIN_H, INPUT_MAX_H);
+        let wrap_width = (ctx.input(|i| i.screen_rect().width()) - 72.0).max(200.0);
+        let height = ui.fonts(|fonts| {
+            fonts
+                .layout(
+                    self.input.clone(),
+                    FontId::proportional(13.0),
+                    self.pal.text,
+                    wrap_width,
+                )
+                .size()
+                .y
+        });
+        (height + 8.0).clamp(INPUT_MIN_H, max_h)
+    }
+
+    /// 任务反馈固定在消息滚动区上方，阅读旧消息时也能看到当前操作和停止状态。
+    fn task_feedback(&mut self, ui: &mut Ui) {
+        let pal = self.pal;
+        egui::Frame::NONE
+            .fill(pal.accent_soft)
+            .inner_margin(Margin::symmetric(16, 8))
+            .show(ui, |ui| {
+                let elapsed = self
+                    .turn_started
+                    .map(|t| t.elapsed().as_secs())
+                    .unwrap_or(0);
+                let current = self.bubbles.iter().rev().find_map(|b| match b {
+                    Bubble::Tool(card) if card.status == ToolStatus::Running => {
+                        Some(tool_title(&card.name))
+                    }
+                    _ => None,
+                });
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    let external_wait = self.stopping && self.bubbles.iter().rev().any(|bubble| matches!(bubble, Bubble::Tool(card) if card.status==ToolStatus::Running && card.name.starts_with("mcp__")));
+                    let label = if external_wait { "等待外部工具确认停止" } else if self.stopping {
+                        "正在停止，请稍候"
+                    } else {
+                        current.unwrap_or("正在生成回复")
+                    };
+                    ui.add_sized(
+                        [(ui.available_width() - 64.0).max(100.0), 24.0],
+                        egui::Label::new(RichText::new(label).size(12.0).color(pal.accent))
+                            .truncate(),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("{}:{:02}", elapsed / 60, elapsed % 60))
+                                .size(11.0)
+                                .color(pal.muted),
+                        );
+                    });
+                });
+                if current.is_some() && !self.live_log.is_empty() {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&self.live_log)
+                                .monospace()
+                                .size(11.0)
+                                .color(pal.muted),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(&self.live_log);
+                }
+            });
+    }
+
     pub(super) fn input_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let pal = self.pal;
         let mut do_send = false;
         let mut do_stop = false;
+        let mut do_insert = false;
+
         let mut model_changed = false;
-        // 本帧输入区起始位置，用于测量实际高度
-        let start_top = ui.cursor().top();
-
-        // 输入区顶部分隔线
-        let (line, _) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), egui::Sense::hover());
-        ui.painter()
-            .hline(line.x_range(), line.center().y, Stroke::new(1.0_f32, pal.stroke));
-        ui.add_space(9.0);
-
-        let active = !self.input.trim().is_empty() || !self.attachments.is_empty();
-        egui::Frame::default()
-            .fill(pal.card)
-            .stroke(Stroke::new(
-                1.0_f32,
-                if active {
-                    pal.accent.gamma_multiply(0.55)
+        // 模型与用量独立一行，给输入工具和主要操作留足空间。
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(!self.busy, |ui| {
+                if self.cfg.llm.provider == Provider::OpenAi {
+                    egui::ComboBox::from_id_salt("chat-model")
+                        .selected_text(self.cfg.llm.active_model())
+                        .width(160.0)
+                        .show_ui(ui, |ui| {
+                            for model in MODEL_PRESETS {
+                                if ui
+                                    .selectable_value(
+                                        &mut self.cfg.llm.model,
+                                        model.to_string(),
+                                        model,
+                                    )
+                                    .changed()
+                                {
+                                    model_changed = true;
+                                }
+                            }
+                        });
                 } else {
-                    pal.stroke
-                },
-            ))
-            .corner_radius(8)
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(self.cfg.llm.active_model())
+                                .size(11.0)
+                                .color(pal.muted),
+                        )
+                        .truncate(),
+                    );
+                }
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let (input, output, cached, _) = self.usage;
+                let usage = if input + output + cached > 0 {
+                    format!("输入 {} · 输出 {}", input + cached, output)
+                } else {
+                    "Enter 换行 · Ctrl+Enter 发送".into()
+                };
+                ui.add(
+                    egui::Label::new(RichText::new(usage).size(10.0).color(pal.muted)).truncate(),
+                );
+            });
+        });
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("preview-next")
+                .selected_text(match self.preview_next {
+                    None => "过程窗口：按设置",
+                    Some(true) => "过程窗口：本次打开",
+                    Some(false) => "过程窗口：本次关闭",
+                })
+                .width(160.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.preview_next, None, "按各工具设置");
+                    ui.selectable_value(&mut self.preview_next, Some(true), "本次打开");
+                    ui.selectable_value(&mut self.preview_next, Some(false), "本次关闭");
+                });
+            if let Some(state) = &self.preview_state {
+                if ui.small_button("查看工具窗口").clicked() {
+                    if let Err(error) = crate::preview::focus(state) {
+                        self.toast(error.to_string(), true);
+                    }
+                }
+            }
+        });
+        egui::Frame::NONE
+            .fill(pal.card)
+            .stroke(Stroke::new(1.0_f32, pal.stroke))
+            .corner_radius(10)
             .inner_margin(Margin::symmetric(12, 10))
-            .shadow(egui::epaint::Shadow {
-                offset: [0, 3],
-                blur: 14,
-                spread: 0,
-                color: Color32::from_black_alpha(if pal.dark { 64 } else { 18 }),
-            })
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-
-                // 待发送附件（图片用蓝色浅底，文件用中性底）
                 if !self.attachments.is_empty() {
-                    let names: Vec<String> = self
-                        .attachments
-                        .iter()
-                        .map(|p| {
-                            p.file_name()
-                                .map(|s| s.to_string_lossy().to_string())
-                                .unwrap_or_else(|| p.display().to_string())
-                        })
-                        .collect();
-                    let mut remove: Option<usize> = None;
-                    // 固定单行、超出后横向滚动：无论粘贴多少截图都不会撑高输入区
+                    let mut remove = None;
                     ScrollArea::horizontal()
-                        .max_height(26.0)
-                        .auto_shrink([false, false])
+                        .id_salt("pending-files")
+                        .max_height(30.0)
+                        .auto_shrink([false, true])
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                for (idx, name) in names.iter().enumerate() {
-                                    let is_img = crate::media::is_image(&self.attachments[idx]);
-                                    let (fill, fg) = if is_img {
-                                        (pal.accent_soft, pal.accent)
-                                    } else {
-                                        (pal.card_hover, pal.text)
-                                    };
-                                    let label = format!(
-                                        "{} {}   ×",
-                                        if is_img { "截图" } else { "文件" },
-                                        name
-                                    );
+                                for (idx, file) in self.attachments.iter().enumerate() {
+                                    let name =
+                                        file.file_name().unwrap_or_default().to_string_lossy();
+                                    let short = name.chars().take(24).collect::<String>();
                                     if ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new(label).size(9.5).color(fg),
-                                            )
-                                            .fill(fill)
-                                            .stroke(Stroke::new(1.0_f32, pal.stroke))
-                                            .corner_radius(20),
-                                        )
+                                        .button(format!(
+                                            "{}{}  ×",
+                                            short,
+                                            if name.chars().count() > 24 { "…" } else { "" }
+                                        ))
+                                        .on_hover_text(format!("{}\n点击移除附件", file.display()))
                                         .clicked()
                                     {
                                         remove = Some(idx);
@@ -766,53 +1092,53 @@ impl App {
                                 }
                             });
                         });
-                    if let Some(i) = remove {
-                        self.attachments.remove(i);
+                    if let Some(idx) = remove {
+                        self.attachments.remove(idx);
                     }
-                    ui.add_space(7.0);
                 }
-
-                // 固定 2 行高度：文本过长时在框内滚动，不再向上挤压对话区
-                let resp = ui.add_sized(
-                    [ui.available_width(), 44.0],
-                    TextEdit::multiline(&mut self.input)
-                        .desired_rows(2)
-                        .desired_width(f32::INFINITY)
-                        .hint_text(
-                            RichText::new("描述你的目标，支持 Ctrl+V 粘贴截图或附件")
-                                .color(hint_color(pal)),
-                        )
-                        .frame(false),
-                );
-                if resp.has_focus()
-                    && ctx.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.ctrl)
+                let input_id = egui::Id::new("message-input");
+                let focused = ctx.memory(|m| m.has_focus(input_id));
+                // 先消费快捷键，再渲染多行编辑器，避免 Ctrl+Enter 产生多余换行。
+                if focused
+                    && ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Enter))
                 {
                     do_send = true;
                 }
-                // Ctrl+V：egui-winit 会把该组合键转成粘贴事件并吞掉按键事件，只能用系统按键状态检测。
-                // 只在窗口处于前台时响应，并按 120ms 补采一帧，确保松手后能复位边沿状态。
-                let focused = ui.ctx().input(|i| i.focused);
-                let ctrl_v = focused && ctrl_v_down();
-                if ctrl_v && !self.prev_ctrl_v {
-                    self.paste_image_if_pure();
-                }
-                if ctrl_v || self.prev_ctrl_v {
-                    ui.ctx()
-                        .request_repaint_after(Duration::from_millis(120));
-                }
-                self.prev_ctrl_v = ctrl_v;
+                let max_h = self.editor_height(ui, ctx);
+                ScrollArea::vertical()
+                    .id_salt("message-editor")
+                    .max_height(max_h)
+                    .min_scrolled_height(max_h)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let resp = ui.add(
+                            TextEdit::multiline(&mut self.input)
+                                .id(input_id)
+                                .desired_rows(3)
+                                .desired_width(f32::INFINITY)
+                                .font(FontId::proportional(13.0))
+                                .hint_text(if self.busy {
+                                    "补充需求：发送可排队，点 ↪ 立即插入…"
+                                } else {
+                                    "描述目标，或拖入模型、网格与截图…"
+                                })
+                                .frame(false),
+                        );
+                        if self.focus_input {
+                            resp.request_focus();
+                            self.focus_input = false;
+                        }
+                        let ctrl_v = resp.has_focus() && ctx.input(|i| i.focused) && ctrl_v_down();
+                        if ctrl_v && !self.prev_ctrl_v {
+                            self.paste_image_if_pure();
+                        }
+                        self.prev_ctrl_v = ctrl_v;
+                    });
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    let chip = |ui: &mut Ui, text: &str| -> egui::Response {
-                        ui.add(
-                            egui::Button::new(RichText::new(text).size(10.0).color(pal.text))
-                                .fill(pal.card_hover)
-                                .stroke(Stroke::new(1.0_f32, pal.stroke))
-                                .corner_radius(8),
-                        )
-                    };
-                    if chip(ui, "＋ 附件")
-                        .on_hover_text("添加本地文件（图片会作为截图发送）")
+                    if ui
+                        .button("＋ 附件")
+                        .on_hover_text("添加模型、网格、截图或其他文件；也可拖入窗口")
                         .clicked()
                     {
                         if let Some(files) = rfd::FileDialog::new().pick_files() {
@@ -822,90 +1148,78 @@ impl App {
                     if shot_chip(ui, pal).on_hover_text("粘贴剪贴板截图").clicked() {
                         self.grab_clipboard();
                     }
-                    ui.label(RichText::new("Ctrl+Enter 发送").size(9.0).color(pal.muted));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let can_send = !self.busy
-                            && (!self.input.trim().is_empty() || !self.attachments.is_empty());
+                        let ready = !self.input.trim().is_empty() || !self.attachments.is_empty();
                         if ui
                             .add_enabled(
-                                can_send,
+                                ready,
                                 egui::Button::new(
-                                    RichText::new("发送").size(11.5).strong().color(pal.on_accent),
+                                    RichText::new(if self.busy || !self.pending.is_empty() {
+                                        "加入队列"
+                                    } else {
+                                        "发送"
+                                    })
+                                    .strong()
+                                    .color(pal.on_accent),
                                 )
                                 .fill(pal.accent)
-                                .corner_radius(18)
-                                .min_size(Vec2::new(56.0, 26.0)),
+                                .min_size(Vec2::new(72.0, 30.0)),
                             )
                             .clicked()
                         {
                             do_send = true;
                         }
-                        if self.busy {
+                        if self.busy || !self.pending.is_empty() || self.queue_paused {
                             if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new("停止").size(10.5).color(pal.err),
-                                    )
-                                    .fill(pal.card)
-                                    .stroke(Stroke::new(1.0_f32, pal.stroke))
-                                    .corner_radius(18),
+                                .add_enabled(
+                                    ready,
+                                    egui::Button::new("↪").min_size(Vec2::new(30.0, 30.0)),
                                 )
+                                .on_hover_text("立即插入：中断当前操作，按这条补充继续")
                                 .clicked()
                             {
-                                do_stop = true;
+                                do_insert = true;
                             }
                         }
-                        // 模型可直接在对话页切换（OpenAI 兼容取预设，Ollama 显示本地模型名）
-                        if self.cfg.llm.provider == Provider::OpenAi {
-                            egui::ComboBox::from_id_salt("chat-model")
-                                .selected_text(
-                                    RichText::new(self.cfg.llm.active_model())
-                                        .size(9.0)
-                                        .color(pal.muted),
+                        if self.busy
+                            && ui
+                                .add_enabled(
+                                    !self.stopping,
+                                    egui::Button::new(
+                                        RichText::new(if self.stopping {
+                                            "正在停止…"
+                                        } else {
+                                            "停止"
+                                        })
+                                        .color(pal.err),
+                                    )
+                                    .min_size(Vec2::new(46.0, 30.0)),
                                 )
-                                .width(104.0)
-                                .show_ui(ui, |ui| {
-                                    for m in MODEL_PRESETS {
-                                        if ui
-                                            .selectable_label(
-                                                self.cfg.llm.model == m,
-                                                RichText::new(m).size(10.0),
-                                            )
-                                            .clicked()
-                                        {
-                                            self.cfg.llm.model = m.to_string();
-                                            model_changed = true;
-                                        }
-                                    }
-                                });
-                        } else {
-                            egui::Frame::default()
-                                .fill(pal.card_hover)
-                                .corner_radius(8)
-                                .inner_margin(Margin::symmetric(8, 3))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new(self.cfg.llm.active_model())
-                                            .size(9.0)
-                                            .color(pal.muted),
-                                    );
-                                });
+                                .clicked()
+                        {
+                            do_stop = true;
                         }
                     });
                 });
             });
-        ui.add_space(9.0);
-        // 记录输入区实际高度，下一帧据此为对话区留出空间
-        let used = ui.cursor().top() - start_top;
-        if (used - self.input_h).abs() > 0.5 {
-            self.input_h = used;
-            ctx.request_repaint();
+        // 文件拖放只添加到草稿，不会触发执行；同一路径只添加一次。
+        for file in ctx.input(|i| i.raw.dropped_files.clone()) {
+            if let Some(path) = file.path {
+                if path.is_file() && !self.attachments.contains(&path) {
+                    self.attachments.push(path);
+                }
+            }
         }
         if model_changed {
-            let _ = self.cfg.save();
+            if let Err(e) = self.cfg.save() {
+                self.toast(format!("模型设置保存失败：{e}"), true);
+            }
             let _ = self.cmd_tx.send(AgentCmd::Config(self.cfg.clone()));
+            self.draft.llm.model = self.cfg.llm.model.clone();
         }
-        if do_send {
+        if do_insert {
+            self.insert_input();
+        } else if do_send {
             self.send_input();
         }
         if do_stop {

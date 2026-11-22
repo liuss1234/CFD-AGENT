@@ -22,7 +22,11 @@ pub(super) fn draw_avatar_user(ui: &mut Ui, pal: Palette, tex: &Option<egui::Tex
     }
     // 图片缺失时的兜底：浅色圆底 + 深色剪影
     let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(11), Color32::from_rgb(226, 232, 240));
+    p.rect_filled(
+        rect,
+        CornerRadius::same(11),
+        Color32::from_rgb(226, 232, 240),
+    );
     p.rect_stroke(
         rect,
         CornerRadius::same(11),
@@ -56,6 +60,7 @@ pub(super) fn draw_tool_card(ui: &mut Ui, card: &mut ToolCard, pal: Palette) {
         ToolStatus::Running => ("运行中", pal.warn),
         ToolStatus::Ok => ("完成", pal.ok),
         ToolStatus::Err => ("失败", pal.err),
+        ToolStatus::Interrupted => ("已中断", pal.warn),
     };
     let has_body = !card.logs.is_empty() || !card.summary.is_empty();
     egui::Frame::default()
@@ -76,21 +81,17 @@ pub(super) fn draw_tool_card(ui: &mut Ui, card: &mut ToolCard, pal: Palette) {
                             ui.allocate_exact_size(Vec2::splat(12.0), egui::Sense::hover());
                         ui.painter().circle_filled(r.center(), 4.0, color);
                     }
-                    ui.label(
-                        RichText::new(tool_title(&card.name))
-                            .size(11.5)
-                            .strong()
-                            .color(pal.text),
-                    );
-                    // 关键参数：单行省略，不再换行铺满卡片
-                    if !card.detail.is_empty() {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&card.detail).size(9.5).color(pal.muted),
-                            )
-                            .truncate(),
-                        );
-                    }
+                    ui.add_sized(
+                        [(ui.available_width() - 105.0).max(60.0), 22.0],
+                        egui::Label::new(
+                            RichText::new(tool_title(&card.name))
+                                .size(12.0)
+                                .strong()
+                                .color(pal.text),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(&card.name);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         egui::Frame::default()
                             .fill(color.gamma_multiply(0.14))
@@ -117,6 +118,13 @@ pub(super) fn draw_tool_card(ui: &mut Ui, card: &mut ToolCard, pal: Palette) {
                 card.expanded = !card.expanded;
             }
 
+            if !card.detail.is_empty() {
+                ui.add(
+                    egui::Label::new(RichText::new(&card.detail).size(11.0).color(pal.muted))
+                        .truncate(),
+                )
+                .on_hover_text(&card.detail);
+            }
             if card.expanded {
                 // 展开：命令行 + 最近日志，统一装进限高的等宽块
                 ui.add_space(4.0);
@@ -157,15 +165,14 @@ pub(super) fn draw_tool_card(ui: &mut Ui, card: &mut ToolCard, pal: Palette) {
                     });
             } else if let Some(line) = brief_summary(&card.summary) {
                 ui.add(
-                    egui::Label::new(RichText::new(line).size(10.0).color(pal.muted))
-                        .truncate(),
+                    egui::Label::new(RichText::new(line).size(10.0).color(pal.muted)).truncate(),
                 );
             }
         });
 }
 
 /// 工具名 → 用户可读的动作名
-fn tool_title(name: &str) -> &str {
+pub(super) fn tool_title(name: &str) -> &str {
     match name {
         "run_geometry" => "几何建模",
         "run_mesh" => "网格划分",
@@ -248,13 +255,17 @@ pub(super) fn section(ui: &mut Ui, title: &str, pal: Palette) {
     ui.add_space(10.0);
     ui.horizontal(|ui| {
         let (bar, _) = ui.allocate_exact_size(Vec2::new(3.0, 12.0), egui::Sense::hover());
-        ui.painter().rect_filled(bar, CornerRadius::same(2), pal.accent);
+        ui.painter()
+            .rect_filled(bar, CornerRadius::same(2), pal.accent);
         ui.add_space(2.0);
         ui.label(RichText::new(title).size(11.0).strong().color(pal.text));
         let remaining = ui.available_width();
         let (rect, _) = ui.allocate_exact_size(Vec2::new(remaining, 1.0), egui::Sense::hover());
-        ui.painter()
-            .hline(rect.x_range(), rect.center().y, Stroke::new(1.0_f32, pal.stroke));
+        ui.painter().hline(
+            rect.x_range(),
+            rect.center().y,
+            Stroke::new(1.0_f32, pal.stroke),
+        );
     });
     ui.add_space(3.0);
 }
@@ -262,12 +273,11 @@ pub(super) fn section(ui: &mut Ui, title: &str, pal: Palette) {
 /// 选项卡标签：选中项文字加深，下方画一条蓝色短线
 pub(super) fn tab_label(ui: &mut Ui, text: &str, active: bool, pal: Palette) -> bool {
     let resp = ui.add(
-        egui::Button::new(
-            RichText::new(text)
-                .size(11.5)
-                .strong()
-                .color(if active { pal.text } else { pal.muted }),
-        )
+        egui::Button::new(RichText::new(text).size(11.5).strong().color(if active {
+            pal.text
+        } else {
+            pal.muted
+        }))
         .fill(Color32::TRANSPARENT)
         .stroke(Stroke::NONE)
         .corner_radius(4)
@@ -281,7 +291,8 @@ pub(super) fn tab_label(ui: &mut Ui, text: &str, active: bool, pal: Palette) -> 
             Stroke::new(2.0_f32, pal.accent),
         );
     }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
 }
 
 /// 开启/关闭开关（清单式扩展列表右侧使用）
@@ -349,7 +360,13 @@ pub(super) fn hint_color(pal: Palette) -> Color32 {
 }
 
 /// 模型行：预设下拉 + 自定义输入，两者绑定同一字段
-pub(super) fn model_row(ui: &mut Ui, label: &str, value: &mut String, presets: &[&str], pal: Palette) {
+pub(super) fn model_row(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut String,
+    presets: &[&str],
+    pal: Palette,
+) {
     ui.horizontal(|ui| {
         ui.add_sized(
             [82.0, 20.0],
@@ -438,7 +455,13 @@ pub(super) fn labeled(ui: &mut Ui, label: &str, value: &mut String, hint: &str, 
 }
 
 /// 路径输入行：支持选文件 / 选目录；返回是否刚刚选择了新路径
-pub(super) fn path_row(ui: &mut Ui, label: &str, value: &mut String, mode: PickMode, pal: Palette) -> bool {
+pub(super) fn path_row(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut String,
+    mode: PickMode,
+    pal: Palette,
+) -> bool {
     let mut picked: Option<PathBuf> = None;
     ui.horizontal(|ui| {
         ui.add_sized(
@@ -485,8 +508,16 @@ pub(super) fn stage_index(label: &str) -> Option<usize> {
         "几何建模" | "几何" => Some(0),
         "网格划分" | "网格" => Some(1),
         // 前处理（qfx→case）、分区、求解都属于第 3 环节
-        "求解计算" | "求解" | "求解中" | "前处理" | "前处理（uiToCore）" | "分区"
-        | "QFLUX 分区" | "QFLUX 求解" | "结果合并" | "QFLUX 结果核验（串行）" => Some(2),
+        "求解计算"
+        | "求解"
+        | "求解中"
+        | "前处理"
+        | "前处理（uiToCore）"
+        | "分区"
+        | "QFLUX 分区"
+        | "QFLUX 求解"
+        | "结果合并"
+        | "QFLUX 结果核验（串行）" => Some(2),
         "后处理" | "已完成" => Some(3),
         _ => None,
     }

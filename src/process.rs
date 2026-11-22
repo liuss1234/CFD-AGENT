@@ -52,6 +52,8 @@ pub struct CmdSpec {
     pub args: Vec<String>,
     pub cwd: Option<PathBuf>,
     pub env: Vec<(String, String)>,
+    /// 仅由 Windows 环境脚本适配器生成，避免 cmd.exe 被 CRT 参数规则二次转义。
+    pub windows_raw_args: Option<String>,
 }
 
 /// 结束整个进程树（Windows 用 taskkill /T，其他平台结束根进程）
@@ -70,6 +72,10 @@ fn kill_tree(child: &mut std::process::Child) {
 
 #[cfg(not(windows))]
 fn kill_tree(child: &mut std::process::Child) {
+    // 每个任务独立进程组，只结束本次任务及其原生预览子进程。
+    unsafe {
+        libc::kill(-(child.id() as i32), libc::SIGKILL);
+    }
     let _ = child.kill();
 }
 
@@ -80,6 +86,7 @@ impl CmdSpec {
             args: Vec::new(),
             cwd: None,
             env: Vec::new(),
+            windows_raw_args: None,
         }
     }
 
@@ -128,8 +135,16 @@ pub fn run(
     mut on_line: impl FnMut(bool, &str),
 ) -> Result<Outcome> {
     let mut cmd = Command::new(&spec.program);
-    cmd.args(&spec.args)
-        .stdin(Stdio::null())
+    #[cfg(windows)]
+    if let Some(raw) = &spec.windows_raw_args {
+        use std::os::windows::process::CommandExt;
+        cmd.raw_arg(raw);
+    } else {
+        cmd.args(&spec.args);
+    }
+    #[cfg(not(windows))]
+    cmd.args(&spec.args);
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if let Some(cwd) = &spec.cwd {
@@ -146,6 +161,11 @@ pub fn run(
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     let mut child = cmd.spawn().with_context(|| {
         format!(
             "无法启动程序 `{}`。请检查可执行文件路径是否正确，或先在设置中配置。",
@@ -174,6 +194,9 @@ pub fn run(
     let mut total = 0usize;
     let mut cancelled = false;
     let mut timed_out = false;
+    // 输出管道的生命周期与进程独立：管道提前关闭后仍需轮询超时/取消。
+    let mut pipes_closed = false;
+    let mut exited = false;
     let mut last_data = Instant::now();
     let deadline = limits.timeout.map(|t| Instant::now() + t);
 
@@ -190,27 +213,35 @@ pub fn run(
             }
             Err(RecvTimeoutError::Timeout) => {
                 // 子进程已退出但管道长时间无数据，兜底退出，避免被孙进程占住管道
-                if code.is_some() && last_data.elapsed() > Duration::from_secs(3) {
+                if exited && last_data.elapsed() > Duration::from_secs(3) {
                     break;
                 }
             }
-            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Disconnected) => {
+                pipes_closed = true;
+                // 已断开的通道会立即返回，避免轮询期间空转占满 CPU。
+                std::thread::sleep(Duration::from_millis(40));
+            }
         }
 
         // 墙钟超时：结束整棵进程树并标记失败
-        if code.is_none() && !timed_out && deadline.map(|d| Instant::now() >= d).unwrap_or(false) {
+        if !exited && !timed_out && deadline.map(|d| Instant::now() >= d).unwrap_or(false) {
             timed_out = true;
             on_line(true, "已超过配置的执行时限，正在结束进程树");
             kill_tree(&mut child);
         }
-        if cancel.load(Ordering::Relaxed) && code.is_none() && !cancelled {
+        if cancel.load(Ordering::Relaxed) && !exited && !cancelled {
             cancelled = true;
             kill_tree(&mut child);
         }
-        if code.is_none() {
+        if !exited {
             if let Ok(Some(status)) = child.try_wait() {
                 code = status.code();
+                exited = true;
             }
+        }
+        if pipes_closed && exited {
+            break;
         }
     }
 

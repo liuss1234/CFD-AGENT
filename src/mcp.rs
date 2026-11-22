@@ -6,10 +6,12 @@
 use crate::config::McpServer;
 use crate::llm::ToolDef;
 use anyhow::{bail, Context, Result};
+use base64::Engine;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -18,6 +20,10 @@ use std::time::Duration;
 const REQUEST_TIMEOUT_SECS: u64 = 60;
 /// MCP 协议版本（客户端声明）
 const PROTOCOL_VERSION: &str = "2024-11-05";
+
+#[cfg(test)]
+#[path = "mcp_control_tests.rs"]
+mod control_tests;
 
 /// 自动登记本机 QFLUX 自带的 MCP 服务端（<QFLUX根目录>\qflux-mcp\qflux-mcp.exe）
 ///
@@ -173,7 +179,10 @@ impl McpClient {
 
     fn send(&self, msg: &Value) -> Result<()> {
         let text = serde_json::to_string(msg)?;
-        let mut stdin = self.stdin.lock().map_err(|_| anyhow::anyhow!("stdin 锁失败"))?;
+        let mut stdin = self
+            .stdin
+            .lock()
+            .map_err(|_| anyhow::anyhow!("stdin 锁失败"))?;
         stdin
             .write_all(text.as_bytes())
             .and_then(|_| stdin.write_all(b"\n"))
@@ -188,6 +197,18 @@ impl McpClient {
 
     /// 发送请求并等待同 id 的响应
     fn request(&self, method: &str, params: Value, timeout_secs: u64) -> Result<Value> {
+        self.request_controlled(method, params, timeout_secs, None)
+    }
+
+    /// 请求取消后仍等原调用返回，防止外部服务尚在执行时启动相冲突的新操作。
+    fn request_controlled(
+        &self,
+        method: &str,
+        params: Value,
+        timeout_secs: u64,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Value> {
+        let mut cancellation_sent = false;
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         self.send(&json!({
             "jsonrpc": "2.0",
@@ -197,13 +218,21 @@ impl McpClient {
         }))?;
 
         let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs.max(1));
-        let rx = self.rx.lock().map_err(|_| anyhow::anyhow!("stdout 锁失败"))?;
+        let rx = self
+            .rx
+            .lock()
+            .map_err(|_| anyhow::anyhow!("stdout 锁失败"))?;
         loop {
+            if !cancellation_sent && cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+                self.send(&json!({"jsonrpc":"2.0","method":"notifications/cancelled",
+                    "params":{"requestId":id,"reason":"用户要求中断并插入新指令"}}))?;
+                cancellation_sent = true;
+            }
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             if left.is_zero() {
                 bail!("MCP 服务器 {} 响应超时（{method}）", self.name);
             }
-            match rx.recv_timeout(left) {
+            match rx.recv_timeout(left.min(Duration::from_millis(100))) {
                 Ok(v) => {
                     if v.get("id").and_then(|x| x.as_u64()) != Some(id) {
                         continue; // 通知或其他请求的响应，忽略
@@ -222,9 +251,7 @@ impl McpClient {
                     }
                     return Ok(v.get("result").cloned().unwrap_or_else(|| json!({})));
                 }
-                Err(RecvTimeoutError::Timeout) => {
-                    bail!("MCP 服务器 {} 响应超时（{method}）", self.name);
-                }
+                Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => {
                     bail!("MCP 服务器 {} 已退出（{method}）", self.name);
                 }
@@ -233,7 +260,13 @@ impl McpClient {
     }
 
     /// 调用工具（full 为加前缀后的名字）
-    fn call(&self, full: &str, args_json: &str) -> Result<String> {
+    fn call_with_assets(
+        &self,
+        full: &str,
+        args_json: &str,
+        directory: Option<&Path>,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<(String, Vec<PathBuf>)> {
         let idx = self
             .defs
             .iter()
@@ -245,25 +278,29 @@ impl McpClient {
         } else {
             serde_json::from_str(args_json).unwrap_or_else(|_| json!({}))
         };
-        let result = self.request(
+        let result = self.request_controlled(
             "tools/call",
             json!({"name": origin, "arguments": arguments}),
             REQUEST_TIMEOUT_SECS,
+            cancel,
         )?;
 
-        let text = mcp_content_text(&result);
+        let (text, images) = mcp_content_text(&result, directory);
         let is_error = result
             .get("isError")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
         if is_error {
-            return Ok(format!("MCP 工具 {} 报告执行失败：\n{text}", origin));
+            bail!("MCP 工具 {} 报告执行失败：\n{text}", origin);
         }
-        Ok(if text.trim().is_empty() {
-            format!("MCP 工具 {origin} 已完成（无文本输出）")
-        } else {
-            text
-        })
+        Ok((
+            if text.trim().is_empty() {
+                format!("MCP 工具 {origin} 已完成（无文本输出）")
+            } else {
+                text
+            },
+            images,
+        ))
     }
 }
 
@@ -291,8 +328,9 @@ fn read_stdout(stdout: std::process::ChildStdout, tx: Sender<Value>) {
 }
 
 /// 提取 tools/call 结果中的文本（content 数组）
-fn mcp_content_text(result: &Value) -> String {
+fn mcp_content_text(result: &Value, directory: Option<&Path>) -> (String, Vec<PathBuf>) {
     let mut out = String::new();
+    let mut images = Vec::new();
     if let Some(items) = result.get("content").and_then(|c| c.as_array()) {
         for item in items {
             match item.get("type").and_then(|t| t.as_str()) {
@@ -302,6 +340,24 @@ fn mcp_content_text(result: &Value) -> String {
                             out.push('\n');
                         }
                         out.push_str(t);
+                    }
+                }
+                Some("image") if directory.is_some() && images.len() < 8 => {
+                    match save_mcp_image(item, directory.unwrap()) {
+                        Ok(path) => {
+                            out.push_str(&format!("\n![MCP 结果图片](<{}>)", path.display()));
+                            images.push(path);
+                        }
+                        Err(error) => out.push_str(&format!("\n图片保存失败：{error}")),
+                    }
+                }
+                Some("resource_link") => {
+                    if let Some(uri) = item.get("uri").and_then(Value::as_str) {
+                        let name = item
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("结果文件");
+                        out.push_str(&format!("\n[{name}](<{uri}>)"));
                     }
                 }
                 Some(other) => {
@@ -317,7 +373,7 @@ fn mcp_content_text(result: &Value) -> String {
     if out.trim().is_empty() {
         out = result.to_string();
     }
-    out
+    (out, images)
 }
 
 /// 工具名合法化（OpenAI Function Calling 允许字母数字/下划线/短横线）
@@ -391,11 +447,94 @@ impl McpRegistry {
 
     /// 按全名调用工具
     pub fn call(&self, full: &str, args_json: &str) -> Result<String> {
-        for c in &self.clients {
-            if c.defs.iter().any(|d| d.name == full) {
-                return c.call(full, args_json);
+        self.call_with_assets(full, args_json, None)
+            .map(|(text, _)| text)
+    }
+
+    /// 原生截图以图片文件交给 UI，不再丢弃为“image 内容”占位符。
+    pub fn call_with_assets(
+        &self,
+        full: &str,
+        args_json: &str,
+        directory: Option<&Path>,
+    ) -> Result<(String, Vec<PathBuf>)> {
+        self.call_with_assets_controlled(full, args_json, directory, None)
+    }
+
+    pub fn call_with_assets_controlled(
+        &self,
+        full: &str,
+        args_json: &str,
+        directory: Option<&Path>,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<(String, Vec<PathBuf>)> {
+        for client in &self.clients {
+            if client.defs.iter().any(|definition| definition.name == full) {
+                return client.call_with_assets(full, args_json, directory, cancel);
             }
         }
         bail!("没有 MCP 服务器提供工具：{full}")
+    }
+}
+
+/// 将标准 MCP 图片内容落盘，只接受受支持 MIME、限制大小且不覆盖已有文件。
+fn save_mcp_image(item: &Value, directory: &Path) -> Result<PathBuf> {
+    const MAX_BASE64: usize = 28 * 1024 * 1024;
+    static IMAGE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let extension = match item.get("mimeType").and_then(Value::as_str) {
+        Some("image/png") => "png",
+        Some("image/jpeg") => "jpg",
+        Some("image/webp") => "webp",
+        Some("image/gif") => "gif",
+        Some("image/bmp") => "bmp",
+        _ => bail!("不支持的图片类型"),
+    };
+    let data = item
+        .get("data")
+        .and_then(Value::as_str)
+        .context("图片缺少 base64 数据")?;
+    if data.len() > MAX_BASE64 {
+        bail!("MCP 图片超过预览大小限制");
+    }
+    let data = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .context("图片 base64 数据无效")?;
+    std::fs::create_dir_all(directory)?;
+    let name = format!(
+        "mcp-{}-{}.{extension}",
+        chrono::Local::now().format("%Y%m%d-%H%M%S%.3f"),
+        IMAGE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    );
+    let path = directory.join(name);
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
+    file.write_all(&data)?;
+    Ok(path)
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+    #[test]
+    fn mcp_images_become_real_files_and_markdown_links() {
+        let directory =
+            std::env::temp_dir().join(format!("agent-mcp-image-{}", std::process::id()));
+        let bytes = include_bytes!("../assets/user.png");
+        let result = json!({"content":[{"type":"text","text":"截图完成"},{"type":"image","mimeType":"image/png","data":base64::engine::general_purpose::STANDARD.encode(bytes)}]});
+        let (text, files) = mcp_content_text(&result, Some(&directory));
+        assert_eq!(files.len(), 1);
+        assert!(text.contains("![MCP 结果图片]"));
+        assert_eq!(std::fs::read(&files[0]).unwrap(), bytes);
+        std::fs::remove_file(&files[0]).unwrap();
+        std::fs::remove_dir(directory).unwrap();
+    }
+    #[test]
+    fn invalid_mcp_image_is_reported_without_losing_text() {
+        let result = json!({"content":[{"type":"text","text":"保留说明"},{"type":"image","mimeType":"image/png","data":"invalid!!"}]});
+        let (text, files) = mcp_content_text(&result, Some(&std::env::temp_dir()));
+        assert!(text.contains("保留说明") && text.contains("图片保存失败"));
+        assert!(files.is_empty());
     }
 }

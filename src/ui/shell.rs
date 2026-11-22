@@ -2,125 +2,147 @@
 //!
 //! 拆分自 `ui.rs`，仅做位置搬移，行为保持不变。
 
-use super::*;
 use super::widgets::*;
+use super::*;
 
 impl App {
+    /// 无边框窗口提供明确的右下角缩放手柄。
+    pub(super) fn resize_grip(&self, ctx: &egui::Context) {
+        let screen = ctx.input(|i| i.screen_rect());
+        egui::Area::new(egui::Id::new("window-resize"))
+            .fixed_pos(screen.right_bottom() - Vec2::splat(16.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                let (rect, response) =
+                    ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::drag());
+                for offset in [4.0, 8.0] {
+                    ui.painter().line_segment(
+                        [
+                            rect.right_bottom() - Vec2::new(offset + 2.0, 2.0),
+                            rect.right_bottom() - Vec2::new(2.0, offset + 2.0),
+                        ],
+                        Stroke::new(1.2_f32, self.pal.muted),
+                    );
+                }
+                if response.drag_started() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(
+                        egui::ResizeDirection::SouthEast,
+                    ));
+                }
+                response
+                    .on_hover_cursor(egui::CursorIcon::ResizeNwSe)
+                    .on_hover_text("拖动调整窗口大小");
+            });
+    }
+
     // -----------------------------------------------------------------------
     // 界面
     // -----------------------------------------------------------------------
     pub(super) fn title_bar(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let pal = self.pal;
         let width = ui.available_width();
-        const BAR_H: f32 = 46.0;
-        let full = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(width, BAR_H));
-        let mut pin_toggle = false;
-        let mut collapse_toggle = false;
-        let mut minimize = false;
-        let mut close = false;
-        let mut set_view: Option<View> = None;
-
-        ui.allocate_ui_with_layout(
-            Vec2::new(width, BAR_H),
-            Layout::left_to_right(Align::Center),
-            |ui| {
+        let mut set_view = None;
+        let mut collapse = false;
+        let mut pin = false;
+        // 窗口操作独占一行，导航不再和品牌、置顶、关闭争抢宽度。
+        let header = ui
+            .horizontal(|ui| {
+                ui.set_min_height(40.0);
                 ui.add_space(12.0);
-                // 品牌区单独布局：把默认 item_spacing 设为 2px，避免间距被默认值再次放大
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    // 品牌图标：优先使用 assets/QFlux-AI-v6.png，解码失败则回退到绘制的蓝色方块
-                    let (rect, _) =
-                        ui.allocate_exact_size(Vec2::splat(24.0), egui::Sense::hover());
-                    if let Some(tex) = &self.logo {
-                        ui.painter().image(
-                            tex.id(),
-                            rect,
-                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                            Color32::WHITE,
-                        );
-                    } else {
-                        ui.painter()
-                            .rect_filled(rect, CornerRadius::same(7), pal.accent);
-                        ui.painter().text(
-                            rect.center(),
-                            Align2::CENTER_CENTER,
-                            "Q",
-                            FontId::new(12.0, FontFamily::Proportional),
-                            pal.on_accent,
-                        );
-                    }
-                    // 标题只保留品牌名，给右侧导航留足宽度，避免「对话」压到文字
-                    ui.label(RichText::new("QAgent").size(13.5).strong().color(pal.text));
-                });
-                ui.add_space(6.0);
+                draw_avatar_logo(ui, &self.logo, pal);
+                ui.label(RichText::new("Agent").size(14.0).strong().color(pal.text));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(8.0);
-                    if icon_button(ui, "×", pal).clicked() {
-                        close = true;
+                    if icon_button(ui, "×", pal)
+                        .on_hover_text("关闭窗口")
+                        .clicked()
+                    {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
-                    if icon_button(ui, "—", pal).clicked() {
-                        minimize = true;
+                    if icon_button(ui, "—", pal).on_hover_text("最小化").clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                     }
-                    if chrome_button(ui, "收起", pal).clicked() {
-                        collapse_toggle = true;
-                    }
-                    let pin_label = if self.cfg.always_on_top { "置顶 开" } else { "置顶 关" };
-                    if chrome_button(ui, pin_label, pal).clicked() {
-                        pin_toggle = true;
-                    }
-                    // 竖分隔线
-                    let (r, _) =
-                        ui.allocate_exact_size(Vec2::new(9.0, 18.0), egui::Sense::hover());
-                    ui.painter()
-                        .vline(r.center().x, r.y_range().shrink(2.0), Stroke::new(1.0_f32, pal.stroke));
-                    if nav_seg(ui, "设置", self.view == View::Settings, pal) {
-                        set_view = Some(View::Settings);
-                    }
-                    if nav_seg(ui, "历史", self.view == View::History, pal) {
-                        set_view = Some(View::History);
-                    }
-                    if nav_seg(ui, "对话", self.view == View::Chat, pal) {
-                        set_view = Some(View::Chat);
-                    }
+                    collapse = chrome_button(ui, "收起", pal).clicked();
+                    pin = chrome_button(
+                        ui,
+                        if self.cfg.always_on_top {
+                            "置顶 开"
+                        } else {
+                            "置顶 关"
+                        },
+                        pal,
+                    )
+                    .on_hover_text("切换窗口是否始终置顶")
+                    .clicked();
                 });
-            },
+            })
+            .response
+            .rect;
+        // 仅标题左半区可拖动，正文选字或编辑输入时不会误拖窗口。
+        let drag_rect = egui::Rect::from_min_max(
+            header.min,
+            egui::pos2(header.left() + (width - 220.0).max(100.0), header.bottom()),
         );
-
-        // 拖拽区（避开右侧全部按钮与页签，否则「对话」会被拖拽层吃掉点击）
-        let drag_end_x = (full.max.x - 350.0).max(full.min.x + 40.0);
-        let drag_rect = egui::Rect::from_min_max(full.min, egui::pos2(drag_end_x, full.max.y));
-        let resp = ui.interact(drag_rect, ui.id().with("title-drag"), egui::Sense::click_and_drag());
+        let resp = ui.interact(
+            drag_rect,
+            ui.id().with("title-drag"),
+            egui::Sense::click_and_drag(),
+        );
         if resp.drag_started() {
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
         if resp.double_clicked() {
-            collapse_toggle = true;
+            collapse = true;
         }
-
-        if close {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
-        if minimize {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-        }
-        if pin_toggle {
+        if pin {
             self.cfg.always_on_top = !self.cfg.always_on_top;
             self.apply_on_top(ctx);
-            let _ = self.cfg.save();
+            if let Err(e) = self.cfg.save() {
+                self.toast(format!("置顶设置保存失败：{e}"), true);
+            }
         }
-        if collapse_toggle {
-            self.set_collapsed(ctx, !self.collapsed);
+        if collapse {
+            self.set_collapsed(ctx, true);
         }
+        ui.horizontal(|ui| {
+            ui.add_space(12.0);
+            for (view, label) in [
+                (View::Chat, "对话"),
+                (View::History, "历史案例"),
+                (View::Results, "结果文件"),
+                (View::Settings, "设置"),
+            ] {
+                if nav_seg(ui, label, self.view == view, pal) {
+                    set_view = Some(view);
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(12.0);
+                ui.label(
+                    RichText::new(if self.busy {
+                        "任务执行中"
+                    } else {
+                        "就绪"
+                    })
+                    .size(11.0)
+                    .color(if self.busy { pal.accent } else { pal.muted }),
+                );
+            });
+        });
+        ui.add_space(4.0);
         if let Some(target) = set_view {
             if target != self.view {
-                if target == View::Settings {
-                    self.draft = self.cfg.clone();
-                }
+                // 设置草稿在页签间保留；取消和保存才重置，避免误点导航丢失配置。
                 if target == View::History {
-                    // 每次进入历史页都重新扫描，避免看到过期的案例列表
                     self.history = crate::store::scan_cases(&self.cfg.workspace);
                     self.history_open = None;
                     self.history_msgs.clear();
+                }
+                if target == View::Chat {
+                    self.focus_input = true;
+                }
+                if target == View::Results {
+                    self.refresh_results();
                 }
                 self.view = target;
             }
@@ -166,17 +188,17 @@ impl App {
             .filter(|(_, ok)| !ok)
             .and_then(|(label, _)| stage_index(label));
         let width = ui.available_width();
-        let (rect, _) =
-            ui.allocate_exact_size(Vec2::new(width, 44.0), egui::Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 44.0), egui::Sense::hover());
         let painter = ui.painter();
         let pad = 14.0;
         let col_w = (width - pad * 2.0) / STEPS.len() as f32;
         let cy = rect.center().y;
         for (i, name) in STEPS.iter().enumerate() {
             let cx = rect.left() + pad + col_w * i as f32 + 9.0;
-            let done = active.map_or(false, |a| i < a);
-            let on = active == Some(i);
-            let label_color = if failed == Some(i) {
+            // 按用户确认的流程语义补齐前序阶段；不改求解验收与归档条件。
+            let done = self.display_completed_stages()[i];
+            let on = active == Some(i) && !done;
+            let label_color = if failed == Some(i) && !done {
                 pal.err
             } else if on || done {
                 pal.text
@@ -207,7 +229,7 @@ impl App {
                 }
             }
             let center = egui::pos2(cx, cy);
-            if failed == Some(i) {
+            if failed == Some(i) && !done {
                 // 当前环节最近一次执行失败：红色实心圈 + 感叹号
                 painter.circle_filled(center, 9.0, pal.err);
                 painter.text(
@@ -231,11 +253,17 @@ impl App {
                 painter.circle_filled(center, 9.0, pal.ok);
                 let s = Stroke::new(1.6_f32, Color32::WHITE);
                 painter.line_segment(
-                    [center + egui::vec2(-3.6, 0.2), center + egui::vec2(-1.0, 2.8)],
+                    [
+                        center + egui::vec2(-3.6, 0.2),
+                        center + egui::vec2(-1.0, 2.8),
+                    ],
                     s,
                 );
                 painter.line_segment(
-                    [center + egui::vec2(-1.0, 2.8), center + egui::vec2(3.8, -3.0)],
+                    [
+                        center + egui::vec2(-1.0, 2.8),
+                        center + egui::vec2(3.8, -3.0),
+                    ],
                     s,
                 );
             } else {
@@ -256,17 +284,17 @@ impl App {
         }
     }
 
-
     pub(super) fn notice_overlay(&self, ctx: &egui::Context) {
         let Some((text, _, error)) = &self.notice else {
             return;
         };
         let pal = self.pal;
         egui::Area::new(egui::Id::new("toast"))
-            .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -14.0))
+            .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -210.0))
             .order(egui::Order::Foreground)
             .interactable(false)
             .show(ctx, |ui| {
+                ui.set_max_width((ctx.input(|i| i.screen_rect().width()) - 32.0).max(240.0));
                 let color = if *error { pal.err } else { pal.ok };
                 egui::Frame::default()
                     .fill(pal.card)
@@ -286,11 +314,11 @@ impl App {
                             ui.painter().rect_filled(bar, CornerRadius::same(2), color);
                             ui.add_space(2.0);
                             ui.add(
-                                egui::Label::new(
-                                    RichText::new(text)
-                                        .size(11.0)
-                                        .color(if *error { pal.err } else { pal.text }),
-                                )
+                                egui::Label::new(RichText::new(text).size(11.0).color(if *error {
+                                    pal.err
+                                } else {
+                                    pal.text
+                                }))
                                 .wrap(),
                             );
                         });

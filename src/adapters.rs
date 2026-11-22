@@ -91,7 +91,7 @@ fn render_string(template: &str, vars: &[(&str, String)]) -> String {
 }
 
 /// 依据模板构造命令；若模板首项就是 exe，则作为程序名，否则程序固定为 exe
-fn spec_from_template(
+pub(crate) fn spec_from_template(
     exe: &str,
     template: &str,
     vars: &[(&str, String)],
@@ -113,6 +113,7 @@ fn spec_from_template(
         args: parts,
         cwd,
         env: Vec::new(),
+        windows_raw_args: None,
     }
 }
 
@@ -183,10 +184,24 @@ pub fn mesh_cmd(cfg: &Config, case_dir: &Path, input: &Path, output: &Path) -> R
     } else {
         cfg.mesh.args_template.as_str()
     };
+    // Windows Gmsh 的部分发行版不能读取 Unicode 绝对路径；在工作目录内使用等价相对路径。
+    let gmsh = Path::new(&exe)
+        .file_stem()
+        .is_some_and(|stem| stem.to_string_lossy().to_lowercase().contains("gmsh"));
+    let argument_path = |path: &Path| {
+        if cfg!(windows) && gmsh {
+            path.strip_prefix(case_dir)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            path.to_string_lossy().into_owned()
+        }
+    };
     let vars = vec![
         ("exe", exe.clone()),
-        ("input", input.to_string_lossy().to_string()),
-        ("output", output.to_string_lossy().to_string()),
+        ("input", argument_path(input)),
+        ("output", argument_path(output)),
         ("case_dir", case_dir.to_string_lossy().to_string()),
     ];
     let mut spec = spec_from_template(&exe, tpl, &vars, Some(case_dir.to_path_buf()));
@@ -389,22 +404,29 @@ pub fn resolve_qflux_exe(root: &str, name: &str) -> Result<String> {
 }
 
 /// 通过环境脚本（.bat/.sh）加载许可证与运行时环境后执行命令
-fn wrap_env_script(spec: CmdSpec, env_script: &str) -> CmdSpec {
+pub(crate) fn wrap_env_script(spec: CmdSpec, env_script: &str) -> CmdSpec {
     if env_script.is_empty() {
         return spec;
     }
+    #[cfg(windows)]
+    let quote = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+    #[cfg(not(windows))]
+    let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
     let args = spec
         .args
         .iter()
-        .map(|a| quote_win(a))
+        .map(|a| quote(a))
         .collect::<Vec<_>>()
         .join(" ");
-    let cmdline = format!("{} {}", quote_win(&spec.program), args);
+    let cmdline = format!("{} {}", quote(&spec.program), args);
 
     #[cfg(windows)]
     {
         let mut s = CmdSpec::new("cmd.exe");
-        s.args = vec!["/C".into(), format!("call \"{env_script}\" && {cmdline}")];
+        let command = format!("call {} && {cmdline}", quote(env_script));
+        // cmd /S /C 去除最外层引号；raw_arg 保留内部路径引号，关闭延迟变量展开。
+        s.windows_raw_args = Some(format!("/D /V:OFF /S /C \"{command}\""));
+        s.args = vec!["/D".into(), "/S".into(), "/C".into(), command];
         s.cwd = spec.cwd;
         s.env = spec.env;
         s
@@ -414,19 +436,11 @@ fn wrap_env_script(spec: CmdSpec, env_script: &str) -> CmdSpec {
         let mut s = CmdSpec::new("bash");
         s.args = vec![
             "-lc".into(),
-            format!("source \"{env_script}\" && {cmdline}"),
+            format!("source {} && {cmdline}", quote(env_script)),
         ];
         s.cwd = spec.cwd;
         s.env = spec.env;
         s
-    }
-}
-
-fn quote_win(s: &str) -> String {
-    if s.contains(' ') || s.contains('"') {
-        format!("\"{}\"", s.replace('"', "\\\""))
-    } else {
-        s.to_string()
     }
 }
 
