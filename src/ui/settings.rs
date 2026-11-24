@@ -11,6 +11,27 @@ impl App {
         let mut save = false;
         let mut back = false;
         let mut test = false;
+        let mut install = false;
+
+        // 技能安装任务在后台线程执行；回到设置页时收取结果并刷新列表
+        let job_result = self.skill_job.as_ref().map(|rx| rx.try_recv());
+        match job_result {
+            Some(Ok(Ok(name))) => {
+                self.skill_job = None;
+                self.skills = skill::list();
+                self.skill_install_input.clear();
+                self.toast(format!("技能已安装：{name}"), false);
+            }
+            Some(Ok(Err(e))) => {
+                self.skill_job = None;
+                self.toast(format!("技能安装失败：{e}"), true);
+            }
+            Some(Err(TryRecvError::Disconnected)) => {
+                self.skill_job = None;
+                self.toast("技能安装线程已退出".into(), true);
+            }
+            _ => {}
+        }
 
         // 顶部固定操作栏：保存/取消始终可见，不随长内容滚走
         ui.horizontal(|ui| {
@@ -393,6 +414,35 @@ impl App {
                                 .color(pal.muted),
                             );
                             ui.add_space(5.0);
+                            // 新增：从 GitHub 仓库安装技能（后台执行，不阻塞界面）
+                            let installing = self.skill_job.is_some();
+                            ui.horizontal(|ui| {
+                                let edit_w = (ui.available_width() - 64.0).max(120.0);
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.skill_install_input)
+                                        .hint_text("GitHub 技能仓库地址，如 https://github.com/owner/skill")
+                                        .desired_width(edit_w)
+                                        .font(FontId::proportional(11.0)),
+                                );
+                                if ui
+                                    .add_enabled(
+                                        !installing
+                                            && !self.skill_install_input.trim().is_empty(),
+                                        egui::Button::new(
+                                            RichText::new(if installing {
+                                                "安装中…"
+                                            } else {
+                                                "安装"
+                                            })
+                                            .size(11.0),
+                                        ),
+                                    )
+                                    .clicked()
+                                {
+                                    install = true;
+                                }
+                            });
+                            ui.add_space(6.0);
                             // 已启用但目录缺失的悬挂项：显式报出，避免只看到空白页签
                             let missing = skill::missing_enabled(&self.draft);
                             if !missing.is_empty() {
@@ -408,6 +458,10 @@ impl App {
                             }
                             let mut any = false;
                             let mut toggle_skill: Option<(String, bool)> = None;
+                            // 删除需要二次确认：第一次点 × 只进入确认态，不直接删目录
+                            let mut delete_skill: Option<String> = None;
+                            let mut confirm_delete: Option<String> = None;
+                            let mut cancel_confirm = false;
                             for meta in self.skills.clone() {
                                 any = true;
                                 let title = if meta.title.trim().is_empty() {
@@ -417,6 +471,8 @@ impl App {
                                 };
                                 let enabled =
                                     self.draft.enabled_skills.iter().any(|n| n == &meta.name);
+                                let confirming =
+                                    self.skill_delete_confirm.as_deref() == Some(meta.name.as_str());
                                 egui::Frame::default()
                                     .fill(pal.card)
                                     .stroke(Stroke::new(1.0_f32, pal.stroke))
@@ -434,6 +490,29 @@ impl App {
                                                     if switch(ui, enabled, pal).clicked() {
                                                         toggle_skill =
                                                             Some((meta.name.clone(), !enabled));
+                                                    }
+                                                    if confirming {
+                                                        if ui
+                                                            .add(egui::Button::new(
+                                                                RichText::new("确认删除")
+                                                                    .size(10.0)
+                                                                    .color(pal.err),
+                                                            ))
+                                                            .clicked()
+                                                        {
+                                                            delete_skill =
+                                                                Some(meta.name.clone());
+                                                        }
+                                                        if chrome_button(ui, "取消", pal)
+                                                            .clicked()
+                                                        {
+                                                            cancel_confirm = true;
+                                                        }
+                                                    } else if chrome_button(ui, "×", pal)
+                                                        .on_hover_text("删除该技能目录")
+                                                        .clicked()
+                                                    {
+                                                        confirm_delete = Some(meta.name.clone());
                                                     }
                                                 },
                                             );
@@ -474,6 +553,23 @@ impl App {
                                     }
                                 } else {
                                     self.draft.enabled_skills.retain(|x| x != &name);
+                                }
+                            }
+                            if cancel_confirm {
+                                self.skill_delete_confirm = None;
+                            }
+                            if let Some(name) = confirm_delete {
+                                self.skill_delete_confirm = Some(name);
+                            }
+                            if let Some(name) = delete_skill {
+                                match skill::remove(&name) {
+                                    Ok(()) => {
+                                        self.draft.enabled_skills.retain(|n| n != &name);
+                                        self.skill_delete_confirm = None;
+                                        self.skills = skill::list();
+                                        self.toast(format!("已删除技能：{name}"), false);
+                                    }
+                                    Err(e) => self.toast(format!("删除失败：{e:#}"), true),
                                 }
                             }
                         } else {
@@ -530,6 +626,16 @@ impl App {
                     });
             });
 
+        if install {
+            let url = self.skill_install_input.trim().to_string();
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.skill_job = Some(rx);
+            std::thread::spawn(move || {
+                let r = skill::install_github(&url).map_err(|e| format!("{e:#}"));
+                let _ = tx.send(r);
+            });
+            self.toast("正在安装技能…".into(), false);
+        }
         if test {
             self.connection_result = None;
             let cfg = self.draft.clone();

@@ -6,7 +6,7 @@
 
 use crate::adapters;
 use crate::agent::{self, AgentCmd, AgentEv};
-use crate::config::{Config, Provider, Theme, MODEL_PRESETS};
+use crate::config::{Config, ExecScope, Provider, Theme, MODEL_PRESETS};
 use crate::skill;
 
 /// 字体与全局样式（拆分到子模块）
@@ -232,6 +232,12 @@ pub struct App {
     attachments: Vec<PathBuf>,
     /// 已安装技能
     skills: Vec<skill::SkillMeta>,
+    /// 技能安装地址输入框（GitHub 仓库）
+    skill_install_input: String,
+    /// 后台安装任务：完成后在设置页刷新列表并提示
+    skill_job: Option<Receiver<Result<String, String>>>,
+    /// 待二次确认删除的技能名
+    skill_delete_confirm: Option<String>,
     /// 上一帧的页签：用于在进入设置页时重新扫描技能目录
     prev_view: View,
     /// 标题栏 Logo 纹理（assets/QFlux-AI-transparent.png，解码失败时为 None）
@@ -339,6 +345,9 @@ impl App {
             connection_result: None,
             attachments: Vec::new(),
             skills: skill::list(),
+            skill_install_input: String::new(),
+            skill_job: None,
+            skill_delete_confirm: None,
             prev_view: View::Chat,
             history: Vec::new(),
             history_archived: false,

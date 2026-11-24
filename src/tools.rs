@@ -4,7 +4,7 @@
 //! 所有文件读写限制在工作目录 / 案例目录 / 软件安装目录内。
 
 use crate::adapters::{self, QStage};
-use crate::config::Config;
+use crate::config::{Config, ExecScope};
 use crate::llm::ToolDef;
 use crate::process::CmdSpec;
 use crate::workflow::{Stage, StepStatus, Workflow};
@@ -1250,7 +1250,7 @@ fn tool_run_command(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
     let cwd = match get_str(args, "cwd") {
         Some(p) => Some(resolve_path(ctx, &p)?),
         None => {
-            let r = case_root(ctx);
+            let r = exec_root(ctx);
             if r.is_dir() {
                 Some(r)
             } else {
@@ -1825,6 +1825,19 @@ fn case_root(ctx: &ToolCtx) -> PathBuf {
     }
 }
 
+/// run_command 未指定 cwd 时的默认执行目录
+///
+/// 界面工具栏可切换「全局 / 工作目录」：全局固定用案例根目录，
+/// 工作目录则跟随当前案例（未创建案例时与全局一致）。
+fn exec_root(ctx: &ToolCtx) -> PathBuf {
+    match ctx.cfg.exec_scope {
+        ExecScope::Global if !ctx.cfg.workspace.trim().is_empty() => {
+            PathBuf::from(ctx.cfg.workspace.trim())
+        }
+        _ => case_root(ctx),
+    }
+}
+
 /// 按子目录优先级查找指定后缀的文件（先查子目录，再查案例根目录）
 fn find_first_in_dirs(root: &Path, dirs: &[&str], exts: &[&str]) -> Option<PathBuf> {
     for d in dirs {
@@ -2131,6 +2144,32 @@ mod tests {
         let mut wf = Workflow::default();
         wf.reset(dir.to_string_lossy().to_string());
         (cfg, wf, Arc::new(AtomicBool::new(false)))
+    }
+
+    /// 执行目录范围：全局固定在案例根目录，工作目录跟随当前案例
+    #[test]
+    fn exec_scope_switches_between_workspace_and_case() {
+        let root = std::env::temp_dir().join(format!("qfa-exec-{}", std::process::id()));
+        let case = root.join("case-a");
+        std::fs::create_dir_all(&case).unwrap();
+        let mut cfg = Config::default();
+        cfg.workspace = root.to_string_lossy().to_string();
+        let mut wf = Workflow::default();
+        wf.reset(case.to_string_lossy().to_string());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut emit = |_event: ToolEv| {};
+        let ctx = ToolCtx {
+            cfg: &mut cfg,
+            wf: &mut wf,
+            cancel: &cancel,
+            emit: &mut emit,
+        };
+
+        ctx.cfg.exec_scope = ExecScope::Case;
+        assert_eq!(exec_root(&ctx), case);
+        ctx.cfg.exec_scope = ExecScope::Global;
+        assert_eq!(exec_root(&ctx), root);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

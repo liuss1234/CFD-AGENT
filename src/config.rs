@@ -298,6 +298,29 @@ impl Default for McpServer {
 // ---------------------------------------------------------------------------
 // 顶层配置
 // ---------------------------------------------------------------------------
+/// 命令默认执行目录的范围
+///
+/// - `Case`：当前案例目录（未创建案例时回退到案例根目录）
+/// - `Global`：全局工作目录（即案例根目录，跨案例操作时使用）
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecScope {
+    /// 当前案例目录（默认）
+    #[default]
+    Case,
+    /// 全局工作目录
+    Global,
+}
+
+impl ExecScope {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Case => "当前案例目录",
+            Self::Global => "全局工作目录（案例根目录）",
+        }
+    }
+}
+
 /// 智能体全部可持久化配置
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -308,6 +331,8 @@ pub struct Config {
     pub qflux: QFluxConfig,
     /// 工作目录：案例都创建在这里
     pub workspace: String,
+    /// run_command 未指定 cwd 时的默认执行目录范围
+    pub exec_scope: ExecScope,
     /// 悬浮窗是否置顶
     pub always_on_top: bool,
     /// 界面风格（深色 / 亮色）
@@ -333,6 +358,7 @@ impl Default for Config {
             mesh: ToolPaths::mesh_default(),
             qflux: QFluxConfig::default(),
             workspace: default_workspace().to_string_lossy().to_string(),
+            exec_scope: ExecScope::default(),
             always_on_top: true,
             theme: DEFAULT_THEME,
             show_process: DEFAULT_SHOW_PROCESS,
@@ -495,6 +521,7 @@ impl Config {
              - 结果场独立回读: {}\n\
              - 环境脚本: {}\n\
              - 工作目录: {}\n\
+             - 命令默认执行目录: {}\n\
              - 交付目录: 01_geometry / 02_mesh / 03_project / 04_results\n\
              - 已启用技能: {}；已启用 MCP: {}",
             self.llm.provider.label(),
@@ -516,6 +543,7 @@ impl Config {
             blank(&self.qflux.check_exe, "未配置（未回读时不会标记求解完成）"),
             blank(&self.qflux.env_script, "无"),
             self.workspace,
+            self.exec_scope.label(),
             if self.enabled_skills.is_empty() {
                 "无".to_string()
             } else {

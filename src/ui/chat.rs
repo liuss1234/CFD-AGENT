@@ -1140,8 +1140,9 @@ impl App {
         let mut do_insert = false;
 
         let mut model_changed = false;
-        // 模型和过程窗口横向并排；窄窗口优先保留操作控件，右侧提示允许截断。
-        let selector_width = (ui.available_width() * 0.30).clamp(138.0, 160.0);
+        let mut scope_changed = false;
+        // 模型、过程窗口、执行目录三列并排；窄窗口优先保留操作控件，右侧提示允许截断。
+        let selector_width = (ui.available_width() * 0.25).clamp(110.0, 142.0);
         ui.horizontal(|ui| {
             ui.add_enabled_ui(!self.busy, |ui| {
                 if self.cfg.llm.provider == Provider::OpenAi {
@@ -1190,6 +1191,51 @@ impl App {
                         ui.selectable_value(&mut self.preview_next, Some(true), "本次打开");
                         ui.selectable_value(&mut self.preview_next, Some(false), "本次关闭");
                     });
+            });
+            // 执行目录范围：全局固定在案例根目录，工作目录跟随当前案例。
+            // 悬停显示真实执行路径，避免只凭文字猜测。
+            let scope_tip = match self.cfg.exec_scope {
+                ExecScope::Global => format!("命令在案例根目录执行：{}", self.cfg.workspace),
+                ExecScope::Case => self
+                    .case_dir
+                    .as_ref()
+                    .map(|p| format!("命令在当前案例目录执行：{}", p.display()))
+                    .unwrap_or_else(|| {
+                        format!("尚未创建案例，将在案例根目录执行：{}", self.cfg.workspace)
+                    }),
+            };
+            ui.add_enabled_ui(!self.busy, |ui| {
+                egui::ComboBox::from_id_salt("exec-scope")
+                    .selected_text(match self.cfg.exec_scope {
+                        ExecScope::Global => "目录：全局",
+                        ExecScope::Case => "目录：工作目录",
+                    })
+                    .width(selector_width)
+                    .truncate()
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_value(
+                                &mut self.cfg.exec_scope,
+                                ExecScope::Case,
+                                "工作目录（当前案例）",
+                            )
+                            .clicked()
+                        {
+                            scope_changed = true;
+                        }
+                        if ui
+                            .selectable_value(
+                                &mut self.cfg.exec_scope,
+                                ExecScope::Global,
+                                "全局（案例根目录）",
+                            )
+                            .clicked()
+                        {
+                            scope_changed = true;
+                        }
+                    })
+                    .response
+                    .on_hover_text(scope_tip);
             });
             if let Some(state) = &self.preview_state {
                 if ui.small_button("查看工具窗口").clicked() {
@@ -1371,12 +1417,13 @@ impl App {
                 }
             }
         }
-        if model_changed {
+        if model_changed || scope_changed {
             if let Err(e) = self.cfg.save() {
-                self.toast(format!("模型设置保存失败：{e}"), true);
+                self.toast(format!("设置保存失败：{e}"), true);
             }
             let _ = self.cmd_tx.send(AgentCmd::Config(self.cfg.clone()));
             self.draft.llm.model = self.cfg.llm.model.clone();
+            self.draft.exec_scope = self.cfg.exec_scope;
         }
         if do_insert {
             self.insert_input();
