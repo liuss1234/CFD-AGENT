@@ -86,14 +86,15 @@ impl Provider {
 }
 
 /// LLM 连接参数
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LlmConfig {
     /// 当前使用的后端
     pub provider: Provider,
     /// OpenAI 兼容接口 Base URL（需包含 /v1 等版本前缀）
     pub base_url: String,
-    /// API Key（DeepSeek 等）
+    /// Windows 的 Key 不序列化到配置；只由当前账户的系统凭据管理器持久化。
+    #[cfg_attr(windows, serde(skip_serializing))]
     pub api_key: String,
     /// OpenAI 兼容模型名
     pub model: String,
@@ -105,6 +106,30 @@ pub struct LlmConfig {
     pub ollama_model: String,
     /// 追加到系统提示词的个性化要求
     pub system_extra: String,
+}
+
+/// 调试配置时也不输出 API Key，避免错误日志意外携带凭证。
+impl std::fmt::Debug for LlmConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LlmConfig")
+            .field("provider", &self.provider)
+            .field("base_url", &self.base_url)
+            .field(
+                "api_key",
+                &if self.api_key.is_empty() {
+                    "<empty>"
+                } else {
+                    "<redacted>"
+                },
+            )
+            .field("model", &self.model)
+            .field("temperature", &self.temperature)
+            .field("ollama_base_url", &self.ollama_base_url)
+            .field("ollama_model", &self.ollama_model)
+            .field("system_extra", &self.system_extra)
+            .finish()
+    }
 }
 
 impl Default for LlmConfig {
@@ -335,7 +360,19 @@ impl Config {
 
     /// 读取配置；文件缺失或损坏时回退默认值，并返回提示信息
     pub fn load_or_default() -> (Self, Option<String>) {
-        let path = Self::path();
+        #[cfg(windows)]
+        {
+            return Self::load_with_keys(
+                &Self::path(),
+                &crate::credentials::WindowsKeys::default(),
+            );
+        }
+        #[cfg(not(windows))]
+        Self::load_from_path(&Self::path())
+    }
+
+    /// 独立路径入口便于在临时用户配置中测试，不修改进程环境或真实配置。
+    fn load_from_path(path: &std::path::Path) -> (Self, Option<String>) {
         if !path.is_file() {
             return (Self::default(), None);
         }
@@ -356,13 +393,88 @@ impl Config {
 
     /// 写入配置文件
     pub fn save(&self) -> Result<()> {
-        let path = Self::path();
+        #[cfg(windows)]
+        {
+            return self.save_with_keys(&Self::path(), &crate::credentials::WindowsKeys::default());
+        }
+        #[cfg(not(windows))]
+        self.save_to_path(&Self::path())
+    }
+
+    fn save_to_path(&self, path: &std::path::Path) -> Result<()> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)
                 .with_context(|| format!("无法创建配置目录: {}", dir.display()))?;
         }
-        let text = serde_json::to_string_pretty(self)?;
-        std::fs::write(&path, text).with_context(|| format!("写入配置失败: {}", path.display()))?;
+        crate::run_store::write_json(path, &serde_json::to_value(self)?)
+            .with_context(|| format!("写入配置失败: {}", path.display()))
+    }
+
+    /// 旧版明文 Key 没有来源证明，不自动导入。仅加载本机、当前账户、当前接口的凭据。
+    #[cfg(windows)]
+    fn load_with_keys(
+        path: &std::path::Path,
+        keys: &impl crate::credentials::KeyStore,
+    ) -> (Self, Option<String>) {
+        let (mut cfg, warning) = Self::load_from_path(path);
+        if warning.is_some() || !path.is_file() {
+            return (cfg, warning);
+        }
+        let legacy = !cfg.llm.api_key.is_empty();
+        cfg.llm.api_key.clear();
+        let mut warnings = Vec::new();
+        if legacy {
+            warnings.push("旧配置中的明文 API Key 已忽略，不会自动沿用；请在这台电脑重新填写并保存自己的 Key。".into());
+            // 只移除旧 Key，保留未知扩展字段；写入失败时仍不把该 Key 交给模型。
+            let scrub = (|| -> Result<()> {
+                let mut value: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
+                if let Some(llm) = value
+                    .get_mut("llm")
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    llm.remove("api_key");
+                }
+                crate::run_store::write_json(path, &value)
+            })();
+            if scrub.is_err() {
+                warnings.push(
+                    "旧配置暂时不可写，明文清理未完成；该 Key 仍不会被加载，请保存设置后重试。"
+                        .into(),
+                );
+            }
+        }
+        match keys.read(&cfg.llm.base_url) {
+            Ok(Some(value)) => cfg.llm.api_key = value,
+            Ok(None) => {}
+            Err(error) => warnings.push(format!("本机凭据读取失败，Key 保持为空：{error:#}")),
+        }
+        (
+            cfg,
+            if warnings.is_empty() {
+                None
+            } else {
+                Some(warnings.join("\n"))
+            },
+        )
+    }
+
+    /// 系统凭据写入失败不降级明文；配置写入失败时回滚已更新的凭据。
+    #[cfg(windows)]
+    fn save_with_keys(
+        &self,
+        path: &std::path::Path,
+        keys: &impl crate::credentials::KeyStore,
+    ) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let previous = keys.read(&self.llm.base_url)?;
+        keys.write(&self.llm.base_url, &self.llm.api_key)?;
+        if let Err(error) = self.save_to_path(path) {
+            keys.write(&self.llm.base_url, previous.as_deref().unwrap_or(""))
+                .context("配置保存失败，凭据回滚也未完成，请重新保存设置")?;
+            return Err(error);
+        }
         Ok(())
     }
 
@@ -477,3 +589,7 @@ mod tests {
         assert_eq!(cfg.geometry.name, "FreeCAD");
     }
 }
+
+#[cfg(all(test, windows))]
+#[path = "config_credentials_tests.rs"]
+mod credential_tests;

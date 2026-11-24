@@ -8,6 +8,8 @@ mod adapters;
 mod agent;
 mod case_history;
 mod config;
+#[cfg(windows)]
+mod credentials;
 mod llm;
 mod markdown;
 mod mcp;
@@ -37,6 +39,23 @@ fn main() -> eframe::Result<()> {
         std::process::exit(if result.is_ok() { 0 } else { 1 });
     }
     let (mut cfg, warning) = config::Config::load_or_default();
+    // 分发验收入口：走与 GUI 相同的启动读取路径，仅输出配置状态，不启动模型/CFD/MCP。
+    // 不输出 Key 原文；旧配置的明文清理行为与正常启动保持一致。
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--check-config")
+    {
+        println!(
+            "{}",
+            serde_json::json!({
+                "config_path": config::Config::path(),
+                "api_key_present": !cfg.llm.api_key.trim().is_empty(),
+                "provider": cfg.llm.provider,
+                "warning": warning,
+            })
+        );
+        return Ok(());
+    }
     // 首次启动时自动登记 QFLUX 安装目录内的 MCP 服务端
     if mcp::autodetect(&mut cfg).is_some() {
         let _ = cfg.save();

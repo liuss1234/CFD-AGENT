@@ -652,7 +652,12 @@ fn tool_configure(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
     if let Some(v) = get_str(args, "llm_base_url") {
         match cfg.llm.provider {
             crate::config::Provider::Ollama => cfg.llm.ollama_base_url = v,
-            crate::config::Provider::OpenAi => cfg.llm.base_url = v,
+            crate::config::Provider::OpenAi => {
+                if cfg.llm.base_url != v {
+                    cfg.llm.api_key.clear();
+                }
+                cfg.llm.base_url = v;
+            }
         }
     }
     if let Some(v) = get_str(args, "llm_api_key") {
@@ -2264,6 +2269,31 @@ mod tests {
         assert_eq!(ctx.cfg.qflux.cores, 128);
         assert_eq!(ctx.cfg.qflux.data_time, 2.5);
         assert_eq!(ctx.cfg.qflux.residual_tolerance, 2e-4);
+    }
+
+    #[test]
+    fn configure_new_endpoint_does_not_inherit_the_previous_key() {
+        let (mut cfg, mut wf, cancel) = ctx_setup();
+        cfg.llm.api_key = "synthetic-old-endpoint-value".into();
+        let mut emit = |_e: ToolEv| {};
+        let mut ctx = ToolCtx {
+            cfg: &mut cfg,
+            wf: &mut wf,
+            cancel: &cancel,
+            emit: &mut emit,
+        };
+        let out = execute(
+            "configure",
+            r#"{"llm_base_url":"https://another.invalid/v1"}"#,
+            &mut ctx,
+        );
+        assert!(out.ok && ctx.cfg.llm.api_key.is_empty());
+        let out = execute(
+            "configure",
+            r#"{"llm_api_key":"synthetic-explicit-new-value"}"#,
+            &mut ctx,
+        );
+        assert!(out.ok && ctx.cfg.llm.api_key == "synthetic-explicit-new-value");
     }
 
     #[test]

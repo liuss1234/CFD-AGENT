@@ -121,6 +121,10 @@ fn render(
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
+                if matches!(app.view, View::Settings) {
+                    app.settings_ui(ui, ctx);
+                    return;
+                }
                 app.title_bar(ui, ctx);
                 app.stage_bar(ui);
                 example = app.chat_panel(ui, ctx);
@@ -159,6 +163,54 @@ fn render(
         collect(&shape.shape, &mut text);
     }
     text
+}
+
+#[test]
+fn api_key_settings_show_an_empty_hint_mask_values_and_clear_only_the_draft() {
+    let (mut app, _, _) = fixture();
+    app.view = View::Settings;
+    let ctx = context();
+    let size = Vec2::new(440.0, 700.0);
+    render(&mut app, &ctx, size, vec![]);
+    let labels = render(&mut app, &ctx, size, vec![]);
+    assert!(labels
+        .iter()
+        .any(|(text, _)| text.contains("请输入自己的 API Key")));
+    assert!(!labels.iter().any(|(text, _)| text == "sk-..."));
+    app.cfg.llm.api_key = "synthetic-saved-private-value".into();
+    app.draft = app.cfg.clone();
+    let labels = render(&mut app, &ctx, size, vec![]);
+    assert!(!labels
+        .iter()
+        .any(|(text, _)| text.contains("synthetic-saved-private-value")));
+    let point = labels
+        .iter()
+        .find(|(text, _)| text == "清空")
+        .unwrap()
+        .1
+        .center();
+    assert!(point.x < size.x && point.y < size.y);
+    for pressed in [true, false] {
+        render(
+            &mut app,
+            &ctx,
+            size,
+            vec![
+                egui::Event::PointerMoved(point),
+                egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ],
+        );
+    }
+    assert!(app.draft.llm.api_key.is_empty() && !app.key_visible);
+    assert_eq!(
+        app.cfg.llm.api_key, "synthetic-saved-private-value",
+        "点击清空后须显式保存，不能偷偷改变已保存配置"
+    );
 }
 
 #[test]

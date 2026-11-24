@@ -11,9 +11,9 @@ cargo test --locked
 cargo build --release --locked
 ```
 
-2026-11-22 的 v0.1.9 Windows 本机回归结果为 **123 passed / 0 failed / 3 ignored**（v0.1.8 为 108 passed / 0 failed / 2 ignored）。常规回归使用临时目录、本地 HTTP/stdio 模拟服务及合成契约文件，不启动真实 FreeCAD/Gmsh/qFlux；这与真实工具验收分开统计。
+2026-11-24 的 v0.1.10 Windows 本机回归结果为 **136 passed / 0 failed / 3 ignored**（v0.1.9 为 123 passed / 0 failed / 3 ignored，v0.1.8 为 108 passed / 0 failed / 2 ignored）。常规回归使用临时目录、本地 HTTP/stdio 模拟服务及合成契约文件，不启动真实 FreeCAD/Gmsh/qFlux；这与真实工具验收分开统计。凭证集成测试仅写入随机测试命名空间并在结束时清理，不读写正式凭据条目。
 
-三个 ignored 项分别是显式真实工具驱动、原有 Markdown 离屏视觉预览和新增历史页离屏视觉预览。新增历史预览已单独显式运行并检查图片。几何、网格、求解及导出是否可用，还依赖实际安装和许可。
+三个 ignored 项分别是显式真实工具驱动、原有 Markdown 离屏视觉预览和历史页离屏视觉预览。历史预览在 v0.1.9 阶段单独显式运行并检查图片；本轮未重跑。几何、网格、求解及导出是否可用，还依赖实际安装和许可。
 
 ## 真实工具验证
 
@@ -23,6 +23,7 @@ cargo build --release --locked
 | `repair/` | v0.1.7 的产物校验、异常传播、超时、运行隔离及归档回归 |
 | `interaction/` | v0.1.8 原生过程窗口、工具中断及发布版链路验证 |
 | `history/` | v0.1.9 历史归档、恢复、确认删除及合成临时案例的验证说明 |
+| `credentials/` | v0.1.10 Windows 本机账户凭证隔离、旧明文清理及真实发布程序分发检查 |
 
 脚本文件头保留本机验收路径作为执行记录。迁移时需要修改工具路径、案例根目录和测试输入来源。真实 CAD、网格、QFX、DAT、大型结果及私有配置不在源码仓库内，因此这些脚本不能在全新机器上无配置直接复现全部工程测试。
 

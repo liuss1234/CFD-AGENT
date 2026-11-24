@@ -549,7 +549,12 @@ impl App {
                     self.draft = cfg;
                 }
                 // Agent 通过 configure 工具改的配置要落盘，否则下次启动仍用旧值
-                let _ = self.cfg.save();
+                if let Err(error) = self.cfg.save() {
+                    self.bubbles.push(Bubble::Notice {
+                        text: format!("本轮配置已在内存更新，但持久化失败：{error:#}。请到设置页重新保存；Key 不会回退为明文保存。"),
+                        error: true,
+                    });
+                }
             }
             AgentEv::Stage(s) => self.stage = s,
             AgentEv::Error(e) => self.bubbles.push(Bubble::Notice {

@@ -105,6 +105,7 @@ impl App {
                         });
                         match self.draft.llm.provider {
                             Provider::OpenAi => {
+                                let previous_url = self.draft.llm.base_url.clone();
                                 labeled(
                                     ui,
                                     "Base URL",
@@ -112,6 +113,12 @@ impl App {
                                     "https://api.deepseek.com/v1",
                                     pal,
                                 );
+                                if self.draft.llm.base_url != previous_url {
+                                    // 新接口必须显式填写 Key，不能把原接口的凭证直接发给另一服务。
+                                    self.draft.llm.api_key.clear();
+                                    self.key_visible = false;
+                                    self.connection_result = None;
+                                }
                                 // 密钥默认掩码显示，点「显示」才临时明文展示
                                 ui.horizontal(|ui| {
                                     ui.add_sized(
@@ -120,12 +127,12 @@ impl App {
                                             RichText::new("API Key").size(10.0).color(pal.muted),
                                         ),
                                     );
-                                    let w = (ui.available_width() - 42.0).max(80.0);
+                                    let w = (ui.available_width() - 82.0).max(72.0);
                                     ui.add(
                                         TextEdit::singleline(&mut self.draft.llm.api_key)
                                             .password(!self.key_visible)
                                             .hint_text(
-                                                RichText::new("sk-...").color(hint_color(pal)),
+                                                RichText::new("请输入自己的 API Key").color(hint_color(pal)),
                                             )
                                             .font(egui::TextStyle::Monospace)
                                             .desired_width(w),
@@ -148,7 +155,21 @@ impl App {
                                     {
                                         self.key_visible = !self.key_visible;
                                     }
+                                    if ui.add_enabled(!self.draft.llm.api_key.is_empty(), egui::Button::new("清空").small())
+                                        .on_hover_text("清空后点击保存，移除此接口在本机保存的 Key")
+                                        .clicked() {
+                                        self.draft.llm.api_key.clear();
+                                        self.key_visible = false;
+                                        self.connection_result = None;
+                                    }
                                 });
+                                ui.label(RichText::new(if self.draft.llm.api_key.is_empty() {
+                                    "未配置 Key，请填写你自己的凭证。"
+                                } else if cfg!(windows) {
+                                    "Key 已填写；保存后仅记住在本机当前 Windows 账户。"
+                                } else {
+                                    "Key 已填写；保存后记住在当前用户配置中。"
+                                }).size(9.0).color(pal.muted));
                                 model_row(
                                     ui,
                                     "模型",
@@ -478,6 +499,7 @@ impl App {
                 self.toast(format!("保存配置失败：{e}"), true);
             } else {
                 self.cfg = self.draft.clone();
+                self.key_visible = false;
                 let _ = self.cmd_tx.send(AgentCmd::Config(self.cfg.clone()));
                 self.toast("配置已保存".into(), false);
                 self.apply_on_top(ctx);
@@ -486,6 +508,7 @@ impl App {
             }
         }
         if back {
+            self.key_visible = false;
             self.draft = self.cfg.clone();
             self.view = View::Chat;
             self.focus_input = true;
