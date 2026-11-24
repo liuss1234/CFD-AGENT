@@ -31,6 +31,7 @@ pub(super) fn fixture() -> (App, Receiver<AgentCmd>, Sender<AgentEv>) {
         process_open: Vec::new(),
         attachments: Vec::new(),
         skills: Vec::new(),
+        prev_view: View::Chat,
         logo: None,
         user_icon: None,
         ext_tab: ExtTab::Skills,

@@ -37,10 +37,17 @@ pub fn skills_root() -> PathBuf {
 }
 
 /// 扫描已安装技能（按目录名排序）
+///
+/// UI 与提示词注入共用此函数，保证两侧看到同一份清单，
+/// 避免出现「提示词已生效、设置页却为空」的不一致。
 pub fn list() -> Vec<SkillMeta> {
-    let root = skills_root();
+    list_in(&skills_root())
+}
+
+/// 扫描指定根目录下的技能（供测试与自定义目录复用）
+pub fn list_in(root: &Path) -> Vec<SkillMeta> {
     let mut out: Vec<SkillMeta> = Vec::new();
-    let Ok(entries) = std::fs::read_dir(&root) else {
+    let Ok(entries) = std::fs::read_dir(root) else {
         return out;
     };
     for e in entries.flatten() {
@@ -49,6 +56,10 @@ pub fn list() -> Vec<SkillMeta> {
             continue;
         }
         let name = e.file_name().to_string_lossy().to_string();
+        // 与提示词注入保持一致：没有 SKILL.md 的目录不视为技能
+        if read_body(&path).is_none() {
+            continue;
+        }
         let (title, description) = read_frontmatter(&path);
         out.push(SkillMeta {
             title: if title.is_empty() {
@@ -62,6 +73,30 @@ pub fn list() -> Vec<SkillMeta> {
         });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// `enabled_skills` 中已启用、但磁盘上找不到对应目录的技能名
+///
+/// 手工写配置、更换机器或目录迁移后都可能出现这种悬挂项；
+/// 设置页需要把它显式列出来，否则用户只看到空白页签，无法定位问题。
+pub fn missing_enabled(cfg: &Config) -> Vec<String> {
+    missing_in(&skills_root(), &cfg.enabled_skills)
+}
+
+/// 在指定根目录下比对启用清单，返回缺失项（保持原顺序、去重）
+pub fn missing_in(root: &Path, enabled: &[String]) -> Vec<String> {
+    let metas = list_in(root);
+    let mut out: Vec<String> = Vec::new();
+    for name in enabled {
+        let name = name.trim();
+        if name.is_empty() || out.iter().any(|n| n == name) {
+            continue;
+        }
+        if !metas.iter().any(|m| m.name == name) {
+            out.push(name.to_string());
+        }
+    }
     out
 }
 
@@ -458,5 +493,50 @@ mod tests {
         assert!(picks.iter().any(|l| l.contains("必须")));
         assert!(!picks.iter().any(|l| l.starts_with('|')));
         assert!(picks.len() <= 4);
+    }
+
+    /// 扫描只认含 SKILL.md 的目录，标题取自 frontmatter
+    #[test]
+    fn list_in_scans_skill_dirs() {
+        let root = std::env::temp_dir().join(format!("qfa-skill-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("alpha")).unwrap();
+        std::fs::create_dir_all(root.join("beta")).unwrap();
+        std::fs::create_dir_all(root.join("plain")).unwrap();
+        std::fs::write(
+            root.join("alpha").join("SKILL.md"),
+            "---\nname: Alpha Skill\ndescription: a\n---\n正文\n",
+        )
+        .unwrap();
+        // 小写 skill.md 也应被识别
+        std::fs::write(
+            root.join("beta").join("skill.md"),
+            "---\nname: Beta Skill\ndescription: b\n---\n正文\n",
+        )
+        .unwrap();
+
+        let metas = list_in(&root);
+        assert_eq!(metas.len(), 2, "无 SKILL.md 的目录不应计入");
+        assert_eq!(metas[0].name, "alpha");
+        assert_eq!(metas[0].title, "Alpha Skill");
+        assert_eq!(metas[1].name, "beta");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 启用清单里磁盘上不存在的项要能报出来，否则设置页只能显示空白
+    #[test]
+    fn missing_in_reports_dangling_enabled() {
+        let root = std::env::temp_dir().join(format!("qfa-skill-miss-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("alpha")).unwrap();
+        std::fs::write(root.join("alpha").join("SKILL.md"), "---\nname: A\n---\n").unwrap();
+
+        let enabled: Vec<String> = ["alpha", "ghost", "ghost", " alpha ", ""]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let missing = missing_in(&root, &enabled);
+        assert_eq!(missing, vec!["ghost".to_string()]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

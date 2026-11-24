@@ -374,9 +374,38 @@ impl App {
                             if tab_label(ui, "MCP", self.ext_tab == ExtTab::Mcp, pal) {
                                 self.ext_tab = ExtTab::Mcp;
                             }
+                            // 重扫入口放在页签行右侧，运行期部署的技能无需重启即可看到
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if chrome_button(ui, "重新扫描", pal).clicked() {
+                                    self.skills = skill::list();
+                                }
+                            });
                         });
                         ui.add_space(6.0);
                         if self.ext_tab == ExtTab::Skills {
+                            // 显示实际扫描目录，便于核对界面与提示词读的是同一处
+                            ui.label(
+                                RichText::new(format!(
+                                    "扫描目录：{}",
+                                    skill::skills_root().display()
+                                ))
+                                .size(9.5)
+                                .color(pal.muted),
+                            );
+                            ui.add_space(5.0);
+                            // 已启用但目录缺失的悬挂项：显式报出，避免只看到空白页签
+                            let missing = skill::missing_enabled(&self.draft);
+                            if !missing.is_empty() {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "已启用但未找到技能目录（提示词中不会生效）：{}",
+                                        missing.join("、")
+                                    ))
+                                    .size(10.0)
+                                    .color(pal.err),
+                                );
+                                ui.add_space(5.0);
+                            }
                             let mut any = false;
                             let mut toggle_skill: Option<(String, bool)> = None;
                             for meta in self.skills.clone() {
@@ -413,11 +442,29 @@ impl App {
                                 ui.add_space(5.0);
                             }
                             if !any {
-                                empty_hint(
-                                    ui,
-                                    "暂无已安装的技能",
-                                    "技能由 AI 自动部署，部署后会在此列出",
-                                    pal,
+                                let root = skill::skills_root();
+                                if root.is_dir() {
+                                    empty_hint(
+                                        ui,
+                                        "技能目录为空",
+                                        "把技能放到 <技能名>/SKILL.md 后点「重新扫描」",
+                                        pal,
+                                    );
+                                } else {
+                                    empty_hint(
+                                        ui,
+                                        "未找到技能目录",
+                                        &format!("目录不存在：{}", root.display()),
+                                        pal,
+                                    );
+                                }
+                            } else if !self.skills.iter().any(|m| {
+                                self.draft.enabled_skills.iter().any(|n| n == &m.name)
+                            }) {
+                                ui.label(
+                                    RichText::new("技能已安装但均未启用，提示词中不会注入")
+                                        .size(9.5)
+                                        .color(pal.muted),
                                 );
                             }
                             if let Some((name, on)) = toggle_skill {

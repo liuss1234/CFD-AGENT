@@ -232,6 +232,8 @@ pub struct App {
     attachments: Vec<PathBuf>,
     /// 已安装技能
     skills: Vec<skill::SkillMeta>,
+    /// 上一帧的页签：用于在进入设置页时重新扫描技能目录
+    prev_view: View,
     /// 标题栏 Logo 纹理（assets/QFlux-AI-transparent.png，解码失败时为 None）
     logo: Option<egui::TextureHandle>,
     /// 用户头像纹理（assets/user.png，解码失败时回退到绘制剪影）
@@ -337,6 +339,7 @@ impl App {
             connection_result: None,
             attachments: Vec::new(),
             skills: skill::list(),
+            prev_view: View::Chat,
             history: Vec::new(),
             history_archived: false,
             history_delete_confirm: None,
@@ -911,6 +914,11 @@ impl eframe::App for App {
                         .show(ui, |ui| self.results_ui(ui));
                 }
                 View::Settings => {
+                    // 进入设置页时重新扫描：Agent 可能在运行期间部署了新技能，
+                    // 只在启动时扫描会让「技能」页签长期显示为空。
+                    if self.prev_view != View::Settings {
+                        self.skills = skill::list();
+                    }
                     egui::Frame::default()
                         .inner_margin(Margin::symmetric(12, 6))
                         .show(ui, |ui| {
@@ -947,5 +955,7 @@ impl eframe::App for App {
 
         // mpsc 事件不会主动唤醒 egui：空闲时也定期拉取，首次发送与后台通知不再等鼠标移动。
         ctx.request_repaint_after(Duration::from_millis(UI_POLL_MS));
+
+        self.prev_view = self.view;
     }
 }

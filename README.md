@@ -1,6 +1,6 @@
 # QFLUX Agent — CFD 全流程 AI 智能体（桌面悬浮窗）
 
-用自然语言驱动 QFLUX 完成「几何 → 网格 → 前处理 → 分区 → 求解 → 后处理」全流程。
+用自然语言驱动 QFLUX 完成「几何建模 → 网格划分 → 求解计算 → 后处理」四环节全流程。
 编译型实现（Rust + egui/eframe），Windows 主程序为单文件 GUI exe；几何、网格、求解及独立回读依赖已安装的外部工具和相应 Python 运行时。
 
 测试入口、实际覆盖和未完成的验收项见[验证说明](validation/README.md)。
