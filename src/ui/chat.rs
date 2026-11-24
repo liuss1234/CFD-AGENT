@@ -1004,7 +1004,6 @@ impl App {
         let editor_h = self.editor_height(ui, ctx);
         let composer_h = editor_h
             + COMPOSER_CHROME_H
-            + 28.0
             + if self.attachments.is_empty() {
                 0.0
             } else {
@@ -1141,13 +1140,15 @@ impl App {
         let mut do_insert = false;
 
         let mut model_changed = false;
-        // 模型与用量独立一行，给输入工具和主要操作留足空间。
+        // 模型和过程窗口横向并排；窄窗口优先保留操作控件，右侧提示允许截断。
+        let selector_width = (ui.available_width() * 0.30).clamp(138.0, 160.0);
         ui.horizontal(|ui| {
             ui.add_enabled_ui(!self.busy, |ui| {
                 if self.cfg.llm.provider == Provider::OpenAi {
                     egui::ComboBox::from_id_salt("chat-model")
                         .selected_text(self.cfg.llm.active_model())
-                        .width(160.0)
+                        .width(selector_width)
+                        .truncate()
                         .show_ui(ui, |ui| {
                             for model in MODEL_PRESETS {
                                 if ui
@@ -1163,7 +1164,8 @@ impl App {
                             }
                         });
                 } else {
-                    ui.add(
+                    ui.add_sized(
+                        [selector_width, ui.spacing().interact_size.y],
                         egui::Label::new(
                             RichText::new(self.cfg.llm.active_model())
                                 .size(11.0)
@@ -1173,6 +1175,29 @@ impl App {
                     );
                 }
             });
+            // 与模型控件使用相同作用域层级，保持下拉框边框的纵向位置一致。
+            ui.scope(|ui| {
+                egui::ComboBox::from_id_salt("preview-next")
+                    .selected_text(match self.preview_next {
+                        None => "过程窗口：按设置",
+                        Some(true) => "过程窗口：本次打开",
+                        Some(false) => "过程窗口：本次关闭",
+                    })
+                    .width(selector_width)
+                    .truncate()
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.preview_next, None, "按各工具设置");
+                        ui.selectable_value(&mut self.preview_next, Some(true), "本次打开");
+                        ui.selectable_value(&mut self.preview_next, Some(false), "本次关闭");
+                    });
+            });
+            if let Some(state) = &self.preview_state {
+                if ui.small_button("查看工具窗口").clicked() {
+                    if let Err(error) = crate::preview::focus(state) {
+                        self.toast(error.to_string(), true);
+                    }
+                }
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let (input, output, cached, _) = self.usage;
                 let usage = if input + output + cached > 0 {
@@ -1181,30 +1206,10 @@ impl App {
                     "Enter 换行 · Ctrl+Enter 发送".into()
                 };
                 ui.add(
-                    egui::Label::new(RichText::new(usage).size(10.0).color(pal.muted)).truncate(),
-                );
+                    egui::Label::new(RichText::new(&usage).size(10.0).color(pal.muted)).truncate(),
+                )
+                .on_hover_text(usage);
             });
-        });
-        ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt("preview-next")
-                .selected_text(match self.preview_next {
-                    None => "过程窗口：按设置",
-                    Some(true) => "过程窗口：本次打开",
-                    Some(false) => "过程窗口：本次关闭",
-                })
-                .width(160.0)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.preview_next, None, "按各工具设置");
-                    ui.selectable_value(&mut self.preview_next, Some(true), "本次打开");
-                    ui.selectable_value(&mut self.preview_next, Some(false), "本次关闭");
-                });
-            if let Some(state) = &self.preview_state {
-                if ui.small_button("查看工具窗口").clicked() {
-                    if let Err(error) = crate::preview::focus(state) {
-                        self.toast(error.to_string(), true);
-                    }
-                }
-            }
         });
         egui::Frame::NONE
             .fill(pal.card)

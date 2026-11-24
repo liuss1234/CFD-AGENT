@@ -8,6 +8,10 @@ use std::collections::HashMap;
 #[test]
 #[ignore = "手工生成离屏视觉预览"]
 fn visual_snapshots() {
+    if let Some(directory) = std::env::var_os("QFLUX_TOOLBAR_SNAPSHOT_DIR") {
+        toolbar_previews(&PathBuf::from(directory));
+        return;
+    }
     let directory = std::env::var_os("QFLUX_UI_SNAPSHOT_DIR")
         .map(PathBuf::from)
         .expect("请指定预览输出目录");
@@ -85,6 +89,83 @@ fn visual_snapshots() {
             [640, 580],
             palette.bg,
             &directory.join(format!("Agent-layout-{name}.png")),
+        );
+    }
+}
+
+/// 复用现有离屏预览入口，检查真实输入控件在常用宽度、最小宽度和长模型名下的显示。
+fn toolbar_previews(directory: &std::path::Path) {
+    std::fs::create_dir_all(directory).unwrap();
+    for (name, width, local_model) in [
+        ("default", 560_usize, false),
+        ("narrow", 440, false),
+        ("local-long-name", 440, true),
+    ] {
+        let (mut app, _, _) = super::tests::fixture();
+        if local_model {
+            app.cfg.llm.provider = Provider::Ollama;
+            app.cfg.llm.ollama_model = "local-cfd-model-with-a-long-name:latest".into();
+            app.preview_next = Some(true);
+        }
+        let context = super::tests::context();
+        let mut textures = HashMap::new();
+        let mut output = None;
+        for _ in 0..3 {
+            let frame = context.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(width as f32, 250.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .frame(
+                            egui::Frame::NONE
+                                .fill(app.pal.bg)
+                                .inner_margin(Margin::same(12)),
+                        )
+                        .show(ctx, |ui| {
+                            ui.label(
+                                RichText::new(format!("输入区预览 · {width}px"))
+                                    .size(10.0)
+                                    .color(app.pal.muted),
+                            );
+                            ui.add_space(8.0);
+                            app.input_ui(ui, ctx);
+                        });
+                },
+            );
+            for (id, delta) in &frame.textures_delta.set {
+                let patch = match &delta.image {
+                    ImageData::Color(image) => (**image).clone(),
+                    ImageData::Font(font) => egui::ColorImage {
+                        size: font.size,
+                        pixels: font.srgba_pixels(None).collect(),
+                    },
+                };
+                if let Some([left, top]) = delta.pos {
+                    let target: &mut egui::ColorImage = textures.get_mut(id).unwrap();
+                    for y in 0..patch.size[1] {
+                        for x in 0..patch.size[0] {
+                            target.pixels[(top + y) * target.size[0] + left + x] =
+                                patch.pixels[y * patch.size[0] + x];
+                        }
+                    }
+                } else {
+                    textures.insert(*id, patch);
+                }
+            }
+            output = Some(frame);
+        }
+        save_frame(
+            &context,
+            output.unwrap(),
+            &textures,
+            [width, 250],
+            app.pal.bg,
+            &directory.join(format!("toolbar-{name}.png")),
         );
     }
 }

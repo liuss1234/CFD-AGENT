@@ -1130,6 +1130,8 @@ mod tests {
                         Err(error) => panic!("模拟服务第 {round} 轮未收到请求：{error}"),
                     }
                 };
+                // Windows 接受的连接可能继承监听器的非阻塞模式；读正文前显式切回阻塞。
+                stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(5)))
                     .unwrap();
