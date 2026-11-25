@@ -167,9 +167,9 @@ const QUICK_LINE_CHARS: usize = 110;
 
 /// 生成启用技能的速查卡：从 references/*.md 中抽取命令行与关键约束
 ///
-/// 只保留可执行命令与「必须/不要」类约束，正文细节仍由模型按需 read_file 原文；
-/// `stage` 为当前工作流环节，用于提示优先阅读哪部分。
-pub fn quickref(cfg: &Config, stage: &str) -> String {
+/// 只保留可执行命令与「必须/不要」类约束，正文细节仍由模型按需 read_file 原文。
+/// 不包含当前环节等易变信息，保证同一配置下输出稳定、可被前缀缓存复用。
+pub fn quickref(cfg: &Config) -> String {
     let mut out = String::new();
     for meta in list() {
         if !cfg.enabled_skills.iter().any(|n| n == &meta.name) {
@@ -192,10 +192,7 @@ pub fn quickref(cfg: &Config, stage: &str) -> String {
         if files.is_empty() {
             continue;
         }
-        out.push_str(&format!(
-            "\n## 技能速查：{}（当前环节：{}）\n",
-            meta.title, stage
-        ));
+        out.push_str(&format!("\n## 技能速查：{}\n", meta.title));
         out.push_str("以下为命令与约束摘要，细节以 references 原文为准，需要时用 read_file 读取。\n");
         for f in files {
             let stem = f
@@ -297,8 +294,12 @@ fn extract_key_lines(text: &str, max: usize) -> Vec<String> {
     seen
 }
 
+/// 全部启用技能正文的总字符预算，避免启用多个技能时每轮固定开销过大
+const MAX_TOTAL_BODY_CHARS: usize = 8000;
+
 pub fn enabled_prompt(cfg: &Config) -> String {
     let mut out = String::new();
+    let mut used = 0usize;
     for meta in list() {
         if !cfg.enabled_skills.iter().any(|n| n == &meta.name) {
             continue;
@@ -306,11 +307,16 @@ pub fn enabled_prompt(cfg: &Config) -> String {
         let Some(body) = read_body(&meta.path) else {
             continue;
         };
+        let room = MAX_TOTAL_BODY_CHARS.saturating_sub(used);
+        if room < 200 {
+            out.push_str("\n（技能正文已达总预算，其余技能的细节请按需 read_file 原文）\n");
+            break;
+        }
+        let body = truncate_chars(&body, MAX_BODY_CHARS.min(room));
+        used += body.chars().count();
         out.push_str(&format!(
             "\n## 技能：{}（{}）\n{}\n",
-            meta.title,
-            meta.name,
-            truncate_chars(&body, MAX_BODY_CHARS)
+            meta.title, meta.name, body
         ));
     }
     out

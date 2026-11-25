@@ -72,15 +72,12 @@ write_file 时显式写到子目录，例如 01_geometry/geo.py、02_mesh/mesh.g
 - 删除“好的”“下面为您”“值得注意”“综上所述”等没有新增信息的句子；不复述用户问题，不在结尾再次总结已说过的内容。
 "#;
 
-/// 构造完整系统提示词
-pub fn build(cfg: &Config, wf: &Workflow) -> String {
+/// 稳定段：角色、流程知识、用户附加要求、技能正文与速查卡
+///
+/// 只依赖配置，不随阶段与进度变化。系统消息保持字节稳定，
+/// 模型端的前缀缓存才能跨轮命中；动态状态改由 [`context`] 随用户消息发送。
+pub fn stable(cfg: &Config) -> String {
     let mut s = String::from(BASE);
-    s.push_str("\n# 当前环境\n");
-    s.push_str(&cfg.summary());
-    s.push_str("\n\n# 当前工作流\n");
-    s.push_str(&wf.status_text());
-    s.push_str("\n\n# 最近步骤\n");
-    s.push_str(&wf.steps_text());
     if !cfg.llm.system_extra.trim().is_empty() {
         s.push_str("\n\n# 用户附加要求\n");
         s.push_str(cfg.llm.system_extra.trim());
@@ -90,11 +87,29 @@ pub fn build(cfg: &Config, wf: &Workflow) -> String {
         s.push_str("\n\n# 已启用技能（来自用户安装的 Skill）\n按各技能说明执行，冲突时优先遵循上文的通用原则。\n");
         s.push_str(&skills);
     }
-    // 技能速查卡常驻：只含命令与约束摘要，随当前环节提示，避免每轮携带 references 全文
-    let quick = crate::skill::quickref(cfg, wf.stage.label());
+    // 技能速查卡常驻：只含命令与约束摘要，避免每轮携带 references 全文
+    let quick = crate::skill::quickref(cfg);
     if !quick.trim().is_empty() {
         s.push_str("\n\n# 技能速查（常驻）\n执行几何/网格/QFLUX 命令前先对照速查卡；与 references 原文冲突时以原文为准。\n");
         s.push_str(&quick);
     }
     s
+}
+
+/// 动态段：当前环境、工作流状态与最近步骤
+///
+/// 由调用方拼到本轮用户消息前，不写入系统消息，避免破坏前缀缓存。
+pub fn context(cfg: &Config, wf: &Workflow) -> String {
+    let mut s = String::from("# 当前环境\n");
+    s.push_str(&cfg.summary());
+    s.push_str("\n\n# 当前工作流\n");
+    s.push_str(&wf.status_text());
+    s.push_str("\n\n# 最近步骤\n");
+    s.push_str(&wf.steps_text());
+    s
+}
+
+/// 完整提示词（稳定段 + 动态段），供测试与单条 system 场景使用
+pub fn build(cfg: &Config, wf: &Workflow) -> String {
+    format!("{}\n\n{}", stable(cfg), context(cfg, wf))
 }

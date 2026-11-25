@@ -217,7 +217,7 @@ impl Agent {
                     }
                     self.history.clear();
                     self.history
-                        .push(Msg::system(prompt::build(&self.cfg, &self.wf)));
+                        .push(Msg::system(prompt::stable(&self.cfg)));
                     for m in store::load_session(Path::new(&session)) {
                         match m.role.as_str() {
                             "user" => self.history.push(Msg::user(m.text)),
@@ -287,11 +287,13 @@ impl Agent {
     fn reset_history(&mut self) {
         self.history.clear();
         self.history
-            .push(Msg::system(prompt::build(&self.cfg, &self.wf)));
+            .push(Msg::system(prompt::stable(&self.cfg)));
     }
 
+    /// 只重建稳定段系统消息；阶段/进度等动态信息随用户消息发送，
+    /// 保证系统消息在多轮之间字节一致，模型端前缀缓存才能命中。
     fn refresh_system(&mut self) {
-        let sys = Msg::system(prompt::build(&self.cfg, &self.wf));
+        let sys = Msg::system(prompt::stable(&self.cfg));
         if self.history.is_empty() {
             self.history.push(sys);
         } else {
@@ -373,6 +375,13 @@ impl Agent {
         let mut terminal_error = false;
         let mut last_tool_ok = None;
         let (body, uris) = self.compose_message(text, images, files);
+        // 动态状态（环境/进度/最近步骤）拼在本轮用户消息前：
+        // 系统消息只保留稳定内容，前缀缓存才能跨轮命中。
+        let body = format!(
+            "{}\n\n# 用户请求\n{}",
+            prompt::context(&self.cfg, &self.wf),
+            body
+        );
         self.history.push(Msg::user_with_images(body, uris));
         self.trim_history();
         self.refresh_system();
@@ -389,7 +398,6 @@ impl Agent {
             }
             // 每轮独立开一条助手气泡：UI 才能在工具介入时把该轮文本标记为「中间过程」
             let _ = self.ev.send(AgentEv::AssistantStart);
-            self.refresh_system();
             let mut tools = tools::defs();
             tools.extend(self.mcp.defs());
             let ev_tx = self.ev.clone();
@@ -854,36 +862,132 @@ impl Agent {
         (body, uris)
     }
 
-    /// 控制上下文长度：保留系统消息 + 早前摘要 + 最近 24 条，避免直接从 tool 消息开始
+    /// 控制上下文体积：按估算 token 预算裁剪早期消息，保留摘要与最近若干条
     fn trim_history(&mut self) {
-        if self.history.len() <= 45 {
-            return;
-        }
-        let sys = self.history[0].clone();
-        let keep = 24;
-        let mut start = self.history.len() - keep;
-        // 起点不能落在 tool 结果上，否则它的 assistant tool_call 会被切掉
-        while start < self.history.len() && self.history[start].role == "tool" {
-            start += 1;
-        }
-        // 原始消息在裁剪窗口内全部是 tool，说明整段无可用文本，直接放弃压缩
-        if start >= self.history.len() {
-            return;
-        }
-        let digest = summarize_dropped(&self.history[1..start]);
-        let mut new_hist = vec![sys];
-        if !digest.is_empty() {
-            new_hist.push(Msg::system(format!(
-                "（早前对话已压缩，摘要如下，供你保持连续性）\n{digest}"
-            )));
-        }
-        new_hist.extend_from_slice(&self.history[start..]);
-        self.history = new_hist;
+        trim_messages(&mut self.history);
     }
 }
 
-/// 工具结果上限：超过即截断（单条结果最坏只占上下文 40 KB）
-const TOOL_RESULT_MAX_BYTES: usize = 40 * 1024;
+/// 按 token 预算裁剪消息列表（抽成自由函数便于单测）
+fn trim_messages(history: &mut Vec<Msg>) {
+    if history.len() <= 1 {
+        return;
+    }
+    // 历史图片只保留最近一条消息，其余先换成占位文字
+    compact_old_images(history);
+    let total: usize = history.iter().map(msg_tokens).sum();
+    if total <= HISTORY_TOKEN_BUDGET && history.len() <= 60 {
+        return;
+    }
+    // 从尾部向前累计到预算以内，且至少保留最近若干条
+    let mut keep = msg_tokens(&history[0]);
+    let mut start = history.len();
+    while start > 1 {
+        let next = start - 1;
+        let t = msg_tokens(&history[next]);
+        if history.len() - next > HISTORY_KEEP_MIN && keep + t > HISTORY_TOKEN_BUDGET {
+            break;
+        }
+        keep += t;
+        start = next;
+    }
+    // 起点不能落在 tool 结果上，否则它的 assistant tool_call 会被切掉
+    while start < history.len() && history[start].role == "tool" {
+        start += 1;
+    }
+    // 原始消息在裁剪窗口内全部是 tool，说明整段无可用文本，直接放弃压缩
+    if start >= history.len() {
+        return;
+    }
+    let digest = summarize_dropped(&history[1..start]);
+    let mut new_hist = vec![history[0].clone()];
+    if !digest.is_empty() {
+        new_hist.push(Msg::system(format!(
+            "（早前对话已压缩，摘要如下，供你保持连续性）\n{digest}"
+        )));
+    }
+    new_hist.extend_from_slice(&history[start..]);
+    *history = new_hist;
+    // 窗口内较早的工具结果再压一次，避免大段日志长期占用预算
+    compact_old_tool_results(history);
+}
+
+/// 历史图片只保留最近一条，其余替换为占位说明
+fn compact_old_images(history: &mut [Msg]) {
+    let Some(last) = history.iter().rposition(|m| !m.images.is_empty()) else {
+        return;
+    };
+    for (i, m) in history.iter_mut().enumerate() {
+        if i == last || m.images.is_empty() {
+            continue;
+        }
+        let n = m.images.len();
+        m.images.clear();
+        if let Some(c) = &mut m.content {
+            c.push_str(&format!("\n（此前 {n} 张图片已省略，需要时请重新发送）"));
+        }
+    }
+}
+
+/// 较早的工具结果只保留头尾，中段压缩并提示完整内容位置
+fn compact_old_tool_results(history: &mut [Msg]) {
+    let cutoff = history.len().saturating_sub(6);
+    for m in history.iter_mut().take(cutoff) {
+        if m.role != "tool" {
+            continue;
+        }
+        let Some(text) = m.content.clone() else {
+            continue;
+        };
+        if text.chars().count() <= HISTORY_TOOL_CHARS * 2 {
+            continue;
+        }
+        let head: String = text.chars().take(HISTORY_TOOL_CHARS).collect();
+        let tail: String = text
+            .chars()
+            .rev()
+            .take(HISTORY_TOOL_CHARS / 2)
+            .collect::<Vec<char>>()
+            .into_iter()
+            .rev()
+            .collect();
+        m.content = Some(format!(
+            "{head}\n…（中段已压缩，完整内容见日志或结果文件）…\n{tail}"
+        ));
+    }
+}
+
+/// 上下文预算（估算 token）：超过后压缩早期消息
+const HISTORY_TOKEN_BUDGET: usize = 40_000;
+/// 至少保留的最近消息条数，避免预算过小时把整轮对话裁掉
+const HISTORY_KEEP_MIN: usize = 8;
+/// 历史窗口内旧工具结果保留的字符数（头 + 尾）
+const HISTORY_TOOL_CHARS: usize = 1200;
+
+/// 粗略估算 token：ASCII 约 4 字节/token，中文约 1 字/token
+fn estimate_tokens(text: &str) -> usize {
+    let ascii = text.bytes().filter(|b| *b < 0x80).count();
+    let non_ascii = text.len() - ascii;
+    ascii / 4 + non_ascii / 3 + 1
+}
+
+/// 单条消息的 token 估算；图片按 800 token/张计
+fn msg_tokens(m: &Msg) -> usize {
+    let content = m.content.as_deref().map(estimate_tokens).unwrap_or(0);
+    let calls: usize = m
+        .tool_calls
+        .iter()
+        .map(|c| estimate_tokens(&c.arguments))
+        .sum();
+    content + calls + m.images.len() * 800
+}
+
+/// 工具结果上限：超过后保留头尾、省略中段（单条约 8 KB）
+const TOOL_RESULT_MAX_BYTES: usize = 8 * 1024;
+/// 截断时保留的头部字节数，剩余额度分配给尾部
+const TOOL_RESULT_HEAD_BYTES: usize = 5 * 1024;
+/// 清洗阶段最多保留的字节数，防止超大日志撑爆内存
+const TOOL_SCAN_LIMIT: usize = 256 * 1024;
 
 /// 清洗工具输出：去掉 ANSI 转义与控制字符，并限制总字节数
 fn sanitize_tool_output(raw: &str) -> String {
@@ -914,17 +1018,38 @@ fn sanitize_tool_output(raw: &str) -> String {
         }
         let step = utf8_step(b);
         let end = (i + step).min(bytes.len());
-        if total + (end - i) > TOOL_RESULT_MAX_BYTES {
+        if total + (end - i) > TOOL_SCAN_LIMIT {
             break;
         }
         out.push_str(&String::from_utf8_lossy(&bytes[i..end]));
         total += end - i;
         i = end;
     }
-    if bytes.len() > TOOL_RESULT_MAX_BYTES {
-        out.push_str(&format!("\n…（结果已截断，原始 {} 字节）", bytes.len()));
+    // 分级截断：保留头部与尾部，中间省略；完整内容仍在日志/结果文件中
+    if out.len() > TOOL_RESULT_MAX_BYTES {
+        let head = floor_boundary(&out, TOOL_RESULT_HEAD_BYTES);
+        let tail_from =
+            floor_boundary(&out, out.len() - (TOOL_RESULT_MAX_BYTES - TOOL_RESULT_HEAD_BYTES));
+        out = format!(
+            "{}\n…（结果已截断：中段已省略，原始 {} 字节；完整输出见执行日志或结果文件）…\n{}",
+            &out[..head],
+            raw.len(),
+            &out[tail_from..]
+        );
     }
     out
+}
+
+/// 返回不超过 `max` 的 UTF-8 字符边界，避免切在半个汉字上
+fn floor_boundary(s: &str, max: usize) -> usize {
+    if max >= s.len() {
+        return s.len();
+    }
+    let mut i = max;
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
 }
 
 /// 依据 UTF-8 首字节判断字符长度
@@ -1299,13 +1424,52 @@ mod robustness_tests {
         assert_eq!(sanitize_tool_output(raw), "warn ok");
     }
 
-    /// 超过 40 KB 的结果必须截断并标注
+    /// 超过 8 KB 的结果必须截断，并保留头尾关键信息
     #[test]
     fn sanitize_caps_oversized_output() {
-        let big = "a".repeat(60_000);
+        let big = format!("HEAD{}TAIL", "a".repeat(60_000));
         let out = sanitize_tool_output(&big);
         assert!(out.contains("结果已截断"), "应带截断标注");
-        assert!(out.len() < 42_000, "截断后长度应受控，实际 {}", out.len());
+        assert!(out.starts_with("HEAD"), "应保留头部");
+        assert!(out.ends_with("TAIL"), "应保留尾部");
+        assert!(out.len() < 9_000, "截断后长度应受控，实际 {}", out.len());
+    }
+
+    /// 历史图片只保留最近一条，其余换成占位说明
+    #[test]
+    fn old_images_are_compacted() {
+        let mut history = vec![
+            Msg::system("sys"),
+            Msg::user_with_images("第一张", vec!["data:image/png;base64,AAA".into()]),
+            Msg::user_with_images("第二张", vec!["data:image/png;base64,BBB".into()]),
+        ];
+        compact_old_images(&mut history);
+        assert!(history[1].images.is_empty());
+        assert!(history[1]
+            .content
+            .as_deref()
+            .unwrap()
+            .contains("已省略"));
+        assert_eq!(history[2].images.len(), 1);
+    }
+
+    /// 超过 token 预算时压缩早期消息，并保留最近若干条
+    #[test]
+    fn trim_keeps_recent_messages_within_budget() {
+        let mut history = vec![Msg::system("sys")];
+        for i in 0..20 {
+            history.push(Msg::user(format!("需求 {i}")));
+            history.push(Msg::assistant("x".repeat(20_000)));
+        }
+        trim_messages(&mut history);
+        assert!(history.len() >= HISTORY_KEEP_MIN + 1);
+        let total: usize = history.iter().map(msg_tokens).sum();
+        assert!(total <= HISTORY_TOKEN_BUDGET + 8_000, "实际 {total}");
+        // 最近一条必须保住，且摘要消息存在
+        assert_eq!(history.last().unwrap().role, "assistant");
+        assert!(history
+            .iter()
+            .any(|m| m.content.as_deref().is_some_and(|c| c.contains("早前对话已压缩"))));
     }
 
     /// 压缩摘要要保留用户诉求与失败信号
