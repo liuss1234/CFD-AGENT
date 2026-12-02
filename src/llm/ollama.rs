@@ -10,6 +10,10 @@ use std::time::Duration;
 /// 请求整体超时（秒）
 const REQUEST_TIMEOUT_SECS: u64 = 600;
 const CONNECT_TIMEOUT_SECS: u64 = 10;
+/// 本地模型可能需要较长时间预填充上下文，再返回第一段结果。
+const FIRST_DATA_TIMEOUT_SECS: u64 = 300;
+/// 模型已开始输出后，用较短空闲阈值识别真正的流中断。
+const STREAM_IDLE_TIMEOUT_SECS: u64 = 90;
 
 pub fn chat(
     cfg: &LlmConfig,
@@ -47,50 +51,56 @@ pub fn chat(
     let mut content = String::new();
     let mut calls: Vec<ToolCall> = Vec::new();
 
-    super::transport::lines(request, cancel, Duration::from_secs(90), |line| {
-        let line = line.trim();
-        if line.is_empty() {
-            return Ok(true);
-        }
-        let v: Value = match serde_json::from_str(line) {
-            Ok(v) => v,
-            Err(_) => return Ok(true),
-        };
-        if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
-            bail!("Ollama 错误：{err}");
-        }
-        if let Some(m) = v.get("message") {
-            if let Some(t) = m.get("content").and_then(|x| x.as_str()) {
-                if !t.is_empty() {
-                    content.push_str(t);
-                    on_delta(t);
-                }
+    super::transport::lines(
+        request,
+        cancel,
+        Duration::from_secs(FIRST_DATA_TIMEOUT_SECS),
+        Duration::from_secs(STREAM_IDLE_TIMEOUT_SECS),
+        |line| {
+            let line = line.trim();
+            if line.is_empty() {
+                return Ok(true);
             }
-            if let Some(tcs) = m.get("tool_calls").and_then(|x| x.as_array()) {
-                for tc in tcs {
-                    let f = &tc["function"];
-                    let name = f.get("name").and_then(|x| x.as_str()).unwrap_or("");
-                    if name.is_empty() {
-                        continue;
+            let v: Value = match serde_json::from_str(line) {
+                Ok(v) => v,
+                Err(_) => return Ok(true),
+            };
+            if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
+                bail!("Ollama 错误：{err}");
+            }
+            if let Some(m) = v.get("message") {
+                if let Some(t) = m.get("content").and_then(|x| x.as_str()) {
+                    if !t.is_empty() {
+                        content.push_str(t);
+                        on_delta(t);
                     }
-                    let args_val = f.get("arguments").cloned().unwrap_or_else(|| json!({}));
-                    let arguments = match args_val {
-                        Value::String(s) => s,
-                        other => other.to_string(),
-                    };
-                    calls.push(ToolCall {
-                        id: format!("call_{}", calls.len()),
-                        name: name.to_string(),
-                        arguments,
-                    });
+                }
+                if let Some(tcs) = m.get("tool_calls").and_then(|x| x.as_array()) {
+                    for tc in tcs {
+                        let f = &tc["function"];
+                        let name = f.get("name").and_then(|x| x.as_str()).unwrap_or("");
+                        if name.is_empty() {
+                            continue;
+                        }
+                        let args_val = f.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                        let arguments = match args_val {
+                            Value::String(s) => s,
+                            other => other.to_string(),
+                        };
+                        calls.push(ToolCall {
+                            id: format!("call_{}", calls.len()),
+                            name: name.to_string(),
+                            arguments,
+                        });
+                    }
                 }
             }
-        }
-        if v.get("done").and_then(|d| d.as_bool()).unwrap_or(false) {
-            return Ok(false);
-        }
-        Ok(true)
-    })?;
+            if v.get("done").and_then(|d| d.as_bool()).unwrap_or(false) {
+                return Ok(false);
+            }
+            Ok(true)
+        },
+    )?;
 
     Ok(ChatOut {
         content,

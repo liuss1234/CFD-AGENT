@@ -83,6 +83,14 @@ pub fn changed(path: &Path, before: &Snapshot) -> Result<bool> {
         .any(|(old, value)| old.file_name() == path.file_name() && *value == current))
 }
 
+/// 只读观察结果，不参与独立校验的成功/失败判断。
+pub(crate) enum Observation<'a> {
+    Process(&'a crate::process::Outcome),
+    Report(&'a Value),
+}
+
+// 保留原校验入口供既有验收驱动及其他调用者使用；生产工具改用可观察入口。
+#[allow(dead_code)]
 pub fn run(
     cfg: &Config,
     case: &Path,
@@ -90,7 +98,20 @@ pub fn run(
     kind: &str,
     dimension: u8,
     cancel: &Arc<AtomicBool>,
+    emit: impl FnMut(ToolEv),
+) -> Result<Value> {
+    run_observed(cfg, case, input, kind, dimension, cancel, emit, |_| {})
+}
+
+pub(crate) fn run_observed(
+    cfg: &Config,
+    case: &Path,
+    input: &Path,
+    kind: &str,
+    dimension: u8,
+    cancel: &Arc<AtomicBool>,
     mut emit: impl FnMut(ToolEv),
+    mut observe: impl FnMut(Observation<'_>),
 ) -> Result<Value> {
     let (check_exe, check_args) = match kind {
         "geometry" => (&cfg.geometry.check_exe, &cfg.geometry.check_args_template),
@@ -180,6 +201,7 @@ pub fn run(
         Limits::with_timeout(CHECK_TIMEOUT_MINS),
         |_, line| emit(ToolEv::Log(line.into())),
     )?;
+    observe(Observation::Process(&outcome));
     if !outcome.success {
         bail!(
             "外部 {kind} 校验器失败（退出码 {:?}，超时={}，取消={}）：{}",
@@ -201,6 +223,7 @@ pub fn run(
         );
     }
     let result: Value = serde_json::from_slice(&std::fs::read(&report)?)?;
+    observe(Observation::Report(&result));
     if result["kind"] != kind || result["input_sha256"] != digest || sha256(&input)? != digest {
         bail!("校验报告与当前产物的类型/内容不一致，拒绝使用旧报告");
     }

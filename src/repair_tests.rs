@@ -1,5 +1,13 @@
 //! 对审计发现的失败场景做行为回归；合成文件只用于调度/门禁测试。
 use super::*;
+use crate::config::Config;
+use crate::process::CmdSpec;
+use crate::workflow::Workflow;
+use std::path::PathBuf;
+use std::sync::{atomic::{AtomicBool}, Arc};
+use super::solver::archive_qflux_results;
+use super::solver::validation::verify_solve;
+use super::common::run_and_report;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn root(label: &str) -> PathBuf {

@@ -78,6 +78,12 @@ write_file 时显式写到子目录，例如 01_geometry/geo.py、02_mesh/mesh.g
 /// 模型端的前缀缓存才能跨轮命中；动态状态改由 [`context`] 随用户消息发送。
 pub fn stable(cfg: &Config) -> String {
     let mut s = String::from(BASE);
+    s.push_str(if cfg.qflux.live_gui {
+        "\n# QFLUX 实时模式\n导入网格、修改当前工程、设置物理模型及 GUI 后处理，优先使用 qflux_execute（或对应 MCP 控制工具）。Agent 会固定 GUI host_id；多个窗口必须明确选择，已绑定窗口掉线时停止，不能悄悄换到其他窗口。禁止用 run_command + pyQFlux/qfxConsole 或 Python 导入 qfxPyApi 创建独立模型，不能把后台模型的变化描述成当前窗口变化。不能在 GUI 代码里调用 qxapp.initialize() 或退出宿主。较长代码拆成短步骤，GUI 可能在每次脚本返回后刷新，不声称每一行代码都有连续动画。独立工程/网格回读使用固定脚本入口 qflux_validate（需要 qflux_check_exe 与 expected 清单），独立末场回读由求解验收入口执行；这两类后台检查不改当前 GUI。qflux_run 是明确标注的后台命令行计算。用户确实要求离线脚本时，请说明后由用户在设置页关闭实时模式，模型不得自行修改此模式。\n"
+    } else {
+        "\n# QFLUX 离线模式\n用户允许独立 QFLUX API 脚本。每次说明这是后台进程、产物保存位置及当前 GUI 是否重新加载；不能把离线处理报告成当前窗口已更新。qflux_execute 仍然只操作 GUI 宿主。\n"
+    });
+    s.push_str("\n环境判断：MCP 工具清单可读取只表示通道连通，QFLUX 监听就绪须以宿主列表和选定宿主状态为证；无宿主、没有选定宿主、求解失败是不同问题。已授权的 QFLUX 控制操作由 Agent 自动核验宿主，不要把查阅 API 文档说成完成仿真。技能配置字段是 enabled_skills，可用 configure 更新为已安装技能名称列表；get_state 会给出实际安装清单与路径。不要把 pyQFlux.exe 或 DLL 的存在当成结果场回读已通过，须实际导入匹配 API 并读到目标场。\n");
     if !cfg.llm.system_extra.trim().is_empty() {
         s.push_str("\n\n# 用户附加要求\n");
         s.push_str(cfg.llm.system_extra.trim());

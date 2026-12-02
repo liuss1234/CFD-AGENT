@@ -55,3 +55,49 @@ for line in sys.stdin:
     assert!(start.elapsed() < Duration::from_secs(3));
     stopper.join().unwrap();
 }
+
+#[test]
+fn reconnect_replaces_a_stale_qflux_client_with_the_current_config() {
+    // mock A：空工具列表（模拟 qflux-mcp.exe 旧路径失效、工具缺失）
+    let directory = std::env::temp_dir().join(format!(
+        "qflux-mcp-reconnect-{}",
+        crate::run_store::unique_id()
+    ));
+    std::fs::create_dir_all(&directory).unwrap();
+    let script_a = directory.join("mock_a.py");
+    let script_b = directory.join("mock_b.py");
+    let body = |tools: &str| {
+        format!(
+            r#"import json,sys
+def reply(i,v): print(json.dumps(dict(jsonrpc='2.0',id=i,result=v)),flush=True)
+for line in sys.stdin:
+ v=json.loads(line);m=v.get('method')
+ if m=='initialize': reply(v['id'],dict(protocolVersion='2024-11-05',capabilities={{}},serverInfo=dict(name='mock',version='1')))
+ elif m=='tools/list': reply(v['id'],dict(tools=[dict(name=n,description='t',inputSchema=dict(type='object',properties={{}})) for n in {tools}]))
+"#
+        )
+    };
+    std::fs::write(&script_a, body("[]")).unwrap();
+    std::fs::write(&script_b, body("['list_qflux_hosts','select_qflux_host']")).unwrap();
+    let srv_a = McpServer {
+        name: "qflux-mcp".into(),
+        command: "python".into(),
+        args: vec!["-u".into(), script_a.to_string_lossy().into()],
+        env: vec![],
+        enabled: true,
+    };
+    let mut registry = McpRegistry::new(&[srv_a.clone()]).0;
+    assert!(registry.defs().is_empty(), "mock A 应为空工具列表");
+    // 配置更新为新路径（mock B 有工具），重连后 defs 恢复
+    let srv_b = McpServer {
+        args: vec!["-u".into(), script_b.to_string_lossy().into()],
+        ..srv_a
+    };
+    let count = registry.reconnect("qflux-mcp", std::slice::from_ref(&srv_b)).expect("重连应成功");
+    assert_eq!(count, 2);
+    assert!(registry.defs().iter().any(|d| d.name == "mcp__qflux-mcp__list_qflux_hosts"));
+    // 配置中服务器被禁用时不再重连
+    let disabled = McpServer { enabled: false, ..srv_b };
+    assert!(registry.reconnect("qflux-mcp", std::slice::from_ref(&disabled)).is_none());
+    let _ = std::fs::remove_dir_all(&directory);
+}

@@ -6,10 +6,12 @@
 
 mod adapters;
 mod agent;
+mod builtin_skill;
 mod case_history;
 mod config;
 #[cfg(windows)]
 mod credentials;
+mod experience;
 mod llm;
 mod markdown;
 mod mcp;
@@ -25,6 +27,7 @@ mod tools;
 mod ui;
 mod validation;
 mod workflow;
+mod workflow_config;
 
 fn main() -> eframe::Result<()> {
     if let Some(path) = std::env::args_os()

@@ -42,9 +42,9 @@ pub fn autodetect(cfg: &mut crate::config::Config) -> Option<String> {
     let path = exe.to_string_lossy().to_string();
     // 已登记过：路径失效（换了安装目录）时更新，否则不重复添加
     if let Some(s) = cfg.mcp_servers.iter_mut().find(|s| s.name == "qflux-mcp") {
-        if !std::path::Path::new(s.command.trim()).is_file() {
+        if s.command.trim() != path || !std::path::Path::new(s.command.trim()).is_file() {
             s.command = path;
-            s.enabled = true;
+            // 保留用户显式关闭的状态，只同步安装根目录对应的组件路径。
             return Some("qflux-mcp".into());
         }
         return None;
@@ -208,6 +208,9 @@ impl McpClient {
         timeout_secs: u64,
         cancel: Option<&AtomicBool>,
     ) -> Result<Value> {
+        if cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+            bail!("操作已取消，未向 MCP 发送新请求（{method}）");
+        }
         let mut cancellation_sent = false;
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         self.send(&json!({
@@ -267,6 +270,18 @@ impl McpClient {
         directory: Option<&Path>,
         cancel: Option<&AtomicBool>,
     ) -> Result<(String, Vec<PathBuf>)> {
+        self.call_with_assets_timeout(full, args_json, directory, cancel, REQUEST_TIMEOUT_SECS)
+    }
+
+    /// 状态轮询使用短超时，避免每次轮询都叠加默认一分钟等待。
+    fn call_with_assets_timeout(
+        &self,
+        full: &str,
+        args_json: &str,
+        directory: Option<&Path>,
+        cancel: Option<&AtomicBool>,
+        timeout_secs: u64,
+    ) -> Result<(String, Vec<PathBuf>)> {
         let idx = self
             .defs
             .iter()
@@ -281,7 +296,7 @@ impl McpClient {
         let result = self.request_controlled(
             "tools/call",
             json!({"name": origin, "arguments": arguments}),
-            REQUEST_TIMEOUT_SECS,
+            timeout_secs,
             cancel,
         )?;
 
@@ -425,7 +440,9 @@ impl McpRegistry {
             match McpClient::start(srv) {
                 Ok(c) => {
                     let n = c.defs.len();
-                    notes.push(format!("MCP「{}」已连接，工具 {n} 个", c.name));
+                    notes.push(if c.name == "qflux-mcp" {
+                        format!("QFLUX MCP 通道已连接，工具 {n} 个；宿主尚未核验，首次控制时检查")
+                    } else { format!("MCP「{}」已连接，工具 {n} 个", c.name) });
                     clients.push(c);
                 }
                 Err(e) => notes.push(format!("MCP「{}」连接失败：{e:#}", srv.name)),
@@ -446,12 +463,72 @@ impl McpRegistry {
     }
 
     /// 按全名调用工具
+    #[allow(dead_code)]
     pub fn call(&self, full: &str, args_json: &str) -> Result<String> {
         self.call_with_assets(full, args_json, None)
             .map(|(text, _)| text)
     }
 
+    /// 宿主状态查询最多等待两秒，支持当前任务取消；不启动任何宿主。
+    pub fn call_status(&self, full: &str, args_json: &str, cancel: &AtomicBool) -> Result<String> {
+        for client in &self.clients {
+            if client.defs.iter().any(|definition| definition.name == full) {
+                return client.call_with_assets_timeout(full, args_json, None, Some(cancel), 2)
+                    .map(|(text, _)| text);
+            }
+        }
+        bail!("没有 MCP 服务器提供工具：{full}")
+    }
+
+    /// 长时操作（如宿主拉起）使用默认请求超时，不做两秒状态短询。
+    pub fn call_long(&self, full: &str, args_json: &str, cancel: &AtomicBool) -> Result<String> {
+        for client in &self.clients {
+            if client.defs.iter().any(|definition| definition.name == full) {
+                return client.call_with_assets_timeout(full, args_json, None, Some(cancel), REQUEST_TIMEOUT_SECS)
+                    .map(|(text, _)| text);
+            }
+        }
+        bail!("没有 MCP 服务器提供工具：{full}")
+    }
+
+    /// 判断指定全名工具是否已由任一已连接服务器提供。
+    pub fn has_tool(&self, full: &str) -> bool {
+        self.clients.iter().any(|c| c.defs.iter().any(|d| d.name == full))
+    }
+
+    /// 带显式超时的受控调用：求解排队或 GUI 长时间忙碌时，
+    /// 控制类工具需要比默认一分钟更长的窗口，避免误报失败。
+    pub fn call_controlled_timeout(
+        &self,
+        full: &str,
+        args_json: &str,
+        directory: Option<&Path>,
+        cancel: Option<&AtomicBool>,
+        timeout_secs: u64,
+    ) -> Result<(String, Vec<PathBuf>)> {
+        for client in &self.clients {
+            if client.defs.iter().any(|definition| definition.name == full) {
+                return client.call_with_assets_timeout(full, args_json, directory, cancel, timeout_secs);
+            }
+        }
+        bail!("没有 MCP 服务器提供工具：{full}")
+    }
+
+    /// 重新连接指定 MCP 服务器：旧客户端随移除被结束（Drop 会终止子进程），
+    /// 再按当前配置重新握手。用于运行期恢复工具缺失的连接
+    /// （例如 QFLUX 安装目录变更后 qflux-mcp.exe 旧路径失效）。
+    /// 配置中找不到该服务器或重连失败时返回 None；成功返回新工具数。
+    pub fn reconnect(&mut self, name: &str, servers: &[McpServer]) -> Option<usize> {
+        let srv = servers.iter().find(|s| s.name == name && s.enabled)?;
+        self.clients.retain(|c| c.name != name);
+        let client = McpClient::start(srv).ok()?;
+        let count = client.defs.len();
+        self.clients.push(client);
+        Some(count)
+    }
+
     /// 原生截图以图片文件交给 UI，不再丢弃为“image 内容”占位符。
+    #[allow(dead_code)]
     pub fn call_with_assets(
         &self,
         full: &str,

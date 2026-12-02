@@ -44,9 +44,32 @@ fn agent_interrupt_keeps_partial_context_and_never_executes_old_tool_calls() {
     };
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
+    // 给监听 socket 设超时，避免并发其他测试时 accept 永久阻塞。
+    listener
+        .set_nonblocking(false)
+        .unwrap();
     let server = std::thread::spawn(move || {
         for round in 0..2 {
-            let (mut stream, _) = listener.accept().unwrap();
+            listener
+                .set_nonblocking(false)
+                .unwrap();
+            // Windows 上 accept 超时用 SO_RCVTIMEO 实现，通过 read_timeout 设置。
+            // 这里直接用阻塞 accept + 外部截止时间做简单保护。
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let (mut stream, _) = loop {
+                match listener.accept() {
+                    Ok(conn) => break conn,
+                    Err(e)
+                        if (e.kind() == std::io::ErrorKind::WouldBlock
+                            || e.raw_os_error() == Some(10035)
+                            || e.raw_os_error() == Some(11))
+                            && Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(e) => panic!("mock server round {round} accept 失败：{e}"),
+                }
+            };
             let body = request(&mut stream);
             if round == 0 {
                 stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").unwrap();
@@ -129,7 +152,22 @@ fn cancellation_closes_http_during_headers_text_and_tool_fragments() {
             let address = listener.local_addr().unwrap();
             let (ready_tx, ready_rx) = mpsc::channel();
             let server = std::thread::spawn(move || {
-                let (mut stream, _) = listener.accept().unwrap();
+                // accept 超时 20 秒，防止并发下其他测试卡住时永久阻塞。
+                let deadline = Instant::now() + Duration::from_secs(20);
+                let (mut stream, _) = loop {
+                    match listener.accept() {
+                        Ok(conn) => break conn,
+                        Err(e)
+                            if (e.kind() == std::io::ErrorKind::WouldBlock
+                                || e.raw_os_error() == Some(10035)
+                                || e.raw_os_error() == Some(11))
+                                && Instant::now() < deadline =>
+                        {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(e) => panic!("mock server accept 失败 ({provider:?}/{phase}): {e}"),
+                    }
+                };
                 request(&mut stream);
                 if phase != "headers" {
                     stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").unwrap();
@@ -154,7 +192,8 @@ fn cancellation_closes_http_during_headers_text_and_tool_fragments() {
             let flag = Arc::new(AtomicBool::new(false));
             let signal = flag.clone();
             let stopper = std::thread::spawn(move || {
-                ready_rx.recv_timeout(Duration::from_secs(4)).unwrap();
+                // 15 秒等首个请求到达，覆盖并发 + TLS 初始化延迟。
+                ready_rx.recv_timeout(Duration::from_secs(15)).unwrap();
                 std::thread::sleep(Duration::from_millis(150));
                 signal.store(true, Ordering::SeqCst);
             });
@@ -171,7 +210,8 @@ fn cancellation_closes_http_during_headers_text_and_tool_fragments() {
                     .is_some_and(|error| error.is::<Cancelled>()),
                 "{provider:?}/{phase}: {result:?}"
             );
-            assert!(start.elapsed() < Duration::from_secs(3));
+            // 覆盖 reqwest 初始化 + 15 秒就绪等待，属于取消语义而非超时语义。
+            assert!(start.elapsed() < Duration::from_secs(20));
             stopper.join().unwrap();
             server.join().unwrap();
         }

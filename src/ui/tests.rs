@@ -27,8 +27,12 @@ pub(super) fn fixture() -> (App, Receiver<AgentCmd>, Sender<AgentEv>) {
         notice: None,
         test_rx: None,
         startup_warning: None,
+        config_recovery_confirm: false,
         pal: Palette::QFLUX,
         process_open: Vec::new(),
+        tool_groups_open: Vec::new(),
+        experience_dialog: None,
+        experience_generating: None,
         attachments: Vec::new(),
         skills: Vec::new(),
         skill_install_input: String::new(),
@@ -50,6 +54,8 @@ pub(super) fn fixture() -> (App, Receiver<AgentCmd>, Sender<AgentEv>) {
         output_viewer: crate::markdown::Viewer::default(),
         result_files: Vec::new(),
         connection_result: None,
+        models_rx: None,
+        model_options: Vec::new(),
         stage_notes: Vec::new(),
         live_log: String::new(),
         history: Vec::new(),
@@ -62,6 +68,20 @@ pub(super) fn fixture() -> (App, Receiver<AgentCmd>, Sender<AgentEv>) {
         usage: (0, 0, 0, 0),
     };
     (app, cmd_rx, ev_tx)
+}
+
+#[test]
+fn experience_prompt_does_not_request_a_model_until_user_clicks_organize() {
+    let (mut app,commands,_events)=fixture();
+    let source=PathBuf::from("isolated-task-evidence.json");
+    app.on_event(AgentEv::ExperienceReady(crate::experience::TaskPrompt {
+        id:"task-test".into(),goal:"核对网格边界".into(),evidence:source.clone(),target:String::new(),dismissed:false,saved:false,
+    }));
+    assert!(commands.try_recv().is_err(),"任务结束不能自动请求整理或修改 Skill");
+    assert!(app.bubbles.iter().any(|bubble|matches!(bubble,Bubble::Experience(_))));
+    app.experience_action(super::experience_ui::ExperienceAction::Generate(source.clone(),"workflow".into()));
+    assert!(matches!(commands.recv().unwrap(),AgentCmd::DraftExperience {source:path,skill} if path==source && skill=="workflow"));
+    assert!(app.busy && app.experience_dialog.as_ref().unwrap().generating);
 }
 
 #[test]
@@ -425,6 +445,86 @@ fn controls_stay_visible_at_supported_window_sizes() {
             );
         }
     }
+}
+
+/// 折叠态在空闲/运行/停止三种状态下都要显示阶段、状态与展开/关闭按钮，且不越界。
+#[test]
+fn collapsed_bar_keeps_stage_status_and_controls_in_all_states() {
+    let (mut app, _, _) = fixture();
+    let ctx = context();
+    let size = Vec2::new(COLLAPSED_W, COLLAPSED_H);
+    for (busy, stopping, stage, status) in [
+        (false, false, "待开始", "就绪"),
+        (true, false, "网格划分", "运行中"),
+        (true, true, "求解计算", "停止中"),
+    ] {
+        app.busy = busy;
+        app.stopping = stopping;
+        app.stage = stage.into();
+        app.collapsed = true;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| app.collapsed_ui(ui, ctx));
+        });
+        fn collect(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::Shape::Text(text) => out.push((
+                    text.galley.job.text.clone(),
+                    egui::Rect::from_min_size(text.pos, text.galley.size()),
+                )),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut labels = Vec::new();
+        for shape in output.shapes {
+            collect(&shape.shape, &mut labels);
+        }
+        for required in [status, stage, "展开", "×"] {
+            let rect = labels
+                .iter()
+                .find(|(label, _)| label == required)
+                .unwrap_or_else(|| panic!("折叠态未绘制 {required}（状态 {status}）"))
+                .1;
+            assert!(
+                rect.left() >= -1.0
+                    && rect.right() <= size.x + 1.0
+                    && rect.top() >= 0.0
+                    && rect.bottom() <= size.y,
+                "折叠态 {required} 越界: {rect:?}, size={size:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn empty_streaming_messages_do_not_push_the_answer_down() {
+    let (mut app, _rx, _events) = fixture();
+    let ctx = context();
+    app.cfg.show_process = true;
+    app.bubbles.push(Bubble::User { text: "继续".into(), files: vec![] });
+    app.bubbles.push(Bubble::Assistant { text: "可见结果".into(), process: false });
+    let size = Vec2::new(WIN_W, WIN_H);
+    render(&mut app, &ctx, size, vec![]);
+    let baseline = render(&mut app, &ctx, size, vec![])
+        .into_iter().find(|(label, _)| label == "可见结果").unwrap().1;
+    // 模拟多轮工具调用之间尚未产生正文的流式占位消息。
+    for _ in 0..20 {
+        app.bubbles.insert(1, Bubble::Assistant { text: " \n\t".into(), process: false });
+    }
+    render(&mut app, &ctx, size, vec![]);
+    let after = render(&mut app, &ctx, size, vec![])
+        .into_iter().find(|(label, _)| label == "可见结果").unwrap().1;
+    assert!((after.top() - baseline.top()).abs() < 1.0, "空占位消息不应占用对话区高度");
 }
 
 #[test]

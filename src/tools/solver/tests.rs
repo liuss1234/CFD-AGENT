@@ -1,0 +1,241 @@
+//! 随领域实现迁移的原有回归测试，保留原始断言。
+
+use super::*;
+use crate::adapters::{self, QStage};
+use crate::config::{Config};
+use crate::workflow::{Stage, StepStatus, Workflow};
+use std::sync::atomic::{AtomicBool};
+use std::sync::{Arc};
+use crate::tools::{execute, ToolEv, DIR_PROJECT, DIR_RESULTS, ToolCtx};
+use crate::tools::solver::validation::{SolveCheck, apply_solve_check, read_residuals, verify_solve};
+use crate::tools::context::ctx_setup;
+
+#[test]
+fn unconverged_qflux_result_is_not_archived() {
+    let root = std::env::temp_dir().join(format!("qfa-archive-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let project = root.join(DIR_PROJECT);
+    let data = project.join(adapters::CORE_SUBDIR).join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("demo-00005.dat"), b"flow field").unwrap();
+
+    for stage in [QStage::Solve, QStage::Recombine] {
+        let copied = archive_qflux_results(stage, false, &root, &project).unwrap();
+        assert!(copied.is_empty());
+        assert!(!root.join(DIR_RESULTS).exists());
+    }
+
+    std::fs::write(
+        data.join("fluid-Residual.dat"),
+        "#iter continuity\n5 1e-7\n",
+    )
+    .unwrap();
+    let copied = archive_qflux_results(QStage::Solve, true, &root, &project).unwrap();
+    assert!(copied.iter().any(|path| path.ends_with("demo-00005.dat")));
+    assert!(copied
+        .iter()
+        .all(|path| root.join(DIR_RESULTS).join(path).is_file()));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 单核无需外部 partition/recombine；没有官方读取器时不能放行合成场。
+#[test]
+fn serial_qflux_skips_partition_and_recombine_commands() {
+    let root = std::env::temp_dir().join(format!("qfa-serial-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let project = root.join(DIR_PROJECT);
+    let case = project.join(adapters::CORE_SUBDIR).join("case");
+    let data = project.join(adapters::CORE_SUBDIR).join("data");
+    std::fs::create_dir_all(&case).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(case.join("SaveData.memory"), b"case").unwrap();
+
+    let mut cfg = Config::default();
+    cfg.workspace = root.to_string_lossy().to_string();
+    cfg.qflux.mpi.clear();
+    cfg.qflux.cores = 4; // MPI 留空仍明确采用串行模式。
+    let mut wf = Workflow::default();
+    wf.reset(root.to_string_lossy().to_string());
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut emit = |_event: ToolEv| {};
+    let mut ctx = ToolCtx {
+        cfg: &mut cfg,
+        wf: &mut wf,
+        cancel: &cancel,
+        emit: &mut emit,
+    };
+
+    let partition = execute("qflux_run", r#"{"stage":"partition"}"#, &mut ctx);
+    assert!(partition.ok, "{}", partition.content);
+    assert!(partition.content.contains("跳过"));
+    // 分区不再有独立里程碑，只影响当前阶段显示
+    assert_eq!(ctx.wf.stage, Stage::Partition);
+
+    std::fs::write(
+        data.join("fluid-Residual.dat"),
+        "#iter continuity U.x walltime lefttime\n1 1e-5 2e-5 0.1 0\n",
+    )
+    .unwrap();
+    std::fs::write(data.join("SaveData-00001.dat"), b"field").unwrap();
+    let recombine = execute("qflux_run", r#"{"stage":"recombine"}"#, &mut ctx);
+    assert!(!recombine.ok, "未配置独立读取器，不得将合成场判为已验收");
+    assert!(recombine.content.contains("无需 recombine.exe"));
+    assert!(!ctx.wf.solve_done);
+    assert!(!ctx.wf.post_done, "合并与残差核验不能代替出图/统计后处理");
+    assert_eq!(ctx.wf.stage, Stage::Failed);
+    assert!(!root.join(DIR_RESULTS).join("latest.json").exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn qflux_live_offline_validation_requires_a_verified_interpreter() {
+    let (mut cfg,mut wf,cancel) = ctx_setup();
+    let mut emit = |_e: ToolEv| {};
+    let mut ctx = ToolCtx { cfg:&mut cfg,wf:&mut wf,cancel:&cancel,emit:&mut emit };
+    let out = execute("qflux_validate", r#"{"input":"mesh.cgns","expected":"expected.json"}"#, &mut ctx);
+    assert!(!out.ok && out.content.contains("qflux_check_exe"));
+    let out = execute("qflux_validate", r#"{"input":"case.qfx","expected":"expected.json","save_project":true}"#, &mut ctx);
+    assert!(!out.ok, "固定验收工具不能接受保存工程或任意代码参数");
+}
+
+#[test]
+fn qflux_live_script_validates_sources_and_avoids_reinitializing_gui() {
+    let (mut cfg,mut wf,cancel) = ctx_setup();
+    let mut emit = |_e: ToolEv| {};
+    let ctx = ToolCtx { cfg:&mut cfg,wf:&mut wf,cancel:&cancel,emit:&mut emit };
+    assert_eq!(qflux_script_source(r#"{"code":"print('GUI')"}"#, &ctx).unwrap(), "print('GUI')");
+    assert!(qflux_script_source(r#"{"code":"print(1)","script":"a.py"}"#, &ctx).is_err());
+    assert!(qflux_script_source(r#"{"code":"from qfxPyApi import qxapp; qxapp.initialize()"}"#, &ctx).is_err());
+    assert!(qflux_script_source(r#"{"script":"../../outside.py"}"#, &ctx).is_err());
+}
+
+/// 残差文件解析：跳过 iter/walltime/lefttime，只保留物理量残差
+#[test]
+fn parses_residual_table() {
+    let dir = std::env::temp_dir().join(format!("qfa-res-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = " #iter   continuity          U.x          U.y          U.z    walltime    lefttime\n\
+                     1   1.0000e+00   1.0000e+00   1.0000e+00   1.0000e+00  3.4671e-01  1.0398e+03\n\
+                     2   4.3467e-07   5.4335e-06   9.9858e-06   5.5918e-06  1.2209e+02  3.2842e+02\n";
+    std::fs::write(dir.join("fluid-Residual.dat"), text).unwrap();
+    let records = read_residuals(&dir);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].iter, Some(2));
+    assert_eq!(records[0].file, "fluid-Residual.dat");
+    assert_eq!(records[0].values.len(), 4);
+    assert_eq!(records[0].values[0].0, "continuity");
+    assert!((records[0].values[0].1 - 4.3467e-07).abs() < 1e-12);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 退出码为 0 但残差不达标时不得记为求解完成
+#[test]
+fn solve_check_requires_converged_residual() {
+    let dir = std::env::temp_dir().join(format!("qfa-solve-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let summary = verify_solve(&dir, 1e-4);
+    assert!(!summary.ok, "{}", summary.detail);
+
+    let text = "#iter continuity U.x\n1 1.0 1.0\n2 3.0e-3 2.0e-3\n";
+    std::fs::write(dir.join("fluid-Residual.dat"), text).unwrap();
+    let summary = verify_solve(&dir, 1e-4);
+    assert!(!summary.ok, "未收敛不应通过：{}", summary.detail);
+
+    let text = "#iter continuity U.x\n1 1.0 1.0\n2 3.0e-6 2.0e-6\n";
+    std::fs::write(dir.join("fluid-Residual.dat"), text).unwrap();
+    std::fs::write(
+        dir.join("case-00002.dat"),
+        b"synthetic field for file/iteration gate",
+    )
+    .unwrap();
+    let summary = verify_solve(&dir, 1e-4);
+    assert!(summary.ok, "{}", summary.detail);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 退出码成功但收敛核验失败时，工作流与步骤都必须置为失败。
+#[test]
+fn failed_solve_check_marks_workflow_failed() {
+    let mut wf = Workflow::default();
+    let idx = wf.begin_step(Stage::Solve, "QFLUX 求解");
+    wf.end_step(idx, true, "退出码 0");
+    let check = SolveCheck {
+        ok: false,
+        detail: "最大残差 1.0e+00 超过阈值".into(),
+    };
+    let verified = apply_solve_check(&mut wf, &check);
+    assert!(!verified);
+    assert!(!wf.solve_done);
+    assert_eq!(wf.stage, Stage::Failed);
+    assert_eq!(wf.steps[idx].status, StepStatus::Err);
+    assert!(wf.steps[idx].note.contains("超过阈值"));
+}
+
+/// 真实 CLI 把残差写到 core/data，核验需要能找到该位置
+#[test]
+fn solve_check_reads_core_data_dir() {
+    let dir = std::env::temp_dir().join(format!("qfa-solve-data-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let data = dir.join("core").join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let text = "#iter continuity U.x U.y U.z epsilon k walltime lefttime\n\
+                     1 0.0 1.0 1.0 1.0 7.5e-1 1.0 5.3e-2 5.3e1\n\
+                     2 0.0 2.0e-6 3.0e-6 1.0e-6 4.0e-6 5.0e-6 6.5e-2 3.2e1\n";
+    std::fs::write(data.join("fluid-Residual.dat"), text).unwrap();
+    std::fs::write(
+        data.join("case-00002.dat"),
+        b"synthetic field for file/iteration gate",
+    )
+    .unwrap();
+    let summary = verify_solve(&dir, 1e-4);
+    assert!(summary.ok, "{}", summary.detail);
+    assert!(
+        summary.detail.contains("fluid-Residual.dat@2"),
+        "{}",
+        summary.detail
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 多区域结果逐个验收；不能只挑 fluid 残差而漏掉其他区域。
+#[test]
+fn solve_check_checks_every_region_residual() {
+    let dir = std::env::temp_dir().join(format!("qfa-solve-regions-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let data = dir.join("core").join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        data.join("fluid-Residual.dat"),
+        "#iter continuity U.x walltime lefttime\n1 1.0 1.0 5e5 1e5\n2 2e-5 3e-5 6e5 0\n",
+    )
+    .unwrap();
+    std::fs::write(
+        data.join("solid-Residual.dat"),
+        "#iter energy walltime lefttime\n1 1.0 7e5 1e5\n2 4e-4 8e5 0\n",
+    )
+    .unwrap();
+    let summary = verify_solve(&dir, 1e-4);
+    assert!(!summary.ok, "solid 残差超过阈值：{}", summary.detail);
+    assert!(summary.detail.contains("solid-Residual.dat"));
+    assert!(summary.detail.contains("4.00e-4"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// NaN/Inf 不能被解析器忽略或当作小残差。
+#[test]
+fn solve_check_rejects_non_finite_residuals() {
+    let dir = std::env::temp_dir().join(format!("qfa-solve-nan-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("fluid-Residual.dat"),
+        "#iter continuity U.x walltime lefttime\n1 NaN Inf 1e9 0\n",
+    )
+    .unwrap();
+    let summary = verify_solve(&dir, 1e-4);
+    assert!(!summary.ok, "{}", summary.detail);
+    assert!(summary.detail.contains("NaN/Inf"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

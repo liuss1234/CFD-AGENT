@@ -15,6 +15,8 @@ use theme::{apply_style, setup_fonts};
 
 mod chat;
 mod history;
+mod experience_ui;
+use experience_ui::ExperienceDialog;
 use history::{HistoryAction, HistoryJob};
 mod queue;
 use queue::PendingMessage;
@@ -169,6 +171,7 @@ enum PickMode {
 }
 
 enum Bubble {
+    Experience(crate::experience::TaskPrompt),
     /// 工具原生图片始终可见，不归入默认折叠的工具日志。
     Artifact(PathBuf),
     /// 用户消息；`files` 为附件文件名（含截图）
@@ -225,9 +228,15 @@ pub struct App {
     notice: Option<(String, Instant, bool)>,
     test_rx: Option<Receiver<Result<String, String>>>,
     startup_warning: Option<String>,
+    /// 损坏配置只有在用户阅读确认后才允许备份并替换。
+    config_recovery_confirm: bool,
     pal: Palette,
     /// 已手动展开「中间过程」的轮次（键 = 该轮首个进程气泡下标）
     process_open: Vec<usize>,
+    /// 已手动展开工具记录组的轮次（键 = 该组首个工具气泡下标）
+    tool_groups_open: Vec<usize>,
+    experience_dialog: Option<ExperienceDialog>,
+    experience_generating: Option<PathBuf>,
     /// 待发送附件（截图与文件共用）
     attachments: Vec<PathBuf>,
     /// 已安装技能
@@ -264,6 +273,10 @@ pub struct App {
     result_files: Vec<PathBuf>,
     /// 连接结果常驻设置页，避免浮层消失后找不到失败原因。
     connection_result: Option<Result<String, String>>,
+    /// 正在获取模型列表的后台结果
+    models_rx: Option<Receiver<Result<Vec<String>, String>>>,
+    /// 接口实际返回的模型名；与内置预设合并后供下拉选择
+    model_options: Vec<String>,
     /// 本轮各环节的最新结果（环节名, 是否成功），用于逐条展示与进度条着色
     stage_notes: Vec<(String, bool)>,
     /// 正在执行命令的最新一行输出（实时显示在「正在处理」下方）
@@ -301,6 +314,8 @@ impl App {
         apply_style(&cc.egui_ctx, pal);
         let (cmd_tx, ev_rx, cancel) = agent::spawn(cfg.clone());
         let first_run = cfg.llm.api_key.trim().is_empty() && cfg.llm.provider == Provider::OpenAi;
+        // 启动即加载上次获取的模型列表缓存（按接口地址匹配，换接口自动失效）
+        let cached_models = crate::config::Config::load_model_cache(&cfg.llm.base_url);
         let mut app = Self {
             draft: cfg.clone(),
             cfg,
@@ -326,8 +341,12 @@ impl App {
             notice: None,
             test_rx: None,
             startup_warning: warning,
+            config_recovery_confirm: false,
             pal,
             process_open: Vec::new(),
+            tool_groups_open: Vec::new(),
+            experience_dialog: None,
+            experience_generating: None,
             logo: crate::media::logo_texture(&cc.egui_ctx),
             user_icon: crate::media::user_texture(&cc.egui_ctx),
             ext_tab: ExtTab::Skills,
@@ -343,6 +362,8 @@ impl App {
             output_viewer: crate::markdown::Viewer::default(),
             result_files: Vec::new(),
             connection_result: None,
+            models_rx: None,
+            model_options: cached_models,
             attachments: Vec::new(),
             skills: skill::list(),
             skill_install_input: String::new(),
@@ -362,6 +383,7 @@ impl App {
         if !first_run {
             app.restore_last_case();
         }
+        app.restore_experience_prompts();
         app
     }
 
@@ -405,18 +427,69 @@ impl App {
                 Err(TryRecvError::Disconnected) => self.test_rx = None,
             }
         }
+        if let Some(rx) = &self.models_rx {
+            match rx.try_recv() {
+                Ok(Ok(models)) => {
+                    let count = models.len();
+                    // 只在模型名为空时自动选中首个，避免覆盖用户已确认的模型。
+                    if self.draft.llm.model.trim().is_empty() {
+                        self.draft.llm.model = models[0].clone();
+                    }
+                    // 持久化缓存（绑定当前接口地址），下次启动直接可用
+                    crate::config::Config::save_model_cache(&self.cfg.llm.base_url, &models);
+                    self.model_options = models;
+                    self.toast(format!("已获取 {count} 个模型"), false);
+                    self.models_rx = None;
+                }
+                Ok(Err(error)) => {
+                    self.toast(format!("获取模型失败：{error}"), true);
+                    self.connection_result = Some(Err(format!("获取模型列表失败：{error}")));
+                    self.models_rx = None;
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => self.models_rx = None,
+            }
+        }
         if let Some((_, at, _)) = &self.notice {
             if at.elapsed() > Duration::from_secs(5) {
                 self.notice = None;
             }
         }
         if let Some(w) = self.startup_warning.take() {
+            // 启动诊断保持在会话里，短暂 toast 消失后仍可回看。
+            self.bubbles.push(Bubble::Notice {
+                text: w.clone(),
+                error: true,
+            });
             self.toast(w, true);
         }
     }
 
     fn on_event(&mut self, ev: AgentEv) {
         match ev {
+            AgentEv::ExperienceReady(mut prompt) => {
+                self.skills=skill::list();
+                prompt.target=self.cfg.enabled_skills.iter().find(|name|self.skills.iter().any(|meta|&meta.name==*name))
+                    .cloned().or_else(||self.skills.first().map(|meta|meta.name.clone())).unwrap_or_default();
+                if !self.bubbles.iter().any(|bubble|matches!(bubble,Bubble::Experience(old) if old.id==prompt.id)) {
+                    self.bubbles.push(Bubble::Experience(prompt));
+                }
+            }
+            AgentEv::ExperienceDraft {source,result} => {
+                self.experience_generating=None;
+                if let Some(dialog)=self.experience_dialog.as_mut().filter(|dialog|dialog.source==source) {
+                    dialog.generating=false;
+                    match result {
+                        Ok(review)=>{
+                            dialog.plans=review.items.iter().map(|item|format!("{:?}|{}|{}",review.merge(item),item.title,item.scope)).collect();
+                            dialog.selected=review.items.iter().map(|item|crate::experience::support(&review.evidence,item).is_ok()
+                                && matches!(review.merge(item),crate::experience::Merge::Add)).collect();
+                            dialog.review=Some(review);dialog.error=None;
+                        }
+                        Err(error)=>dialog.error=Some(error),
+                    }
+                }
+            }
             AgentEv::Artifact(path) => self.bubbles.push(Bubble::Artifact(path)),
             AgentEv::Busy(b) => {
                 if b && !self.busy {
@@ -575,6 +648,23 @@ impl App {
             }),
             AgentEv::Toast(t) => self.toast(t, false),
         }
+    }
+
+    /// 模型下拉选项：接口获取结果优先；当前配置的模型始终置顶
+    /// （即使接口列表里没有）；内置预设只在没有任何接口结果时兜底，
+    /// 换接口后不再把上一个接口的模型或无关预置混进下拉。
+    fn model_options(&self) -> Vec<String> {
+        let mut options = self.model_options.clone();
+        let current = self.cfg.llm.model.trim().to_string();
+        if !current.is_empty() && !options.iter().any(|model| model == &current) {
+            options.insert(0, current);
+        }
+        if options.is_empty() {
+            for preset in MODEL_PRESETS {
+                options.push((*preset).to_string());
+            }
+        }
+        options
     }
 
     fn toast(&mut self, text: String, error: bool) {
@@ -947,6 +1037,7 @@ impl eframe::App for App {
         }
 
         self.history_delete_dialog(ctx);
+        self.experience_review_dialog(ctx);
         self.notice_overlay(ctx);
         if !self.collapsed {
             self.output_viewer.show_preview(

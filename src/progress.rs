@@ -74,7 +74,7 @@ pub fn post_tool(name: &str, arguments: &str) -> bool {
             .and_then(Value::as_str)
             .is_some_and(|path| normalized(path).split('/').any(|part| part == "04_results"));
     }
-    if name == "run_command" || name.starts_with("mcp__") {
+    if name == "run_command" || name == "qflux_execute" || name.starts_with("mcp__") {
         let command = [
             "program",
             "args",
@@ -83,6 +83,7 @@ pub fn post_tool(name: &str, arguments: &str) -> bool {
             "operation",
             "command",
             "script",
+            "code",
         ]
         .iter()
         .filter_map(|key| args.get(key))

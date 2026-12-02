@@ -171,18 +171,79 @@ pub(super) fn draw_tool_card(ui: &mut Ui, card: &mut ToolCard, pal: Palette) {
         });
 }
 
+/// 多条工具调用的单行摘要；失败和中断状态常驻，点击后查看逐项信息。
+pub(super) fn draw_tool_group_summary(
+    ui: &mut Ui,
+    title: &str,
+    status: &str,
+    status_color: Color32,
+    running: bool,
+    expanded: bool,
+    pal: Palette,
+) -> egui::Response {
+    egui::Frame::default()
+        .fill(pal.card)
+        .stroke(Stroke::new(1.0_f32, pal.stroke))
+        .corner_radius(8)
+        .inner_margin(Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                if running {
+                    ui.spinner();
+                } else {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), egui::Sense::hover());
+                    ui.painter().circle_filled(rect.center(), 4.0, status_color);
+                }
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(title)
+                            .size(11.0)
+                            .strong()
+                            .color(pal.text),
+                    )
+                    .truncate(),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(if expanded { "收起" } else { "详情" })
+                            .size(9.0)
+                            .color(pal.muted),
+                    );
+                    egui::Frame::default()
+                        .fill(status_color.gamma_multiply(0.14))
+                        .corner_radius(20)
+                        .inner_margin(Margin::symmetric(7, 2))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(status)
+                                    .size(8.5)
+                                    .strong()
+                                    .color(status_color),
+                            );
+                        });
+                });
+            });
+        })
+        .response
+        .interact(egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// 工具名 → 用户可读的动作名
 pub(super) fn tool_title(name: &str) -> &str {
     match name {
         "run_geometry" => "几何建模",
         "run_mesh" => "网格划分",
-        "qflux_run" => "QFLUX 运行",
+        "qflux_run" => "QFLUX 后台计算",
+        "qflux_execute" => "QFLUX 实时操作",
+        "qflux_validate" => "QFLUX 独立验收（后台）",
         "get_output" => "读取运行输出",
         "stop" => "停止执行",
         "write_file" => "写入文件",
         "read_file" => "读取文件",
         "list_files" => "浏览目录",
-        "run_command" => "执行命令",
+        "run_command" => "执行外部命令",
         "configure" => "更新配置",
         "create_case" => "创建案例",
         "get_state" => "读取状态",
@@ -359,43 +420,6 @@ pub(super) fn hint_color(pal: Palette) -> Color32 {
     }
 }
 
-/// 模型行：预设下拉 + 自定义输入，两者绑定同一字段
-pub(super) fn model_row(
-    ui: &mut Ui,
-    label: &str,
-    value: &mut String,
-    presets: &[&str],
-    pal: Palette,
-) {
-    ui.horizontal(|ui| {
-        ui.add_sized(
-            [82.0, 20.0],
-            egui::Label::new(RichText::new(label).size(10.0).color(pal.muted)),
-        );
-        egui::ComboBox::from_id_salt("model-preset")
-            .selected_text(RichText::new(value.as_str()).size(9.5).color(pal.text))
-            .width(118.0)
-            .show_ui(ui, |ui| {
-                for m in presets {
-                    if ui
-                        .selectable_label(value.as_str() == *m, RichText::new(*m).size(10.0))
-                        .clicked()
-                    {
-                        *value = (*m).to_string();
-                    }
-                }
-            });
-        let width = (ui.available_width() - 2.0).max(56.0);
-        ui.add(
-            TextEdit::singleline(value)
-                .hint_text(RichText::new("自定义模型名").color(hint_color(pal)))
-                .font(egui::TextStyle::Monospace)
-                .desired_width(width),
-        );
-    });
-    ui.add_space(2.0);
-}
-
 /// 截图按钮：自绘小图标（不依赖字体符号，避免缺字显示为方框）
 pub(super) fn shot_chip(ui: &mut Ui, pal: Palette) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(28.0, 22.0), egui::Sense::click());
@@ -468,7 +492,8 @@ pub(super) fn path_row(
             [82.0, 20.0],
             egui::Label::new(RichText::new(label).size(10.0).color(pal.muted)),
         );
-        let width = (ui.available_width() - 58.0).max(60.0);
+        // 预留选择按钮和控件间距；窄窗时避免按钮越过设置面板右边界。
+        let width = (ui.available_width() - 70.0).max(56.0);
         ui.add(
             TextEdit::singleline(value)
                 .hint_text(RichText::new("路径").color(hint_color(pal)))

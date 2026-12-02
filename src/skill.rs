@@ -36,6 +36,45 @@ pub fn skills_root() -> PathBuf {
     base.join("qflux-agent").join("skills")
 }
 
+/// 新电脑首次运行时部署内嵌技能。已有同名技能及用户关闭状态不覆盖。
+pub fn bootstrap_bundled(cfg: &mut Config) -> Result<()> {
+    let root = skills_root();
+    let marker = root.parent().context("无法定位技能配置目录")?.join("builtin-skill-v1.installed");
+    if marker.is_file() {
+        return Ok(());
+    }
+    let name = "freecad-gmsh-qflux";
+    let destination = root.join(name);
+    std::fs::create_dir_all(&root)?;
+    if !destination.exists() {
+        let previous_enabled = cfg.enabled_skills.clone();
+        let staging = root.join(format!(".builtin-{}-{}", std::process::id(), chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()));
+        std::fs::create_dir(&staging)?;
+        let copied = (|| -> Result<()> {
+            for (relative, bytes) in crate::builtin_skill::FILES {
+                let path = staging.join(relative);
+                if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
+                std::fs::write(path, bytes)?;
+            }
+            std::fs::rename(&staging, &destination)?;
+            Ok(())
+        })();
+        if copied.is_err() { let _ = std::fs::remove_dir_all(&staging); }
+        copied?;
+        if !cfg.enabled_skills.iter().any(|item| item == name) {
+            cfg.enabled_skills.push(name.into());
+        }
+        // 保存失败不能把新安装状态误记为已完成，下次启动仍会明确提示。
+        if let Err(error) = cfg.save() {
+            let _ = std::fs::remove_dir_all(&destination);
+            cfg.enabled_skills = previous_enabled;
+            return Err(error);
+        }
+    }
+    std::fs::write(marker, b"freecad-gmsh-qflux 1.1.0\n")?;
+    Ok(())
+}
+
 /// 扫描已安装技能（按目录名排序）
 ///
 /// UI 与提示词注入共用此函数，保证两侧看到同一份清单，
@@ -140,11 +179,50 @@ pub fn install_github(url: &str) -> Result<String> {
     let name = sanitize_name(if title.is_empty() { &dir_name } else { &title });
 
     let dest = root.join(&name);
+    // 升级会整目录覆盖：先把用户已整理的经验暂存，新技能装好后再合并回去。
+    let mut experience_backup: Option<PathBuf> = None;
     if dest.exists() {
+        let experience = dest.join("references").join("agent-experience");
+        if experience.is_dir() {
+            let staging = root.join(format!(
+                ".experience-upgrade-{}-{}",
+                std::process::id(),
+                chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            ));
+            copy_dir(&experience, &staging).with_context(|| {
+                format!("技能升级前备份已有经验失败：{}", experience.display())
+            })?;
+            experience_backup = Some(staging);
+        }
         let _ = std::fs::remove_dir_all(&dest);
     }
-    copy_dir(&src, &dest)?;
+    if let Err(error) = copy_dir(&src, &dest) {
+        // 复制失败时清理暂存目录，不在技能根留下隐藏残留。
+        if let Some(staging) = &experience_backup {
+            let _ = std::fs::remove_dir_all(staging);
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(error);
+    }
     let _ = std::fs::remove_dir_all(&tmp);
+    if let Some(staging) = experience_backup {
+        if let Err(error) = crate::experience::restore_on_upgrade(&staging, &dest) {
+            // 合并失败不能丢用户经验：原样保留到独立目录，技能本身仍算安装成功。
+            let recovered = dest
+                .join("references")
+                .join(format!("agent-experience.recovered-{stamp}"));
+            match copy_dir(&staging, &recovered) {
+                Ok(()) => eprintln!(
+                    "旧经验合并失败，已原样保留到：{}（{error:#}）",
+                    recovered.display()
+                ),
+                Err(copy_error) => {
+                    eprintln!("旧经验合并与保留均失败：{error:#}；{copy_error:#}")
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&staging);
+    }
     Ok(name)
 }
 

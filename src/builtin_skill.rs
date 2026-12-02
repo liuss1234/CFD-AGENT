@@ -1,0 +1,21 @@
+//! 随 EXE 内嵌的技能资源，仅包含审核后的技能正文、脚本和教学示例。
+pub(super) const FILES: &[(&str, &[u8])] = &[
+    ("agents/openai.yaml", include_bytes!("../assets/skills/freecad-gmsh-qflux/agents/openai.yaml")),
+    ("assets/environment.example.json", include_bytes!("../assets/skills/freecad-gmsh-qflux/assets/environment.example.json")),
+    ("assets/fan-example.FCStd", include_bytes!("../assets/skills/freecad-gmsh-qflux/assets/fan-example.FCStd")),
+    ("references/environment.md", include_bytes!("../assets/skills/freecad-gmsh-qflux/references/environment.md")),
+    ("references/fan-example.md", include_bytes!("../assets/skills/freecad-gmsh-qflux/references/fan-example.md")),
+    ("references/geometry-meshing.md", include_bytes!("../assets/skills/freecad-gmsh-qflux/references/geometry-meshing.md")),
+    ("references/qflux-handoff.md", include_bytes!("../assets/skills/freecad-gmsh-qflux/references/qflux-handoff.md")),
+    ("scripts/fan_example/build_fan_cfd.py", include_bytes!("../assets/skills/freecad-gmsh-qflux/scripts/fan_example/build_fan_cfd.py")),
+    ("scripts/fan_example/check_fan_mesh.py", include_bytes!("../assets/skills/freecad-gmsh-qflux/scripts/fan_example/check_fan_mesh.py")),
+    ("scripts/fan_example/draw_axial_fan.FCMacro", include_bytes!("../assets/skills/freecad-gmsh-qflux/scripts/fan_example/draw_axial_fan.FCMacro")),
+    ("scripts/fan_example/export_face_signatures.py", include_bytes!("../assets/skills/freecad-gmsh-qflux/scripts/fan_example/export_face_signatures.py")),
+    ("scripts/fan_example/export_fan_si.py", include_bytes!("../assets/skills/freecad-gmsh-qflux/scripts/fan_example/export_fan_si.py")),
+    ("scripts/fan_example/mesh_fan_gmsh.py", include_bytes!("../assets/skills/freecad-gmsh-qflux/scripts/fan_example/mesh_fan_gmsh.py")),
+    ("scripts/fan_example/show_fan_cfd.FCMacro", include_bytes!("../assets/skills/freecad-gmsh-qflux/scripts/fan_example/show_fan_cfd.FCMacro")),
+    ("scripts/probe_environment.py", include_bytes!("../assets/skills/freecad-gmsh-qflux/scripts/probe_environment.py")),
+    ("scripts/qflux_handoff.py", include_bytes!("../assets/skills/freecad-gmsh-qflux/scripts/qflux_handoff.py")),
+    ("scripts/run_fan_example.py", include_bytes!("../assets/skills/freecad-gmsh-qflux/scripts/run_fan_example.py")),
+    ("SKILL.md", include_bytes!("../assets/skills/freecad-gmsh-qflux/SKILL.md")),
+];

@@ -4,6 +4,7 @@
 //! 并把流式文本、工具进度、阶段变化回传 UI。
 
 use crate::config::Config;
+use crate::experience;
 use crate::llm::{self, Msg};
 use crate::mcp::McpRegistry;
 use crate::prompt;
@@ -15,8 +16,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
+/// QFLUX 控制类 MCP 工具的单次调用超时（秒）。
+/// 求解排队或 GUI 长时间计算时可能长时间无响应，默认一分钟会误报失败；
+/// 普通 MCP 工具仍使用 mcp.rs 内的默认一分钟。
+const QFLUX_TOOL_TIMEOUT_SECS: u64 = 300;
+
 /// 发送给 Agent 的命令
 pub enum AgentCmd {
+    /// 用户明确点击整理后才请求模型生成草稿；不执行其中任何工具调用。
+    DraftExperience { source:PathBuf, skill:String },
     /// 用户消息：文本 + 图片（截图）路径 + 其它附件路径
     User {
         text: String,
@@ -40,6 +48,8 @@ pub enum AgentCmd {
 /// Agent 回传 UI 的事件
 #[derive(Clone, Debug)]
 pub enum AgentEv {
+    ExperienceReady(experience::TaskPrompt),
+    ExperienceDraft { source:PathBuf, result:Result<experience::Review,String> },
     Busy(bool),
     /// 轮次终态用于决定队列是否自动继续；中断不会把半成品标记完成。
     TurnFinished {
@@ -108,6 +118,7 @@ pub fn spawn(cfg: Config) -> (Sender<AgentCmd>, Receiver<AgentEv>, Arc<AtomicBoo
             cmd_rx,
             mcp,
             host_tried: false,
+            bound_gui_host: None,
             usage_in: 0,
             usage_out: 0,
             usage_cached: 0,
@@ -134,6 +145,8 @@ struct Agent {
     usage_cached: u64,
     /// 本轮是否已尝试自动拉起 QFLUX 宿主（每轮只试一次，避免重复开进程）
     host_tried: bool,
+    /// 会话内固定的 GUI 目标；宿主消失时不自动跳到另一个窗口。
+    bound_gui_host: Option<String>,
 }
 
 impl Agent {
@@ -151,6 +164,15 @@ impl Agent {
     fn run(&mut self) {
         while let Ok(cmd) = self.cmd_rx.recv() {
             match cmd {
+                AgentCmd::DraftExperience {source,skill} => {
+                    let _=self.ev.send(AgentEv::Busy(true));
+                    let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
+                        experience::draft(&self.cfg,&source,&skill,&self.cancel)
+                    )).unwrap_or_else(|_|Err(anyhow::anyhow!("整理线程发生异常，Skill 未修改"))).map_err(|error|format!("{error:#}"));
+                    let _=self.ev.send(AgentEv::ExperienceDraft {source,result});
+                    self.cancel.store(false,Ordering::SeqCst);
+                    let _=self.ev.send(AgentEv::Busy(false));
+                }
                 AgentCmd::User {
                     text,
                     preview,
@@ -271,6 +293,9 @@ impl Agent {
                     let _ = reply.send(crate::case_history::Reply { result, detached });
                 }
                 AgentCmd::Config(cfg) => {
+                    if self.cfg.qflux.live_gui != cfg.qflux.live_gui || self.cfg.qflux.root != cfg.qflux.root {
+                        self.bound_gui_host = None;
+                    }
                     self.cfg = cfg;
                     // 配置变更后重建 MCP 连接（启用的服务器可能变化）
                     let (mcp, notes) = McpRegistry::new(&self.cfg.mcp_servers);
@@ -301,61 +326,212 @@ impl Agent {
         }
     }
 
-    /// 确保 QFLUX 原生宿主（qflux.exe --lc）已注册
-    ///
-    /// 只在「调用 qflux-mcp 控制类工具」前触发，且每轮最多尝试一次：
-    /// 先查 list_qflux_hosts，已有宿主直接复用；为空才拉起新进程，避免重复开宿主。
-    fn ensure_qflux_host(&mut self) {
-        if self.host_tried || !self.cfg.qflux.auto_host {
-            return;
-        }
-        self.host_tried = true;
+    /// 控制前核验宿主；只在真实注册后放行，进程启动成功不等于监听就绪。
+    #[cfg(test)]
+    fn ensure_qflux_host(&mut self, tool: &str) -> anyhow::Result<()> {
+        self.ensure_qflux_target(tool, None, self.cfg.qflux.live_gui)
+    }
+
+    /// 列出当前 QFLUX 宿主；gui_only 时只保留 GUI 类型。每次调用即时借用，不跨重连持有。
+    fn qflux_host_list(&self, gui_only: bool) -> anyhow::Result<Vec<String>> {
+        let content = self.mcp.call_status("mcp__qflux-mcp__list_qflux_hosts", "{}", &self.cancel)?;
+        if gui_only { qflux_gui_host_ids(&content) } else { qflux_host_ids(&content) }
+    }
+
+    /// 实时模式只接受 GUI 类型宿主，并在整个会话内固定目标。
+    fn ensure_qflux_target(&mut self, tool: &str, requested: Option<&str>, gui_only: bool) -> anyhow::Result<()> {
         let list_tool = "mcp__qflux-mcp__list_qflux_hosts";
-        if let Ok(content) = self.mcp.call(list_tool, "{}") {
-            if content.contains("host_id") {
-                return; // 已有宿主，直接复用
+        // 首次列出宿主；只有「工具缺失」（qflux-mcp 未连接）才触发破坏性自动恢复
+        // （重连/拉起宿主）。工具存在但调用超时（如 GUI 正在计算）只提示稍候，
+        // 绝不重启 sidecar 或关掉正在计算的宿主。
+        let missing_tool = !self.mcp.has_tool(list_tool);
+        let mut hosts = match self.qflux_host_list(gui_only) {
+            Ok(hosts) => hosts,
+            Err(first_error) => {
+                if !missing_tool {
+                    anyhow::bail!("{first_error:#}；宿主可能正忙（如计算中），未重启宿主或拉起新窗口，请等待当前操作空闲后重试。");
+                }
+                if !self.cfg.qflux.auto_host {
+                    anyhow::bail!("{first_error:#}；自动启动宿主已关闭，请在设置页开启后重试，或先手动启动 QFLUX 监听。");
+                }
+                if self.host_tried {
+                    anyhow::bail!("本轮已尝试自动恢复 QFLUX MCP 与宿主，仍不可用：{first_error:#}；请检查安装根目录、许可证与监听设置。");
+                }
+                self.host_tried = true;
+                // 1) 先重连 qflux-mcp：安装目录变更后旧路径失效是最常见的工具缺失原因
+                let reconnected = self.mcp.reconnect("qflux-mcp", &self.cfg.mcp_servers);
+                if let Some(count) = reconnected {
+                    let _ = self.ev.send(AgentEv::ToolLog(format!("qflux-mcp 已重连（工具 {count} 个），重新核验宿主")));
+                }
+                // 2) 重连成功后轮询宿主注册（最多 10 秒），工具仍缺失则立即放弃轮询
+                let mut found = Vec::new();
+                if reconnected.is_some() {
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                    while std::time::Instant::now() < deadline {
+                        if self.cancel.load(Ordering::SeqCst) { break; }
+                        match self.qflux_host_list(gui_only) {
+                            Ok(list) if !list.is_empty() => { found = list; break; }
+                            Ok(_) => {}   // 工具恢复但宿主尚未注册，继续等
+                            Err(_) => break, // 工具仍未恢复，不再空转
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(500));
+                    }
+                }
+                if !found.is_empty() {
+                    // 恢复成功，落入下方统一的宿主选择与绑定逻辑
+                    found
+                } else {
+                    // 3) 工具仍缺失或宿主未注册：直接拉起宿主进程（QFLUX.exe --lc，兼容 qfxConsole.exe ui）
+                    let Some((exe, args)) = find_host_command(&self.cfg.qflux.root) else {
+                        anyhow::bail!("QFLUX MCP 工具不可用（{first_error:#}），且安装根目录中未找到 QFLUX.exe 或 qfxConsole.exe；请在设置页选择实际安装根目录。");
+                    };
+                    let _ = self.ev.send(AgentEv::ToolLog(format!(
+                        "QFLUX MCP 工具不可用，尝试拉起宿主：{} {}",
+                        exe.display(),
+                        args.join(" ")
+                    )));
+                    let mut cmd = std::process::Command::new(&exe);
+                    cmd.args(&args).current_dir(exe.parent().unwrap_or(Path::new(".")))
+                        // 宿主是 GUI 进程，不继承 Agent 的标准流，避免其句柄拖延本进程退出
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null());
+                    #[cfg(windows)] {
+                        use std::os::windows::process::CommandExt;
+                        cmd.creation_flags(0x0800_0000);
+                    }
+                    if let Err(error) = cmd.spawn() {
+                        anyhow::bail!("无法启动 QFLUX 宿主：{error}（MCP 工具不可用：{first_error:#}）");
+                    }
+                    // 4) 重连成功的场景：工具已恢复，拉起后继续轮询宿主注册（最多 15 秒）
+                    if reconnected.is_some() {
+                        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+                        let mut found = Vec::new();
+                        while std::time::Instant::now() < deadline {
+                            if self.cancel.load(Ordering::SeqCst) { break; }
+                            match self.qflux_host_list(gui_only) {
+                                Ok(list) if !list.is_empty() => { found = list; break; }
+                                Ok(_) => {}
+                                Err(_) => break,
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(500));
+                        }
+                        if !found.is_empty() {
+                            // 恢复成功，落入下方统一的宿主选择与绑定逻辑
+                            found
+                        } else {
+                            anyhow::bail!("已自动拉起宿主并重连 qflux-mcp，但宿主仍未注册（原错误：{first_error:#}）；请检查监听、许可证后重试。");
+                        }
+                    } else {
+                        anyhow::bail!("已尝试自动拉起宿主，但 qflux-mcp 仍未恢复（原错误：{first_error:#}）；请检查设置页 QFLUX 安装根目录与 qflux-mcp.exe 是否可用。");
+                    }
+                }
             }
-        }
-        let Some(exe) = find_host_exe(&self.cfg.qflux.root) else {
-            let _ = self.ev.send(AgentEv::ToolLog(
-                "未在 QFLUX 安装目录找到 QFLUX.exe，跳过自动启动宿主".into(),
-            ));
-            return;
         };
-        let _ = self.ev.send(AgentEv::ToolLog(format!(
-            "QFLUX 宿主未运行，自动启动：{} --lc",
-            exe.display()
-        )));
-        let mut cmd = std::process::Command::new(&exe);
-        cmd.arg("--lc");
-        if !self.cfg.qflux.root.trim().is_empty() {
-            cmd.current_dir(self.cfg.qflux.root.trim());
-        }
-        // 独立进程启动，不阻塞 Agent 线程；失败的退出码由轮询结果体现
-        let spawned = cmd.spawn();
-        if let Err(e) = spawned {
-            let _ = self
-                .ev
-                .send(AgentEv::ToolLog(format!("启动 QFLUX 宿主失败：{e}")));
-            return;
-        }
-        // 最多等 15 秒，宿主注册后可被 MCP 列出
-        for _ in 0..15 {
-            if self.cancel.load(Ordering::SeqCst) {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1000));
-            if let Ok(content) = self.mcp.call(list_tool, "{}") {
-                if content.contains("host_id") {
-                    let _ = self.ev.send(AgentEv::ToolLog("QFLUX 宿主已就绪".into()));
-                    return;
+        if gui_only {
+            if let Some(id) = requested {
+                if !hosts.iter().any(|host| host == id) {
+                    anyhow::bail!("指定的 GUI 宿主 {id} 不可用或不是 GUI 类型；未启动其他窗口，也未切换到后台。请重新列出并选择有效目标。");
                 }
             }
         }
-        let _ = self.ev.send(AgentEv::ToolLog(
-            "宿主启动后 15 秒内未注册，可能该版本不支持 --lc 或仍在加载；后续工具可能返回空宿主列表"
-                .into(),
-        ));
+        if gui_only && requested.is_none() {
+            if let Some(bound) = &self.bound_gui_host {
+                if !hosts.contains(bound) {
+                    anyhow::bail!("原绑定的 QFLUX GUI 宿主 {bound} 已离线；不会自动改到其他窗口或后台进程。请列出宿主后明确选择目标。");
+                }
+            }
+        }
+        if hosts.is_empty() {
+            if !self.cfg.qflux.auto_host {
+                anyhow::bail!("QFLUX MCP 已连接，但宿主为 0；自动启动已关闭。请启动 QFLUX 监听后重试，未执行本次控制操作。");
+            }
+            if self.host_tried {
+                anyhow::bail!("本轮已尝试启动 QFLUX，仍无可控制宿主；请检查监听与许可证，未重复启动进程。");
+            }
+            self.host_tried = true;
+            // 优先让 qflux-mcp 侧车自行拉起宿主（它知道 QFLUX.exe 位置与 --lc 参数）；
+            // 侧车报错（如已有宿主需先选择）时重新列一次宿主再决定。
+            let _ = self.mcp.call_long(
+                "mcp__qflux-mcp__ensure_qflux_host",
+                &serde_json::json!({"wait_timeout_sec": 20}).to_string(),
+                &self.cancel,
+            );
+            hosts = self.qflux_host_list(gui_only).unwrap_or_default();
+            if hosts.is_empty() {
+                // 回退：Agent 本地直接拉起（QFLUX.exe --lc / qfxConsole.exe ui）
+                let Some((exe, args)) = find_host_command(&self.cfg.qflux.root) else {
+                    anyhow::bail!("QFLUX MCP 已连接，但安装根目录中未找到 QFLUX.exe 或 qfxConsole.exe；请在设置页选择实际安装根目录。");
+                };
+                let _ = self.ev.send(AgentEv::ToolLog(format!("尝试启动 QFLUX 监听：{} {}", exe.display(), args.join(" "))));
+                let mut cmd = std::process::Command::new(&exe);
+                cmd.args(&args).current_dir(exe.parent().unwrap_or(Path::new(".")))
+                    // 宿主是 GUI 进程，不继承 Agent 的标准流，避免其句柄拖延本进程退出
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                #[cfg(windows)] {
+                    use std::os::windows::process::CommandExt;
+                    cmd.creation_flags(0x0800_0000);
+                }
+                let mut child = cmd.spawn().map_err(|error| anyhow::anyhow!("无法启动 QFLUX 宿主：{error}"))?;
+                // 每次状态查询限时两秒，总轮询受墙钟截止时间约束。
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                let mut exit_status = None;
+                while hosts.is_empty() && std::time::Instant::now() < deadline {
+                    if self.cancel.load(Ordering::SeqCst) { anyhow::bail!("已取消 QFLUX 宿主就绪检查；已启动的 GUI 请自行核对状态"); }
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    if exit_status.is_none() { exit_status = child.try_wait().ok().flatten(); }
+                    hosts = self.qflux_host_list(gui_only)?;
+                }
+                if hosts.is_empty() {
+                    anyhow::bail!("QFLUX MCP 通道正常，但启动后仍未发现监听宿主（启动进程退出状态：{:?}）。请检查软件版本、许可证与监听设置；已拦截本次控制操作，不代表求解器计算失败。", exit_status);
+                }
+                let _ = self.ev.send(AgentEv::ToolLog("已核验 QFLUX 宿主注册成功".into()));
+            }
+        }
+        if gui_only {
+            let target = if let Some(id) = requested {
+                if !hosts.iter().any(|host| host == id) {
+                    anyhow::bail!("目标 {id} 不是当前可用的 QFLUX GUI 宿主；实时模式不能选择控制台宿主。可用 GUI：{}", hosts.join("、"));
+                }
+                id.to_string()
+            } else if let Some(bound) = &self.bound_gui_host {
+                bound.clone()
+            } else if hosts.len() == 1 {
+                hosts[0].clone()
+            } else {
+                anyhow::bail!("发现多个 QFLUX GUI：{}。请先调用 select_qflux_host 指定窗口，未执行操作。", hosts.join("、"));
+            };
+            if self.cancel.load(Ordering::SeqCst) { anyhow::bail!("已取消 GUI 绑定检查"); }
+            self.mcp.call_status("mcp__qflux-mcp__select_qflux_host", &serde_json::json!({"host_id":target}).to_string(), &self.cancel)?;
+            self.mcp.call_status("mcp__qflux-mcp__get_qflux_host_info", "{}", &self.cancel)?;
+            let changed = self.bound_gui_host.as_deref() != Some(target.as_str());
+            self.bound_gui_host = Some(target.clone());
+            // 首次绑定时请求显示目标窗口；后续短调用不反复抢走用户输入焦点。
+            if changed {
+                if let Ok(records) = self.mcp.call_status(list_tool, "{}", &self.cancel) {
+                    if let Some(pid) = qflux_host_pid(&records, &target) {
+                        let shown = reveal_qflux_gui(pid);
+                        let note = if shown { "已请求将目标窗口置于前台" } else { "系统未确认前台切换，请核对该 PID 对应窗口" };
+                        let _ = self.ev.send(AgentEv::ToolLog(format!("目标 GUI PID={pid}：{note}")));
+                    }
+                }
+            }
+            let _ = self.ev.send(AgentEv::ToolLog(format!("执行目标：QFLUX GUI {target}；实时操作，不使用独立 pyQFlux")));
+            return Ok(());
+        }
+        // 显式选择由调用方指定；不会把操作悄悄切到另一个已打开的工程。
+        if tool.ends_with("__select_qflux_host") { return Ok(()); }
+        if self.mcp.call_status("mcp__qflux-mcp__get_qflux_host_info", "{}", &self.cancel).is_ok() {
+            return Ok(());
+        }
+        if hosts.len() != 1 {
+            anyhow::bail!("发现 {} 个 QFLUX 宿主，但当前会话尚未选定。请先调用 select_qflux_host 明确选择目标：{}；未执行控制操作。", hosts.len(), hosts.join("、"));
+        }
+        self.mcp.call_status("mcp__qflux-mcp__select_qflux_host", &serde_json::json!({"host_id":hosts[0]}).to_string(), &self.cancel)?;
+        self.mcp.call_status("mcp__qflux-mcp__get_qflux_host_info", "{}", &self.cancel)?;
+        Ok(())
     }
 
     /// 单轮对话：反复「模型 → 工具 → 模型」直到模型给出最终文本
@@ -371,15 +547,19 @@ impl Agent {
         }
         let stage_at_start = self.wf.stage;
         let mut session_events: Vec<serde_json::Value> = Vec::new();
+        let mut experience_records=Vec::new();
         let mut final_text: Option<String> = None;
         let mut terminal_error = false;
         let mut last_tool_ok = None;
         let (body, uris) = self.compose_message(text, images, files);
         // 动态状态（环境/进度/最近步骤）拼在本轮用户消息前：
         // 系统消息只保留稳定内容，前缀缓存才能跨轮命中。
+        let learned=experience::retrieval(&self.cfg,text);
+        if !learned.is_empty(){let _=self.ev.send(AgentEv::Toast("已检索本次相关的已审阅 Skill 经验".into()));}
         let body = format!(
-            "{}\n\n# 用户请求\n{}",
+            "{}\n\n{}\n\n# 用户请求\n{}",
             prompt::context(&self.cfg, &self.wf),
+            learned,
             body
         );
         self.history.push(Msg::user_with_images(body, uris));
@@ -488,6 +668,7 @@ impl Agent {
 
             let mut abort_from: Option<(usize, &'static str)> = None;
             let mut stuck = false;
+            let mut live_failure: Option<String> = None;
             for (idx, call) in out.tool_calls.iter().enumerate() {
                 if self.cancel.load(Ordering::SeqCst) {
                     abort_from = Some((idx, "用户已取消，工具未执行"));
@@ -543,13 +724,34 @@ impl Agent {
                     }
                 };
                 // 单个工具 panic 隔离：转成错误结果继续跑，不能让整个 Agent 线程退出
+                let mut live_target_failed = false;
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    if call.name.starts_with("mcp__") {
-                        // 控制 QFLUX 前先确保宿主存在（宿主缺失时 qflux-mcp 只会返回空列表）
-                        if call.name.starts_with("mcp__qflux-mcp__")
-                            && !call.name.ends_with("list_qflux_hosts")
-                        {
-                            self.ensure_qflux_host();
+                    if call.name.starts_with("mcp__") || call.name == "qflux_execute" {
+                        let native_live = call.name == "qflux_execute";
+                        let mcp_name = if native_live { "mcp__qflux-mcp__run_qfx_python" } else { &call.name };
+                        let mcp_args = if native_live {
+                            let source = {
+                                let ctx = ToolCtx { cfg:&mut self.cfg, wf:&mut self.wf, cancel:&self.cancel, emit:&mut emit };
+                                tools::qflux_script_source(&call.arguments, &ctx)
+                            };
+                            match source {
+                                Ok(code) => serde_json::json!({"code":code}).to_string(),
+                                Err(error) => return tools::ToolOut { ok:false,content:format!("实时脚本未执行：{error:#}") },
+                            }
+                        } else { call.arguments.clone() };
+                        if qflux_requires_host(mcp_name) {
+                            let parsed: serde_json::Value = serde_json::from_str(&mcp_args).unwrap_or_default();
+                            let requested = if mcp_name.ends_with("__select_qflux_host") { parsed.get("host_id").and_then(|v| v.as_str()) } else { None };
+                            if mcp_name.ends_with("__run_qfx_python") && (native_live || self.cfg.qflux.live_gui) {
+                                if let Err(error) = tools::validate_qflux_gui_code(parsed.get("code").and_then(|v| v.as_str()).unwrap_or("")) {
+                                    return tools::ToolOut { ok:false,content:format!("GUI 代码未执行：{error:#}") };
+                                }
+                            }
+                            let gui_only = native_live || self.cfg.qflux.live_gui;
+                            if let Err(error) = self.ensure_qflux_target(mcp_name, requested, gui_only) {
+                                live_target_failed = gui_only;
+                                return tools::ToolOut { ok: false, content: format!("QFLUX 就绪检查未通过：{error:#}") };
+                            }
                         }
                         // 外部 MCP 工具
                         let root = if self.wf.case_dir.trim().is_empty() {
@@ -559,11 +761,18 @@ impl Agent {
                                 .join("04_results")
                                 .join("mcp-images")
                         };
-                        match self.mcp.call_with_assets_controlled(
-                            &call.name,
-                            &call.arguments,
+                        // 控制宿主的工具给长超时；其余外部 MCP 工具保持默认一分钟。
+                        let mcp_timeout = if qflux_requires_host(mcp_name) {
+                            QFLUX_TOOL_TIMEOUT_SECS
+                        } else {
+                            60
+                        };
+                        match self.mcp.call_controlled_timeout(
+                            mcp_name,
+                            &mcp_args,
                             Some(&root),
                             Some(&self.cancel),
+                            mcp_timeout,
                         ) {
                             Ok((content, images)) => {
                                 produced_images = images.clone();
@@ -574,6 +783,9 @@ impl Agent {
                                     }));
                                     let _ = self.ev.send(AgentEv::Artifact(image));
                                 }
+                                let content = if qflux_requires_host(mcp_name) && (native_live || self.cfg.qflux.live_gui) {
+                                    format!("执行方式：实时 GUI；目标宿主：{}\n{}", self.bound_gui_host.as_deref().unwrap_or("未绑定"), content)
+                                } else { content };
                                 tools::ToolOut { ok: true, content }
                             }
                             Err(e) => {
@@ -624,6 +836,9 @@ impl Agent {
                 };
 
                 last_tool_ok = Some(result.ok);
+                if experience::simulation_action(&call.name,&call.arguments) {
+                    experience_records.push(experience::observation(&self.cfg,experience_records.len()+1,&call.name,result.ok,&result.content));
+                }
                 crate::progress::finish(
                     &mut self.wf,
                     &call.name,
@@ -670,7 +885,14 @@ impl Agent {
                     }
                 }
 
-                if call.name == "configure" {
+                if call.name == "configure" && result.ok {
+                    if crate::mcp::autodetect(&mut self.cfg).is_some() {
+                        self.bound_gui_host = None;
+                        let (registry, notes) = McpRegistry::new(&self.cfg.mcp_servers);
+                        self.mcp = registry;
+                        for note in notes { let _ = self.ev.send(AgentEv::Toast(note)); }
+                    }
+                    self.refresh_system();
                     let _ = self.ev.send(AgentEv::Config(self.cfg.clone()));
                 }
                 let _ = self
@@ -679,6 +901,11 @@ impl Agent {
                 self.publish_progress();
 
                 self.history.push(Msg::tool(call, result.content.clone()));
+                if live_target_failed {
+                    live_failure = Some(result.content.clone());
+                    abort_from = Some((idx + 1, "实时 GUI 尚未就绪，后续操作未执行；不回退后台"));
+                    break;
+                }
             }
 
             // 中途中断时补齐未执行工具的占位结果，保证消息序列完整
@@ -688,6 +915,14 @@ impl Agent {
                 }
             }
 
+            if let Some(reason) = live_failure {
+                terminal_error = true;
+                let message = format!("QFLUX 实时操作已暂停，没有切换到后台。{reason}。确认目标窗口及监听后再继续。");
+                self.history.push(Msg::assistant(message.clone()));
+                final_text = Some(message.clone());
+                let _ = self.ev.send(AgentEv::Error(message));
+                break;
+            }
             if stuck {
                 let _ = self.ev.send(AgentEv::Toast(
                     "检测到重复调用，已暂停本轮；请调整参数或换一种做法".into(),
@@ -761,6 +996,19 @@ impl Agent {
             }
         }
 
+        // 一轮含真实仿真操作的任务结束时仅提供提示；此处不调用模型、不写 Skill。
+        if !experience_records.is_empty() && !self.cancel.load(Ordering::SeqCst) {
+            let root=if !case.is_empty(){PathBuf::from(&case)}else{
+                Config::path().parent().unwrap_or(Path::new(".")).join("task-records")
+            };
+            let recorded=std::fs::create_dir_all(&root).map_err(anyhow::Error::from).and_then(|_|
+                experience::record_task(&self.cfg,&root,&turn_text,experience_records,terminal_error || last_tool_ok==Some(false),false)
+            );
+            match recorded {
+                Ok(prompt)=>{let _=self.ev.send(AgentEv::ExperienceReady(prompt));}
+                Err(error)=>{let _=self.ev.send(AgentEv::Toast(format!("任务已结束，经验记录未写入：{error:#}")));}
+            }
+        }
         let _ = self.ev.send(AgentEv::AssistantEnd);
         let _ = self.ev.send(AgentEv::TurnFinished {
             // 仅判断本轮，避免上一轮 Failed 状态让后续普通问答永久暂停队列。
@@ -1118,25 +1366,98 @@ fn summarize_dropped(msgs: &[Msg]) -> String {
     lines.join("\n")
 }
 
-/// 在 QFLUX 安装根目录中定位宿主可执行文件（大小写不敏感，兼容 QFLUX.exe / qflux.exe）
-fn find_host_exe(root: &str) -> Option<PathBuf> {
-    let root = root.trim();
-    if root.is_empty() {
-        return None;
-    }
-    let dir = Path::new(root);
-    for name in ["QFLUX.exe", "qflux.exe"] {
-        let p = dir.join(name);
-        if p.is_file() {
-            return Some(p);
+/// 仅实际控制宿主的工具需要就绪检查；查阅 API 文档不启动 GUI。
+fn qflux_requires_host(name: &str) -> bool {
+    matches!(name, "mcp__qflux-mcp__select_qflux_host" | "mcp__qflux-mcp__get_qflux_host_info"
+        | "mcp__qflux-mcp__run_qfx_python" | "mcp__qflux-mcp__reset_qfx_python_context")
+}
+
+/// 从真实 JSON 对象取宿主 ID；拒绝说明文本里出现 host_id 就算注册成功。
+/// 按已验证的宿主 ID 查 PID，不按窗口标题猜测目标。
+fn qflux_host_pid(content: &str, target: &str) -> Option<u32> {
+    fn find(value: &serde_json::Value, target: &str) -> Option<u32> {
+        match value {
+            serde_json::Value::Array(items) => items.iter().find_map(|item| find(item,target)),
+            serde_json::Value::Object(object) => {
+                if object.get("host_id").and_then(|v|v.as_str())==Some(target) {
+                    return object.get("pid").and_then(|v|v.as_u64()).and_then(|pid|u32::try_from(pid).ok()).filter(|pid|*pid>0);
+                }
+                ["result","hosts","data","host"].iter().find_map(|key|object.get(*key).and_then(|value|find(value,target)))
+            }
+            _ => None,
         }
     }
-    let rd = std::fs::read_dir(dir).ok()?;
-    rd.flatten().map(|e| e.path()).find(|p| {
-        p.file_name()
-            .map(|n| n.to_string_lossy().eq_ignore_ascii_case("qflux.exe"))
-            .unwrap_or(false)
-    })
+    serde_json::Deserializer::from_str(content).into_iter::<serde_json::Value>()
+        .filter_map(Result::ok).find_map(|value|find(&value,target))
+}
+
+#[cfg(windows)]
+fn reveal_qflux_gui(pid: u32) -> bool {
+    use windows_sys::Win32::{Foundation::{HWND,LPARAM},UI::WindowsAndMessaging::{EnumWindows,GetWindowThreadProcessId,IsWindowVisible,IsIconic,ShowWindow,SetForegroundWindow,SW_RESTORE}};
+    struct Target { pid:u32, window:HWND }
+    unsafe extern "system" fn visit(window:HWND,parameter:LPARAM)->i32 {
+        let target = &mut *(parameter as *mut Target);
+        let mut owner=0;
+        GetWindowThreadProcessId(window,&mut owner);
+        if owner==target.pid && IsWindowVisible(window)!=0 { target.window=window;return 0; }
+        1
+    }
+    let mut target = Target {pid,window:std::ptr::null_mut()};
+    unsafe {
+        EnumWindows(Some(visit), &mut target as *mut Target as LPARAM);
+        if target.window.is_null() { return false; }
+        if IsIconic(target.window)!=0 { ShowWindow(target.window,SW_RESTORE); }
+        SetForegroundWindow(target.window)!=0
+    }
+}
+
+#[cfg(not(windows))]
+fn reveal_qflux_gui(_pid:u32)->bool { false }
+
+fn qflux_host_ids(content: &str) -> anyhow::Result<Vec<String>> {
+    parse_qflux_host_ids(content, false)
+}
+
+fn qflux_gui_host_ids(content: &str) -> anyhow::Result<Vec<String>> {
+    parse_qflux_host_ids(content, true)
+}
+
+fn parse_qflux_host_ids(content: &str, gui_only: bool) -> anyhow::Result<Vec<String>> {
+    fn collect(value: &serde_json::Value, ids: &mut Vec<String>, gui_only: bool) {
+        match value {
+            serde_json::Value::Array(items) => { for item in items { collect(item, ids, gui_only); } }
+            serde_json::Value::Object(object) => {
+                let gui = object.get("host_type").and_then(|v| v.as_str()).is_some_and(|kind| kind.eq_ignore_ascii_case("gui"));
+                if !gui_only || gui {
+                    if let Some(id) = object.get("host_id").and_then(|v| v.as_str()).filter(|id| !id.trim().is_empty()) {
+                        if !ids.iter().any(|existing| existing == id) { ids.push(id.to_string()); }
+                    }
+                }
+                for key in ["result", "hosts", "data", "host"] {
+                    if let Some(nested) = object.get(key) { collect(nested, ids, gui_only); }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut ids = Vec::new();
+    for value in serde_json::Deserializer::from_str(content).into_iter::<serde_json::Value>() {
+        collect(&value.map_err(|error| anyhow::anyhow!("宿主列表不是可识别的 JSON：{error}"))?, &mut ids, gui_only);
+    }
+    Ok(ids)
+}
+
+/// 兼容两个本机入口；无论哪种入口，都必须由 MCP 回读宿主注册状态。
+fn find_host_command(root: &str) -> Option<(PathBuf, Vec<String>)> {
+    if root.trim().is_empty() { return None; }
+    let dir = Path::new(root.trim());
+    let entries: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|entry| entry.path()).filter(|path| path.is_file()).collect();
+    for (name, args) in [("qflux.exe", vec!["--lc".into()]), ("qfxconsole.exe", vec!["ui".into()])] {
+        if let Some(path) = entries.iter().find(|path| path.file_name().is_some_and(|file| file.to_string_lossy().eq_ignore_ascii_case(name))) {
+            return Some((path.clone(), args));
+        }
+    }
+    None
 }
 
 /// 工具调用的一行摘要（显示在消息卡片上）
@@ -1150,6 +1471,7 @@ fn summarize_call(call: &llm::ToolCall) -> String {
                 .unwrap_or_default();
             format!("更新配置：{}", keys.join(", "))
         }
+        "qflux_execute" => "在绑定的 QFLUX GUI 中执行；无后台回退".into(),
         "qflux_run" => format!(
             "阶段：{}",
             args.get("stage").and_then(|v| v.as_str()).unwrap_or("-")
@@ -1211,6 +1533,261 @@ mod tests {
     use super::*;
     use crate::llm::ToolCall;
 
+    /// 生成工具列表可变的 QFLUX MCP mock 脚本：tools 为 Python 列表字面量，
+    /// hosts 为 list_qflux_hosts 的返回 JSON；list_error 为 true 时 list 调用返回
+    /// isError（模拟宿主正忙导致侧车调用失败），且不响应后续请求。
+    fn qflux_mock_script(tools: &str, hosts: &str, list_error: bool) -> String {
+        let list_error_py = if list_error { "True" } else { "False" };
+        format!(r#"import json,sys
+hosts=json.loads({hosts:?});selected=None;list_error={list_error_py}
+for host in hosts: host.setdefault("host_type","gui")
+def reply(i,v): print(json.dumps(dict(jsonrpc='2.0',id=i,result=v)),flush=True)
+def result(i,value,error=False): reply(i,dict(isError=error,content=[dict(type='text',text=json.dumps(value))]))
+for line in sys.stdin:
+ v=json.loads(line);m=v.get('method')
+ if m=='initialize': reply(v['id'],dict(protocolVersion='2024-11-05',capabilities={{}},serverInfo=dict(name='mock',version='1')))
+ elif m=='tools/list': reply(v['id'],dict(tools=[dict(name=n,description='test',inputSchema=dict(type='object',properties={{}})) for n in {tools}]))
+ elif m=='tools/call':
+  p=v['params'];n=p['name']
+  if n=='list_qflux_hosts': result(v['id'],hosts,list_error)
+  elif n=='select_qflux_host': selected=p['arguments']['host_id'];result(v['id'],dict(host_id=selected))
+  else: result(v['id'],dict(host_id=selected) if selected else 'not selected',not bool(selected))
+"#)
+    }
+
+    /// 用本地 stdio 服务模拟宿主发现和选择，不启动 QFLUX 或接触许可证。
+    /// 工具列表与宿主列表可配置；list_error 模拟「工具在但调用失败」（宿主忙）。
+    fn qflux_recovery_fixture(tools: &str, hosts: &str, auto_host: bool, list_error: bool) -> (Agent, PathBuf) {
+        let root = std::env::temp_dir().join(format!("qflux-recovery-{}", crate::run_store::unique_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let script = root.join("server.py");
+        std::fs::write(&script, qflux_mock_script(tools, hosts, list_error)).unwrap();
+        let mut cfg = Config::default();
+        cfg.qflux.auto_host = auto_host;
+        cfg.qflux.root = root.to_string_lossy().into_owned();
+        cfg.mcp_servers.push(crate::config::McpServer { name:"qflux-mcp".into(), command:"python".into(),
+            args:vec!["-u".into(),script.to_string_lossy().into()],env:vec![],enabled:true });
+        let (mcp, _) = McpRegistry::new(&cfg.mcp_servers);
+        assert!(!mcp.defs().is_empty() || tools == "[]", "空工具列表 fixture 应无工具");
+        let (_, cmd_rx) = channel();
+        let (ev, _) = channel();
+        (Agent { cfg,wf:Workflow::default(),history:vec![],cancel:Arc::new(AtomicBool::new(false)),
+            ev,cmd_rx,mcp,host_tried:false,bound_gui_host:None,usage_in:0,usage_out:0,usage_cached:0 }, root)
+    }
+
+    /// 原有 preflight 用例：工具齐全（list/select/get），自动启动关闭。
+    fn qflux_preflight_fixture(hosts: &str) -> (Agent, PathBuf) {
+        qflux_recovery_fixture("['list_qflux_hosts','select_qflux_host','get_qflux_host_info']", hosts, false, false)
+    }
+
+    /// 清理 fixture 临时目录（server.py 可能已被重连替换为 server_b.py）。
+    fn qflux_fixture_cleanup(root: &Path) {
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn qflux_missing_mcp_tool_attempts_host_launch_once_per_turn() {
+        // MCP 无任何工具（模拟 qflux-mcp.exe 未连接），自动启动开启，安装根目录无 QFLUX.exe
+        let (mut agent, root) = qflux_recovery_fixture("[]", "[]", true, false);
+        let error = agent.ensure_qflux_host("mcp__qflux-mcp__run_qfx_python").unwrap_err();
+        assert!(agent.host_tried, "工具缺失时应记为本轮已尝试自动恢复");
+        assert!(format!("{error:#}").contains("未找到 QFLUX.exe"), "实际错误：{error:#}");
+        // 第二轮调用不再重复尝试
+        let error2 = agent.ensure_qflux_host("mcp__qflux-mcp__run_qfx_python").unwrap_err();
+        assert!(format!("{error2:#}").contains("本轮已尝试自动恢复"), "实际错误：{error2:#}");
+        drop(agent);
+        qflux_fixture_cleanup(&root);
+    }
+
+    #[test]
+    fn qflux_missing_mcp_tool_reports_spawn_failure_clearly() {
+        // MCP 无工具，根目录存在但不可执行的 QFLUX.exe（纯文本占位）
+        let (mut agent, root) = qflux_recovery_fixture("[]", "[]", true, false);
+        std::fs::write(root.join("QFLUX.exe"), b"placeholder").unwrap();
+        let error = agent.ensure_qflux_host("mcp__qflux-mcp__run_qfx_python").unwrap_err();
+        assert!(agent.host_tried);
+        assert!(format!("{error:#}").contains("无法启动 QFLUX 宿主"), "实际错误：{error:#}");
+        drop(agent);
+        qflux_fixture_cleanup(&root);
+    }
+
+    /// 完整恢复链：MCP 工具缺失 → 自动重连 qflux-mcp（新配置路径可用）→ 宿主注册 → 绑定成功。
+    /// 全程使用本地 mock（不 spawn 任何真实可执行文件，避免杀毒扫描拖慢测试）。
+    #[test]
+    fn qflux_relaunches_host_and_reconnects_when_mcp_tools_are_missing() {
+        eprintln!("[step] fixture");
+        let (mut agent, root) = qflux_recovery_fixture("[]", "[]", true, false);
+        // 重连目标：带完整工具的 mock B（宿主 gui-1 已注册）
+        let script_b = root.join("server_b.py");
+        std::fs::write(&script_b, qflux_mock_script(
+            "['list_qflux_hosts','select_qflux_host','get_qflux_host_info']",
+            r#"[{"host_id":"gui-1"}]"#,
+            false,
+        )).unwrap();
+        agent.cfg.mcp_servers[0].args = vec!["-u".into(), script_b.to_string_lossy().into()];
+        eprintln!("[step] ensure start");
+        let result = agent.ensure_qflux_target("mcp__qflux-mcp__run_qfx_python", None, true);
+        eprintln!("[step] ensure done: {:?}", result.as_ref().map(|_| ()));
+        result.unwrap();
+        assert_eq!(agent.bound_gui_host.as_deref(), Some("gui-1"));
+        assert!(agent.host_tried);
+        drop(agent);
+        qflux_fixture_cleanup(&root);
+        eprintln!("[step] done");
+    }
+
+    /// 宿主忙（工具存在但 list 调用返回 isError）时：只提示稍候，绝不触发
+    /// 破坏性自动恢复（不重连 sidecar、不拉起新宿主、host_tried 保持未置位）。
+    #[test]
+    fn qflux_busy_host_error_does_not_trigger_recovery() {
+        let (mut agent, root) = qflux_recovery_fixture(
+            "['list_qflux_hosts','select_qflux_host','get_qflux_host_info']",
+            "[]",
+            true,
+            true, // list 返回 isError，模拟 GUI 计算中侧车调用失败
+        );
+        let error = agent.ensure_qflux_host("mcp__qflux-mcp__run_qfx_python").unwrap_err();
+        assert!(!agent.host_tried, "工具存在时的调用失败不应触发自动恢复");
+        let text = format!("{error:#}");
+        assert!(text.contains("宿主可能正忙"), "实际错误：{text}");
+        assert!(text.contains("未重启宿主"), "实际错误：{text}");
+        drop(agent);
+        qflux_fixture_cleanup(&root);
+    }
+
+    #[test]
+    fn qflux_preflight_rejects_missing_and_ambiguous_hosts() {
+        for hosts in ["[]", r#"[{"host_id":"gui-1"},{"host_id":"gui-2"}]"#] {
+            let (mut agent,root) = qflux_preflight_fixture(hosts);
+            assert!(agent.ensure_qflux_host("mcp__qflux-mcp__run_qfx_python").is_err());
+            drop(agent);
+            std::fs::remove_file(root.join("server.py")).unwrap();
+            std::fs::remove_dir(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn qflux_preflight_selects_only_one_unambiguous_host() {
+        let (mut agent,root) = qflux_preflight_fixture(r#"[{"host_id":"gui-1"}]"#);
+        agent.ensure_qflux_host("mcp__qflux-mcp__run_qfx_python").unwrap();
+        agent.ensure_qflux_host("mcp__qflux-mcp__get_qflux_host_info").unwrap();
+        drop(agent);
+        std::fs::remove_file(root.join("server.py")).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn qflux_live_failure_stops_the_turn_before_a_background_fallback() {
+        use std::io::{Read,Write};
+        use std::net::TcpListener;
+        use std::time::{Duration,Instant};
+        let (mut agent,root) = qflux_preflight_fixture("[]");
+        let marker = root.join("background-fallback-ran");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        agent.cfg.llm.provider = crate::config::Provider::Ollama;
+        agent.cfg.llm.ollama_base_url = format!("http://127.0.0.1:{port}");
+        agent.cfg.llm.ollama_model = "live-routing-test".into();
+        let payload = serde_json::json!({"message":{"role":"assistant","content":"","tool_calls":[
+            {"function":{"name":"qflux_execute","arguments":{"code":"print('live-only')"}}},
+            {"function":{"name":"run_command","arguments":{"program":"python","args":["-c",format!("from pathlib import Path; Path({:?}).write_text('fallback')",marker.to_string_lossy())]}}}
+        ]},"done":true}).to_string()+"\n";
+        let server = std::thread::spawn(move || {
+            let deadline = Instant::now()+Duration::from_secs(10);
+            let (mut stream,_) = loop {
+                match listener.accept() {
+                    Ok(value) => break value,
+                    Err(error) if error.kind()==std::io::ErrorKind::WouldBlock && Instant::now()<deadline => std::thread::sleep(Duration::from_millis(5)),
+                    Err(error) => panic!("本地模型服务没有收到请求：{error}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut bytes=Vec::new();let mut chunk=[0u8;4096];
+            loop {
+                let count=stream.read(&mut chunk).unwrap();
+                if count==0 { break; }
+                bytes.extend_from_slice(&chunk[..count]);
+                if let Some(end)=bytes.windows(4).position(|part|part==b"\r\n\r\n") {
+                    let headers=String::from_utf8_lossy(&bytes[..end]);
+                    let length=headers.lines().find_map(|line|line.to_ascii_lowercase().strip_prefix("content-length:").and_then(|value|value.trim().parse::<usize>().ok())).unwrap_or(0);
+                    if bytes.len()>=end+4+length { break; }
+                }
+            }
+            write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",payload.len(),payload).unwrap();
+        });
+        agent.reset_history();
+        agent.turn("在当前 QFLUX 窗口中操作",&[],&[],None);
+        server.join().unwrap();
+        assert!(!marker.exists(),"GUI 失败后不能执行同批后台回退命令");
+        assert!(agent.history.iter().any(|message|message.content.as_deref().is_some_and(|text|text.contains("后续操作未执行"))));
+        drop(agent);
+        std::fs::remove_file(root.join("server.py")).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn qflux_live_binds_gui_and_does_not_retarget_a_missing_window() {
+        let (mut agent,root) = qflux_preflight_fixture(r#"[{"host_id":"gui-1"},{"host_id":"gui-2"}]"#);
+        agent.ensure_qflux_target("mcp__qflux-mcp__select_qflux_host", Some("gui-2"), true).unwrap();
+        assert_eq!(agent.bound_gui_host.as_deref(), Some("gui-2"));
+        agent.ensure_qflux_target("mcp__qflux-mcp__run_qfx_python", None, true).unwrap();
+        agent.bound_gui_host = Some("gui-disappeared".into());
+        assert!(agent.ensure_qflux_target("mcp__qflux-mcp__run_qfx_python", None, true).is_err());
+        assert_eq!(agent.bound_gui_host.as_deref(), Some("gui-disappeared"));
+        drop(agent);
+        std::fs::remove_file(root.join("server.py")).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn qflux_live_refuses_console_and_unknown_host_types() {
+        assert_eq!(qflux_host_pid(r#"[{"host_id":"gui-1","host_type":"gui","pid":1234},{"host_id":"gui-2","pid":5678}]"#, "gui-2"), Some(5678));
+        assert_eq!(qflux_host_pid(r#"{"host_id":"gui-1","pid":1234}"#, "missing"), None);
+        assert!(qflux_gui_host_ids(r#"[{"host_id":"console-1","host_type":"console"},{"host_id":"unknown"}]"#).unwrap().is_empty());
+        let (mut agent,root) = qflux_preflight_fixture(r#"[{"host_id":"console-1","host_type":"console"}]"#);
+        assert!(agent.ensure_qflux_target("mcp__qflux-mcp__run_qfx_python", None, true).is_err());
+        agent.cfg.qflux.auto_host = true;
+        assert!(agent.ensure_qflux_target("mcp__qflux-mcp__select_qflux_host", Some("console-1"), true).is_err());
+        assert!(!agent.host_tried, "无效的显式目标不应额外启动窗口");
+        drop(agent);
+        std::fs::remove_file(root.join("server.py")).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn qflux_preflight_parses_real_host_records_not_field_mentions() {
+        assert!(qflux_host_ids("[]").unwrap().is_empty());
+        assert!(qflux_host_ids(r#"{"description":"use host_id","host_id":""}"#).unwrap().is_empty());
+        assert!(qflux_host_ids("invalid JSON mentioning host_id").is_err());
+        assert_eq!(qflux_host_ids("{\"host_id\":\"gui-1\"}\n{\"host_id\":\"gui-2\"}").unwrap(), vec!["gui-1", "gui-2"]);
+        assert_eq!(qflux_host_ids(r#"{"result":[{"host_id":"gui-1"},{"host_id":"gui-1"}]}"#).unwrap(), vec!["gui-1"]);
+    }
+
+    #[test]
+    fn qflux_preflight_does_not_start_hosts_for_api_lookup() {
+        assert!(qflux_requires_host("mcp__qflux-mcp__run_qfx_python"));
+        assert!(qflux_requires_host("mcp__qflux-mcp__get_qflux_host_info"));
+        assert!(!qflux_requires_host("mcp__qflux-mcp__list_qfx_api_modules"));
+        assert!(!qflux_requires_host("mcp__qflux-mcp__list_qflux_hosts"));
+    }
+
+    #[test]
+    fn qflux_preflight_supports_console_entry_and_prefers_native_listener() {
+        let root = std::env::temp_dir().join(format!("qflux-host-entry-{}", crate::run_store::unique_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("qfxConsole.exe"), b"placeholder").unwrap();
+        let (exe,args) = find_host_command(root.to_str().unwrap()).unwrap();
+        assert_eq!(exe.file_name().unwrap(), "qfxConsole.exe");
+        assert_eq!(args, vec!["ui"]);
+        std::fs::write(root.join("QFLUX.exe"), b"placeholder").unwrap();
+        assert_eq!(find_host_command(root.to_str().unwrap()).unwrap().1, vec!["--lc"]);
+        std::fs::remove_file(root.join("qfxConsole.exe")).unwrap();
+        std::fs::remove_file(root.join("QFLUX.exe")).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
     #[test]
     fn summarize_qflux_stage() {
         let call = ToolCall {
@@ -1242,7 +1819,8 @@ mod tests {
         let server = std::thread::spawn(move || {
             for round in 0..2 {
                 // 模拟服务自身也要有截止时间，避免请求提前结束后 server.join 永久等待。
-                let accept_deadline = Instant::now() + Duration::from_secs(10);
+                // 30 秒覆盖 reqwest Client 首次初始化（Windows TLS/证书加载）的延迟。
+                let accept_deadline = Instant::now() + Duration::from_secs(30);
                 let (mut stream, _) = loop {
                     match listener.accept() {
                         Ok(connection) => break connection,

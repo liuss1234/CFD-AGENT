@@ -11,7 +11,9 @@ impl App {
         let mut save = false;
         let mut back = false;
         let mut test = false;
+        let mut fetch_models = false;
         let mut install = false;
+        let mut recovery_confirmed = false;
 
         // 技能安装任务在后台线程执行；回到设置页时收取结果并刷新列表
         let job_result = self.skill_job.as_ref().map(|rx| rx.try_recv());
@@ -58,7 +60,11 @@ impl App {
                     )
                     .clicked()
                 {
-                    save = true;
+                    if self.draft.load_error.is_some() {
+                        self.config_recovery_confirm = true;
+                    } else {
+                        save = true;
+                    }
                 }
                 if ui
                     .add(
@@ -90,6 +96,23 @@ impl App {
             .max_height(height)
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                // 固定为当前视口宽度，避免窗口拖拽后沿用旧的内容宽度。
+                ui.set_width(ui.available_width());
+                if let Some(error) = self.draft.load_error.as_deref() {
+                    egui::Frame::default()
+                        .fill(pal.err.gamma_multiply(0.10))
+                        .stroke(Stroke::new(1.0_f32, pal.err))
+                        .corner_radius(8)
+                        .inner_margin(Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(RichText::new("配置未加载，原文件已保护").strong().color(pal.err));
+                            ui.label(RichText::new(error).size(10.0).color(pal.text));
+                            ui.label(RichText::new("普通保存不会覆盖它。若要使用当前页面的设置替换，请点“保存”并在二次确认中确认备份。")
+                                .size(10.0).color(pal.muted));
+                        });
+                    ui.add_space(8.0);
+                }
                 egui::Frame::default()
                     .fill(pal.card)
                     .stroke(Stroke::new(1.0_f32, pal.stroke))
@@ -135,8 +158,10 @@ impl App {
                                     pal,
                                 );
                                 if self.draft.llm.base_url != previous_url {
-                                    // 新接口必须显式填写 Key，不能把原接口的凭证直接发给另一服务。
+                                    // 换接口后旧凭证与旧模型名都失效：Key 必须重新填写，
+                                    // 模型留空，待「获取模型列表」后自动选中新接口首个可用模型。
                                     self.draft.llm.api_key.clear();
+                                    self.draft.llm.model.clear();
                                     self.key_visible = false;
                                     self.connection_result = None;
                                 }
@@ -191,13 +216,76 @@ impl App {
                                 } else {
                                     "Key 已填写；保存后记住在当前用户配置中。"
                                 }).size(9.0).color(pal.muted));
-                                model_row(
-                                    ui,
-                                    "模型",
-                                    &mut self.draft.llm.model,
-                                    &MODEL_PRESETS,
-                                    pal,
-                                );
+                                // 模型由对话页底部下拉统一选择（选择即保存生效）；
+                                // 设置页只读展示当前值，避免两处输入不一致导致模型名失效。
+                                ui.horizontal(|ui| {
+                                    ui.add_sized(
+                                        [82.0, 20.0],
+                                        egui::Label::new(
+                                            RichText::new("当前模型").size(10.0).color(pal.muted),
+                                        ),
+                                    );
+                                    // 预留右侧按钮与状态文字宽度，剩余给模型名（超长截断）
+                                    let model_w = (ui.available_width() - 196.0).max(60.0);
+                                    let model_text = if self.draft.llm.model.trim().is_empty() {
+                                        "（未选择）".to_string()
+                                    } else {
+                                        self.draft.llm.model.trim().to_string()
+                                    };
+                                    ui.add_sized(
+                                        [model_w, 20.0],
+                                        egui::Label::new(
+                                            RichText::new(model_text)
+                                                .size(9.5)
+                                                .color(if self.draft.llm.model.trim().is_empty() {
+                                                    pal.muted
+                                                } else {
+                                                    pal.text
+                                                })
+                                                .monospace(),
+                                        )
+                                        .truncate(),
+                                    );
+                                    let busy = self.models_rx.is_some();
+                                    let enabled = !busy && !self.draft.llm.api_key.trim().is_empty();
+                                    if ui
+                                        .add_enabled(
+                                            enabled,
+                                            egui::Button::new(if busy {
+                                                "获取中…"
+                                            } else {
+                                                "获取模型列表"
+                                            })
+                                            .small(),
+                                        )
+                                        .on_hover_text(
+                                            "调用接口 GET /models 读取可用模型，结果填充到对话页模型下拉",
+                                        )
+                                        .clicked()
+                                    {
+                                        fetch_models = true;
+                                    }
+                                    if !self.model_options.is_empty() {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "已获取 {} 个模型",
+                                                self.model_options.len()
+                                            ))
+                                            .size(9.0)
+                                            .color(pal.muted),
+                                        );
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.add_space(88.0);
+                                    ui.label(
+                                        RichText::new(
+                                            "模型在对话页底部下拉中切换，选择后立即生效并保存；此处仅显示当前值。",
+                                        )
+                                        .size(9.0)
+                                        .color(pal.muted),
+                                    );
+                                });
                             }
                             Provider::Ollama => {
                                 labeled(
@@ -351,6 +439,12 @@ impl App {
                                 .size(9.0)
                                 .color(pal.muted),
                         );
+                        ui.checkbox(&mut self.draft.qflux.auto_host, "控制 QFLUX 前自动启动并核验监听宿主");
+                        ui.checkbox(&mut self.draft.qflux.live_gui, "实时操作 QFLUX 窗口（导入、设置与后处理）");
+                        ui.add(egui::Label::new(RichText::new("实时模式通过 MCP 绑定 GUI，连接失败不会切换到独立 pyQFlux。命令行求解与内部独立验收仍在后台运行；离线脚本需明确关闭实时模式。")
+                            .size(9.5).color(pal.muted)).wrap());
+                        ui.add(egui::Label::new(RichText::new("MCP 通道连接成功不代表宿主已就绪；无宿主时拦截控制操作，多个宿主须明确选择。")
+                            .size(9.5).color(pal.muted)).wrap());
                         // 超时配置：命令与求解分开，0 表示不限时
                         ui.horizontal(|ui| {
                             ui.label(
@@ -626,6 +720,36 @@ impl App {
                     });
             });
 
+        if self.config_recovery_confirm {
+            let mut confirm = false;
+            let mut cancel = false;
+            let response = egui::Modal::new(egui::Id::new("config-recovery-confirm"))
+                .show(ctx, |ui| {
+                    ui.set_width((ctx.screen_rect().width() - 64.0).clamp(240.0, 460.0));
+                    ui.heading("备份后覆盖损坏配置？");
+                    ui.label("当前配置解析失败。原文件会先保留为 config.json.bak，并轮转保留最近 3 份备份。确认后，当前设置将写入 config.json。 ");
+                    if let Some(error) = self.draft.load_error.as_deref() {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(error).size(10.0).color(pal.muted));
+                    }
+                    ui.add_space(8.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add(egui::Button::new(RichText::new("备份并覆盖").color(pal.on_accent)).fill(pal.err)).clicked() {
+                            confirm = true;
+                        }
+                        if ui.button("取消").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            if confirm {
+                self.config_recovery_confirm = false;
+                recovery_confirmed = true;
+            } else if cancel || response.should_close() {
+                self.config_recovery_confirm = false;
+            }
+        }
+
         if install {
             let url = self.skill_install_input.trim().to_string();
             let (tx, rx) = std::sync::mpsc::channel();
@@ -635,6 +759,16 @@ impl App {
                 let _ = tx.send(r);
             });
             self.toast("正在安装技能…".into(), false);
+        }
+        if fetch_models {
+            let cfg = self.draft.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.models_rx = Some(rx);
+            std::thread::spawn(move || {
+                let r = crate::llm::openai::list_models(&cfg.llm).map_err(|e| format!("{e:#}"));
+                let _ = tx.send(r);
+            });
+            self.toast("正在获取模型列表…".into(), false);
         }
         if test {
             self.connection_result = None;
@@ -647,14 +781,28 @@ impl App {
             });
             self.toast("正在测试连接…".into(), false);
         }
-        if save {
-            if let Err(e) = self.draft.save() {
+        if save || recovery_confirmed {
+            // 修改安装根目录后保存即可登记 MCP，无需再重启软件才能发现组件。
+            crate::mcp::autodetect(&mut self.draft);
+            let result = if recovery_confirmed {
+                self.draft.save_recovery()
+            } else {
+                self.draft.save()
+            };
+            if let Err(e) = result {
                 self.toast(format!("保存配置失败：{e}"), true);
             } else {
+                // 接口地址更换后，旧接口的模型列表不再适用，立即清空并提示重新获取
+                let base_changed = self.cfg.llm.base_url.trim() != self.draft.llm.base_url.trim();
                 self.cfg = self.draft.clone();
                 self.key_visible = false;
                 let _ = self.cmd_tx.send(AgentCmd::Config(self.cfg.clone()));
                 self.toast("配置已保存".into(), false);
+                if base_changed {
+                    self.model_options.clear();
+                    crate::config::Config::clear_model_cache();
+                    self.toast("接口已更换：模型列表已清空，请重新点击「获取模型列表」".into(), false);
+                }
                 self.apply_on_top(ctx);
                 self.view = View::Chat;
                 self.focus_input = true;

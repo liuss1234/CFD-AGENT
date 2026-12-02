@@ -13,6 +13,8 @@ impl App {
         let show_all = self.cfg.show_process;
         let logo = self.logo.clone();
         let user_icon = self.user_icon.clone();
+        let experience_skills=self.skills.clone();
+        let mut experience_action=None;
         let bases: Vec<PathBuf> = self
             .case_dir
             .iter()
@@ -225,11 +227,120 @@ impl App {
             }
 
             let open = show_all || self.process_open.contains(&i);
+            // 同一轮里可能有多次工具调用。把它们收拢成一个摘要入口，
+            // 失败与运行中的组仍显示摘要，详细命令和日志点开后再看。
+            let tool_indices: Vec<usize> = (i..seg_end)
+                .filter(|index| matches!(self.bubbles.get(*index), Some(Bubble::Tool(_))))
+                .collect();
+            let grouped_tools = tool_indices.len() > 1;
+            let tool_group_first = tool_indices.first().copied();
+            let tool_group_open = tool_group_first
+                .is_some_and(|first| self.tool_groups_open.contains(&first));
+            let mut tool_running = 0usize;
+            let mut tool_failed = 0usize;
+            let mut tool_interrupted = 0usize;
+            let mut active_tool = None::<String>;
+            for index in &tool_indices {
+                if let Some(Bubble::Tool(card)) = self.bubbles.get(*index) {
+                    match card.status {
+                        ToolStatus::Running => {
+                            tool_running += 1;
+                            active_tool = Some(tool_title(&card.name).to_string());
+                        }
+                        ToolStatus::Err => tool_failed += 1,
+                        ToolStatus::Interrupted => tool_interrupted += 1,
+                        ToolStatus::Ok => {}
+                    }
+                }
+            }
+            let show_tool_group = open
+                || tool_group_open
+                || tool_running > 0
+                || tool_failed > 0
+                || tool_interrupted > 0;
             self.output_viewer
                 .begin_document(ui.id().with(("conversation-turn", i)));
             for k in i..seg_end {
+                if grouped_tools && matches!(self.bubbles.get(k), Some(Bubble::Tool(_))) {
+                    let Some(first) = tool_group_first else {
+                        continue;
+                    };
+                    if k != first || !show_tool_group {
+                        continue;
+                    }
+                    let (title, status, status_color) = if let Some(active) = active_tool.as_deref()
+                    {
+                        (
+                            format!("正在执行：{active} · {} 项", tool_indices.len()),
+                            if tool_failed > 0 {
+                                format!("{tool_failed} 项失败")
+                            } else {
+                                "进行中".to_string()
+                            },
+                            if tool_failed > 0 { pal.err } else { pal.accent },
+                        )
+                    } else if tool_failed > 0 {
+                        (
+                            format!("工具执行记录 · {} 项", tool_indices.len()),
+                            format!("{tool_failed} 项失败"),
+                            pal.err,
+                        )
+                    } else if tool_interrupted > 0 {
+                        (
+                            format!("工具执行记录 · {} 项", tool_indices.len()),
+                            format!("{tool_interrupted} 项中断"),
+                            pal.warn,
+                        )
+                    } else {
+                        (
+                            format!("工具执行记录 · {} 项", tool_indices.len()),
+                            "全部完成".to_string(),
+                            pal.ok,
+                        )
+                    };
+                    ui.add_space(6.0);
+                    let response = ui
+                        .push_id(("tool-group", first), |ui| {
+                            draw_tool_group_summary(
+                                ui,
+                                &title,
+                                &status,
+                                status_color,
+                                tool_running > 0,
+                                tool_group_open,
+                                pal,
+                            )
+                        })
+                        .inner;
+                    if response.clicked() {
+                        if tool_group_open {
+                            self.tool_groups_open.retain(|key| *key != first);
+                        } else {
+                            self.tool_groups_open.push(first);
+                        }
+                    }
+                    if self.tool_groups_open.contains(&first) {
+                        ui.add_space(4.0);
+                        for tool_index in &tool_indices {
+                            if let Some(Bubble::Tool(card)) = self.bubbles.get_mut(*tool_index) {
+                                ui.add_space(5.0);
+                                ui.push_id(("tool", *tool_index), |ui| {
+                                    draw_tool_card(ui, card, pal)
+                                });
+                            }
+                        }
+                    }
+                    continue;
+                }
+
                 let is_last = k + 1 == len;
                 match &mut self.bubbles[k] {
+                    Bubble::Experience(prompt)=>{
+                        ui.add_space(8.0);
+                        if let Some(action)=super::experience_ui::draw_prompt(ui,prompt,&experience_skills,busy,pal) {
+                            experience_action=Some(action);
+                        }
+                    }
                     Bubble::Artifact(path) => {
                         let st = crate::markdown::MdStyle {
                             text: pal.text,
@@ -251,6 +362,11 @@ impl App {
                     }
                     Bubble::User { .. } => {}
                     Bubble::Assistant { text, process } => {
+                        // 流式请求先创建占位消息；尚无正文时不绘制头像和纵向间距。
+                        // 顶部进度栏已经表达等待状态，工具轮询无需留下多行空白头像。
+                        if text.trim().is_empty() {
+                            continue;
+                        }
                         if *process && !open {
                             continue;
                         }
@@ -351,6 +467,7 @@ impl App {
         }
 
         ui.add_space(8.0);
+        if let Some(action)=experience_action {self.experience_action(action);}
         example
     }
 
@@ -843,6 +960,7 @@ impl App {
             })
             .collect();
         self.process_open.clear();
+        self.tool_groups_open.clear();
         self.completed_stages = [false; 4];
         self.scroll_to_latest = true;
         self.focus_input = true;
@@ -850,6 +968,8 @@ impl App {
         self.live_log.clear();
         self.stage = item.stage.clone();
         self.case_dir = Some(item.dir.clone());
+        self.experience_dialog=None;
+        self.restore_experience_prompts();
         let case_dir = item.dir.display().to_string();
         let _ = self.cmd_tx.send(AgentCmd::Resume {
             case_dir,
@@ -1102,6 +1222,8 @@ impl App {
                     let external_wait = self.stopping && self.bubbles.iter().rev().any(|bubble| matches!(bubble, Bubble::Tool(card) if card.status==ToolStatus::Running && card.name.starts_with("mcp__")));
                     let label = if self.history_job.is_some() { "正在处理案例目录，请稍候" } else if external_wait { "等待外部工具确认停止" } else if self.stopping {
                         "正在停止，请稍候"
+                    } else if self.experience_generating.is_some() {
+                        "正在整理经验草稿"
                     } else {
                         current.unwrap_or("正在生成回复")
                     };
@@ -1143,39 +1265,41 @@ impl App {
         let mut scope_changed = false;
         // 模型、过程窗口、执行目录三列并排；窄窗口优先保留操作控件，右侧提示允许截断。
         let selector_width = (ui.available_width() * 0.25).clamp(110.0, 142.0);
+        // 接口获取的模型 + 内置预设，供聊天页与设置页共用
+        let model_options = self.model_options();
         ui.horizontal(|ui| {
-            ui.add_enabled_ui(!self.busy, |ui| {
-                if self.cfg.llm.provider == Provider::OpenAi {
-                    egui::ComboBox::from_id_salt("chat-model")
-                        .selected_text(self.cfg.llm.active_model())
-                        .width(selector_width)
-                        .truncate()
-                        .show_ui(ui, |ui| {
-                            for model in MODEL_PRESETS {
-                                if ui
-                                    .selectable_value(
-                                        &mut self.cfg.llm.model,
-                                        model.to_string(),
-                                        model,
-                                    )
-                                    .changed()
-                                {
-                                    model_changed = true;
-                                }
+            // 模型下拉始终可选：切换模型不影响正在运行的任务，
+            // 避免 Agent 忙时被整体灰显、被误认为功能不可用。
+            if self.cfg.llm.provider == Provider::OpenAi {
+                egui::ComboBox::from_id_salt("chat-model")
+                    .selected_text(self.cfg.llm.active_model())
+                    .width(selector_width)
+                    .truncate()
+                    .show_ui(ui, |ui| {
+                        for model in &model_options {
+                            if ui
+                                .selectable_value(
+                                    &mut self.cfg.llm.model,
+                                    model.clone(),
+                                    model.as_str(),
+                                )
+                                .changed()
+                            {
+                                model_changed = true;
                             }
-                        });
-                } else {
-                    ui.add_sized(
-                        [selector_width, ui.spacing().interact_size.y],
-                        egui::Label::new(
-                            RichText::new(self.cfg.llm.active_model())
-                                .size(11.0)
-                                .color(pal.muted),
-                        )
-                        .truncate(),
-                    );
-                }
-            });
+                        }
+                    });
+            } else {
+                ui.add_sized(
+                    [selector_width, ui.spacing().interact_size.y],
+                    egui::Label::new(
+                        RichText::new(self.cfg.llm.active_model())
+                            .size(11.0)
+                            .color(pal.muted),
+                    )
+                    .truncate(),
+                );
+            }
             // 与模型控件使用相同作用域层级，保持下拉框边框的纵向位置一致。
             ui.scope(|ui| {
                 egui::ComboBox::from_id_salt("preview-next")

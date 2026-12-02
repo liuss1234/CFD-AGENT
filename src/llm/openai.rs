@@ -12,8 +12,14 @@ use std::time::Duration;
 /// 请求整体超时（秒），推理模型首字可能较慢
 const REQUEST_TIMEOUT_SECS: u64 = 600;
 const CONNECT_TIMEOUT_SECS: u64 = 20;
-/// 流空闲超时：服务端 90 秒不吐任何字节即视为卡死
-const IDLE_TIMEOUT_SECS: u64 = 90;
+/// 慢模型首段数据等待上限，覆盖本地模型较长的上下文预填充。
+const FIRST_DATA_TIMEOUT_SECS: u64 = 300;
+/// 已开始输出后，连续无数据时间超过此值才视为流中断。
+const STREAM_IDLE_TIMEOUT_SECS: u64 = 90;
+/// 模型列表请求超时；列表查询不应长时间占用设置页后台线程。
+const MODELS_TIMEOUT_SECS: u64 = 20;
+/// 模型列表最多保留条数，避免异常服务端返回超大数组拖慢下拉。
+const MAX_MODELS: usize = 500;
 
 pub fn chat(
     cfg: &LlmConfig,
@@ -75,6 +81,69 @@ pub fn chat(
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("LLM 请求失败")))
 }
 
+/// 获取接口真实支持的模型列表（OpenAI 兼容 `GET {base}/models`）。
+/// 只返回服务端实际返回的 id；失败时带上服务端错误，便于区分路径不支持、Key 无权限和模型名错误。
+pub fn list_models(cfg: &LlmConfig) -> Result<Vec<String>> {
+    let base = cfg.base_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        bail!("未配置 LLM 接口地址（设置 → AI 引擎 → Base URL）");
+    }
+    if cfg.api_key.trim().is_empty() {
+        bail!("未配置 API Key，无法获取模型列表");
+    }
+    let url = format!("{base}/models");
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
+        .timeout(Duration::from_secs(MODELS_TIMEOUT_SECS))
+        .build()
+        .context("创建 HTTP 客户端失败")?;
+    // 与 chat 一致：在独立运行时中执行异步请求，调用方无需处于 tokio 上下文。
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .context("创建 HTTP 运行时失败")?;
+    let response = runtime
+        .block_on(async { client.get(&url).bearer_auth(cfg.api_key.trim()).send().await })
+        .with_context(|| format!("请求模型列表失败：{url}"))?;
+    let status = response.status();
+    let text = runtime
+        .block_on(async { response.text().await })
+        .unwrap_or_default();
+    if !status.is_success() {
+        let detail = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|value| api_error(&value))
+            .map(|message| format!("：{message}"))
+            .unwrap_or_else(|| format!("：{}", super::truncate(&text, 200)));
+        bail!("模型列表接口返回 {}{detail}", status.as_u16());
+    }
+    let value: Value = serde_json::from_str(&text).context("模型列表不是合法 JSON")?;
+    parse_models(&value)
+}
+
+/// 解析 OpenAI 兼容模型列表：只接受 `data[].id`，去空、去重、排序并限制条数。
+fn parse_models(value: &Value) -> Result<Vec<String>> {
+    let items = value
+        .get("data")
+        .and_then(Value::as_array)
+        .context("模型列表缺少 data 数组，该接口可能不支持 GET /models")?;
+    let mut models: Vec<String> = items
+        .iter()
+        .filter_map(|item| item.get("id").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .collect();
+    models.sort();
+    models.dedup();
+    models.truncate(MAX_MODELS);
+    if models.is_empty() {
+        bail!("模型列表为空：接口未返回可用模型 id");
+    }
+    Ok(models)
+}
+
 /// 判定错误是否值得重试（网络中断 / 空闲超时）
 fn is_transient(e: &anyhow::Error) -> bool {
     for cause in e.chain() {
@@ -103,64 +172,71 @@ fn request_once(
     let mut calls: Vec<ToolCall> = Vec::new();
     let mut usage = Usage::default();
 
-    super::transport::lines(req, cancel, Duration::from_secs(IDLE_TIMEOUT_SECS), |raw| {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with(':') {
-            return Ok(true);
-        }
-        let data = line.strip_prefix("data:").map(str::trim).unwrap_or(line);
-        if data == "[DONE]" {
-            return Ok(false);
-        }
-        let v: Value = match serde_json::from_str(data) {
-            Ok(v) => v,
-            Err(_) => return Ok(true),
-        };
-        if let Some(err) = api_error(&v) {
-            bail!("LLM 错误：{err}");
-        }
-        // usage 通常在最后一个 chunk（choices 为空）或非流式响应里返回
-        if let Some(u) = v.get("usage").filter(|u| !u.is_null()) {
-            usage = parse_usage(u);
-        }
-        let Some(choice) = v
-            .get("choices")
-            .and_then(|c| c.as_array())
-            .and_then(|a| a.first())
-        else {
-            return Ok(true);
-        };
+    super::transport::lines(
+        req,
+        cancel,
+        Duration::from_secs(FIRST_DATA_TIMEOUT_SECS),
+        Duration::from_secs(STREAM_IDLE_TIMEOUT_SECS),
+        |raw| {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with(':') {
+                return Ok(true);
+            }
+            let data = line.strip_prefix("data:").map(str::trim).unwrap_or(line);
+            if data == "[DONE]" {
+                return Ok(false);
+            }
+            let v: Value = match serde_json::from_str(data) {
+                Ok(v) => v,
+                Err(_) => return Ok(true),
+            };
+            if let Some(err) = api_error(&v) {
+                bail!("LLM 错误：{err}");
+            }
+            // usage 通常在最后一个 chunk（choices 为空）或非流式响应里返回
+            if let Some(u) = v.get("usage").filter(|u| !u.is_null()) {
+                usage = parse_usage(u);
+            }
+            let Some(choice) = v
+                .get("choices")
+                .and_then(|c| c.as_array())
+                .and_then(|a| a.first())
+            else {
+                return Ok(true);
+            };
 
-        if let Some(delta) = choice.get("delta") {
-            if let Some(t) = delta.get("content").and_then(|x| x.as_str()) {
-                if !t.is_empty() {
-                    content.push_str(t);
-                    on_delta(t);
+            if let Some(delta) = choice.get("delta") {
+                if let Some(t) = delta.get("content").and_then(|x| x.as_str()) {
+                    if !t.is_empty() {
+                        content.push_str(t);
+                        on_delta(t);
+                    }
+                }
+                if let Some(tcs) = delta.get("tool_calls").and_then(|x| x.as_array()) {
+                    for (i, tc) in tcs.iter().enumerate() {
+                        let idx =
+                            tc.get("index").and_then(|x| x.as_u64()).unwrap_or(i as u64) as usize;
+                        merge_tool_call(&mut calls, idx, tc);
+                    }
                 }
             }
-            if let Some(tcs) = delta.get("tool_calls").and_then(|x| x.as_array()) {
-                for (i, tc) in tcs.iter().enumerate() {
-                    let idx = tc.get("index").and_then(|x| x.as_u64()).unwrap_or(i as u64) as usize;
-                    merge_tool_call(&mut calls, idx, tc);
+            // 非流式完整消息兜底
+            if let Some(msg) = choice.get("message") {
+                if let Some(t) = msg.get("content").and_then(|x| x.as_str()) {
+                    if !t.is_empty() && !content.contains(t) {
+                        content.push_str(t);
+                        on_delta(t);
+                    }
+                }
+                if let Some(tcs) = msg.get("tool_calls").and_then(|x| x.as_array()) {
+                    for (i, tc) in tcs.iter().enumerate() {
+                        merge_tool_call(&mut calls, i, tc);
+                    }
                 }
             }
-        }
-        // 非流式完整消息兜底
-        if let Some(msg) = choice.get("message") {
-            if let Some(t) = msg.get("content").and_then(|x| x.as_str()) {
-                if !t.is_empty() && !content.contains(t) {
-                    content.push_str(t);
-                    on_delta(t);
-                }
-            }
-            if let Some(tcs) = msg.get("tool_calls").and_then(|x| x.as_array()) {
-                for (i, tc) in tcs.iter().enumerate() {
-                    merge_tool_call(&mut calls, i, tc);
-                }
-            }
-        }
-        Ok(true)
-    })?;
+            Ok(true)
+        },
+    )?;
 
     let mut final_calls = Vec::new();
     for (i, mut c) in calls.into_iter().enumerate() {
@@ -339,5 +415,35 @@ mod usage_tests {
         assert_eq!(parsed.input, 0);
         assert_eq!(parsed.output, 0);
         assert_eq!(parsed.cached, 0);
+    }
+
+    /// 模型列表只取 data[].id，去空并去重排序
+    #[test]
+    fn parses_model_list_and_removes_duplicates() {
+        let models = parse_models(&json!({"data":[
+            {"id":"deepseek-v3"},
+            {"id":"deepseek-v3"},
+            {"id":"  "},
+            {"object":"model"},
+            {"id":"doubao-seed-1.6"}
+        ]}))
+        .unwrap();
+        assert_eq!(models, vec!["deepseek-v3".to_string(), "doubao-seed-1.6".to_string()]);
+    }
+
+    /// 缺少 data 数组时明确报错，不把空结果当成可用列表
+    #[test]
+    fn rejects_response_without_data_array() {
+        let error = parse_models(&json!({"models":[]})).unwrap_err().to_string();
+        assert!(error.contains("data"), "{error}");
+    }
+
+    /// 空列表必须失败，不能静默返回空下拉
+    #[test]
+    fn rejects_empty_model_list() {
+        let error = parse_models(&json!({"data":[{"id":""}]}))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("为空"), "{error}");
     }
 }

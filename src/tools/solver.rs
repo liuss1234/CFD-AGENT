@@ -1,0 +1,406 @@
+//! QFLUX 调度、独立回读、GUI 脚本检查及阶段归档。
+
+use crate::adapters::{self, QStage};
+use crate::process::{CmdSpec};
+use crate::workflow::{Stage, StepStatus};
+use anyhow::{bail, Context, Result};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{Ordering};
+use crate::tools::{ToolEv, DIR_PROJECT, DIR_RESULTS, ToolCtx};
+use crate::tools::common::{validate_tool_args, run_and_report_with_outcome as run_and_report, get_str};
+use crate::tools::common::paths::{case_root, resolve_path};
+use crate::tools::solver::validation::{apply_solve_check, read_residuals, verify_solve, result_data_dir, validate_final_field, final_field, record_solve_evidence};
+
+pub(super) mod validation;
+
+/// 把求解结果（从工程目录 / 案例根）复制到 04_results
+fn collect_results(src_dir: &Path, results: &Path) -> Result<Vec<String>> {
+    let mut copied = Vec::new();
+    let Ok(entries) = std::fs::read_dir(src_dir) else {
+        return Ok(copied);
+    };
+    if std::fs::create_dir_all(results).is_err() {
+        bail!("无法创建结果目录：{}", results.display());
+    }
+    for e in entries.flatten() {
+        let p = e.path();
+        if !p.is_file() {
+            continue;
+        }
+        let ext = p
+            .extension()
+            .map(|x| x.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if !matches!(
+            ext.as_str(),
+            "dat" | "res" | "plt" | "vtk" | "csv" | "tec" | "out" | "ens" | "chk"
+        ) {
+            continue;
+        }
+        if p.file_stem()
+            .and_then(|stem| stem.to_str())
+            .and_then(|stem| stem.rsplit('-').next())
+            .and_then(|part| part.parse::<u64>().ok())
+            == Some(0)
+        {
+            continue;
+        }
+        let Some(name) = p.file_name().map(|s| s.to_string_lossy().to_string()) else {
+            continue;
+        };
+        std::fs::copy(&p, results.join(&name))
+            .with_context(|| format!("结果复制失败：{}", p.display()))?;
+        if crate::validation::sha256(&p)? != crate::validation::sha256(&results.join(&name))? {
+            bail!("归档期间源文件改变：{}", p.display());
+        }
+        copied.push(name);
+    }
+    Ok(copied)
+}
+
+/// 仅在求解或合并通过残差验收后归档结果；失败工况不创建 04_results。
+pub(super) fn archive_qflux_results(
+    stage: QStage,
+    verified: bool,
+    root: &Path,
+    project: &Path,
+) -> Result<Vec<String>> {
+    if !verified || !matches!(stage, QStage::Solve | QStage::Recombine) {
+        return Ok(Vec::new());
+    }
+    let results = root.join(DIR_RESULTS);
+    let relative = PathBuf::from("runs").join(crate::run_store::unique_id());
+    let destination = results.join(&relative);
+    std::fs::create_dir_all(&destination)?;
+    let source = result_data_dir(project);
+    let copied = collect_results(&source, &destination)?;
+    if copied.is_empty() {
+        bail!("没有可归档的本次结果，未更新 latest.json");
+    }
+    let files=copied.iter().map(|name|Ok(json!({"name":name,"source":source.join(name),"sha256":crate::validation::sha256(&destination.join(name))?,"bytes":destination.join(name).metadata()?.len()}))).collect::<Result<Vec<_>>>()?;
+    let source_record = project.join("run.json");
+    let provenance = if source_record.exists() {
+        serde_json::from_slice::<Value>(&std::fs::read(source_record)?)?
+    } else {
+        json!({"legacy":true})
+    };
+    let manifest = json!({"directory":relative.to_string_lossy().replace('\\',"/"),"source_directory":project,"files":files,"provenance":provenance});
+    crate::run_store::write_json(&destination.join("manifest.json"), &manifest)?;
+    crate::run_store::write_json(&results.join("latest.json"), &manifest)?;
+    Ok(copied
+        .iter()
+        .map(|name| relative.join(name).to_string_lossy().into_owned())
+        .collect())
+}
+
+pub(super) fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx, outcome: &mut super::outcome::ToolOutcome) -> Result<String> {
+    if !(1..=4096).contains(&ctx.cfg.qflux.cores) {
+        bail!("QFLUX 核数必须是 1 到 4096 的整数");
+    }
+    let stage_s = get_str(args, "stage").ok_or_else(|| anyhow::anyhow!("缺少参数 stage"))?;
+    let stage = QStage::parse(&stage_s).ok_or_else(|| {
+        anyhow::anyhow!("stage 必须是 preprocess / partition / solve / recombine")
+    })?;
+    outcome.stage = Some(match stage {
+        QStage::Preprocess => Stage::Preprocess,
+        QStage::Partition => Stage::Partition,
+        QStage::Solve | QStage::Recombine => Stage::Solve,
+    });
+    let root = case_root(ctx);
+    if !root.is_dir() {
+        bail!("案例目录不存在：{}", root.display());
+    }
+    let case_name = match get_str(args, "case") {
+        Some(c) => c.trim_end_matches(".case").to_string(),
+        None => root
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "case".into()),
+    };
+    let qfx = if stage == QStage::Preprocess {
+        match get_str(args, "qfx") {
+            Some(p) => Some(resolve_path(ctx, &p)?),
+            None => adapters::find_first(&root.join(DIR_PROJECT), &["qfx"])
+                .or_else(|| adapters::find_first(&root, &["qfx"])),
+        }
+    } else {
+        None
+    };
+    if stage == QStage::Preprocess && qfx.is_none() {
+        bail!("没有 .qfx 工程文件，请把工程文件放到 {DIR_PROJECT}/ 或指定 qfx 参数");
+    }
+
+    // 工程文件与 QFLUX case 统一在 03_project 目录中运行
+    let project = root.join(DIR_PROJECT);
+    std::fs::create_dir_all(&project)?;
+    // 每次前处理使用新的完整运行目录，避免较新的旧残差/场混入本次验收。
+    let cwd = if stage == QStage::Preprocess {
+        let qfx = qfx.as_ref().context("前处理缺少 QFX")?;
+        if !qfx.is_file() || qfx.metadata()?.len() == 0 {
+            bail!("QFX 不存在或为空：{}", qfx.display());
+        }
+        ctx.wf.solve_done = false;
+        ctx.wf.post_done = false;
+        crate::run_store::prepare(&project, qfx)?
+    } else {
+        crate::run_store::active(&project)?
+    };
+    let qfx = if stage == QStage::Preprocess {
+        Some(cwd.join("input.qfx"))
+    } else {
+        qfx
+    };
+    if adapters::qflux_is_serial(ctx.cfg) {
+        match stage {
+            QStage::Partition => {
+                let memory =
+                    adapters::resolve_core_memory(&cwd.join(adapters::CORE_SUBDIR).join("case"))?;
+                outcome.artifact(&root, &memory, "core_case", None, false, None);
+                let idx = ctx.wf.begin_step(Stage::Partition, "QFLUX 分区");
+                ctx.wf.stage = Stage::Partition;
+                ctx.wf.end_step(
+                    idx,
+                    true,
+                    format!("串行模式跳过 partition；CASE={}", memory.display()),
+                );
+                let _ = (ctx.emit)(ToolEv::Stage(ctx.wf.stage.label().to_string()));
+                return Ok(format!(
+                    "串行模式：已确认 CASE {}，跳过不支持单核的 partition.exe。",
+                    memory.display()
+                ));
+            }
+            QStage::Recombine => {
+                let idx = ctx.wf.begin_step(Stage::Solve, "QFLUX 结果核验（串行）");
+                let before = crate::validation::snapshot(&[result_data_dir(&cwd)], &["dat"]);
+                let mut check = verify_solve(&cwd, ctx.cfg.qflux.residual_tolerance);
+                record_solve_evidence(ctx, &cwd, &before, &check, outcome);
+                validate_final_field(ctx, &cwd, &mut check, outcome);
+                outcome.metrics.insert("solve_check".into(), json!({"passed":check.ok,"detail":check.detail}));
+                ctx.wf.solve_done = check.ok;
+                ctx.wf.post_done = false;
+                ctx.wf.stage = if check.ok {
+                    Stage::Solve
+                } else {
+                    Stage::Failed
+                };
+                ctx.wf.end_step(idx, check.ok, check.detail.clone());
+                let _ = (ctx.emit)(ToolEv::Stage(ctx.wf.stage.label().to_string()));
+                let copied = archive_qflux_results(stage, check.ok, &root, &cwd)?;
+                let archived = if copied.is_empty() {
+                    String::new()
+                } else {
+                    format!("\n已归档到 {DIR_RESULTS}/：{}", copied.join("、"))
+                };
+                let message = format!(
+                    "串行模式：qcore 已直接写出结果，无需 recombine.exe。求解核验：{}{}",
+                    check.detail, archived
+                );
+                return if check.ok {
+                    Ok(message)
+                } else {
+                    Err(anyhow::anyhow!(message))
+                };
+            }
+            _ => {}
+        }
+    }
+    let spec = adapters::qflux_cmd(ctx.cfg, stage, &cwd, &case_name, qfx.as_deref())?;
+    let (title, ui_stage) = match stage {
+        QStage::Preprocess => ("前处理（uiToCore）", Stage::Preprocess),
+        QStage::Partition => ("网格分区", Stage::Partition),
+        QStage::Solve => ("QFLUX 求解", Stage::Solve),
+        QStage::Recombine => ("结果合并", Stage::Solve),
+    };
+    // 求解默认不限时（长时运算），其余阶段沿用通用命令超时
+    let timeout_mins = if stage == QStage::Solve {
+        ctx.cfg.qflux.solve_timeout_mins
+    } else {
+        ctx.cfg.command_timeout_mins
+    };
+    let outputs_before = crate::validation::snapshot(
+        &[cwd.join(adapters::CORE_SUBDIR).join("data"), cwd.clone()],
+        &["dat"],
+    );
+    if stage == QStage::Solve {
+        ctx.wf.solve_done = false;
+        ctx.wf.post_done = false;
+    }
+    let memory_before = crate::validation::snapshot(&[cwd.join(adapters::CORE_SUBDIR).join("case")], &["memory"]);
+    let mut rep = run_and_report(ctx, &spec, title, ui_stage, timeout_mins, Some(outcome))?;
+    let mut verified = true;
+    if rep.ok {
+        match stage {
+            QStage::Preprocess => {
+                let memory =
+                    adapters::resolve_core_memory(&cwd.join(adapters::CORE_SUBDIR).join("case"))?;
+                crate::run_store::ready(&project, &cwd, &memory)?;
+                let fresh = crate::validation::changed(&memory, &memory_before).unwrap_or(false);
+                outcome.artifact(&root, &memory, "core_case", Some(Stage::Preprocess), fresh, None);
+                ctx.wf.stage = Stage::Preprocess;
+            }
+            QStage::Partition => {
+                ctx.wf.stage = Stage::Partition;
+            }
+            QStage::Solve => {
+                // 退出码只说明进程结束；必须用残差与数据产物核验后才算完成
+                let mut check = verify_solve(&cwd, ctx.cfg.qflux.residual_tolerance);
+                if check.ok {
+                    let fresh = final_field(&cwd).is_ok_and(|(_, path)| {
+                        crate::validation::changed(&path, &outputs_before).unwrap_or(false)
+                    }) && read_residuals(&result_data_dir(&cwd)).iter().all(|series| {
+                        crate::validation::changed(
+                            &result_data_dir(&cwd).join(&series.file),
+                            &outputs_before,
+                        )
+                        .unwrap_or(false)
+                    });
+                    if !fresh {
+                        check.ok = false;
+                        check
+                            .detail
+                            .push_str("；本次没有更新残差和完整末场，拒绝沿用旧结果");
+                    }
+                }
+                record_solve_evidence(ctx, &cwd, &outputs_before, &check, outcome);
+                validate_final_field(ctx, &cwd, &mut check, outcome);
+                outcome.metrics.insert("solve_check".into(), json!({"passed":check.ok,"detail":check.detail}));
+                rep.content
+                    .push_str(&format!("\n求解核验：{}", check.detail));
+                verified = apply_solve_check(&mut ctx.wf, &check);
+            }
+            QStage::Recombine => {
+                // 防止未收敛案例在单独执行 recombine 后绕过 solve 阶段的归档门禁。
+                let mut check = verify_solve(&cwd, ctx.cfg.qflux.residual_tolerance);
+                record_solve_evidence(ctx, &cwd, &outputs_before, &check, outcome);
+                validate_final_field(ctx, &cwd, &mut check, outcome);
+                outcome.metrics.insert("solve_check".into(), json!({"passed":check.ok,"detail":check.detail}));
+                rep.content
+                    .push_str(&format!("\n合并后求解核验：{}", check.detail));
+                verified = check.ok;
+                if check.ok {
+                    ctx.wf.solve_done = true;
+                    // 合并仍属求解环节；云图、统计与报告产出后再完成后处理。
+                    ctx.wf.post_done = false;
+                    ctx.wf.stage = Stage::Solve;
+                } else {
+                    ctx.wf.solve_done = false;
+                    ctx.wf.post_done = false;
+                    ctx.wf.stage = Stage::Failed;
+                    if let Some(step) = ctx.wf.steps.last_mut() {
+                        step.status = StepStatus::Err;
+                        step.note.push_str(&format!("；{}", check.detail));
+                    }
+                }
+            }
+        }
+        let _ = (ctx.emit)(ToolEv::Stage(ctx.wf.stage.label().to_string()));
+        // 求解 / 合并完成后，把结果文件复制到 04_results 作为交付物
+        let copied = archive_qflux_results(stage, verified, &root, &cwd)?;
+        if !copied.is_empty() {
+            let mut shown = copied.clone();
+            shown.truncate(8);
+            rep.content.push_str(&format!(
+                "\n已归档结果到 {DIR_RESULTS}/：{}{}",
+                shown.join("、"),
+                if copied.len() > shown.len() {
+                    format!(" 等 {} 个文件", copied.len())
+                } else {
+                    String::new()
+                }
+            ));
+        }
+    } else if stage == QStage::Solve {
+        // 进程本身失败时也明确落入失败阶段，避免状态停留在“求解中”。
+        ctx.wf.solve_done = false;
+        ctx.wf.stage = Stage::Failed;
+        let _ = (ctx.emit)(ToolEv::Stage(ctx.wf.stage.label().to_string()));
+    }
+    rep.ok &= verified;
+    rep.into_result()
+}
+
+/// 独立回读只能执行固定验收脚本，不能由模型借此提交任意后台 API 代码。
+pub(super) fn tool_qflux_validate(args: &Value, ctx: &mut ToolCtx, outcome: &mut super::outcome::ToolOutcome) -> Result<String> {
+    outcome.stage = Some(ctx.wf.stage);
+    let exe = ctx.cfg.qflux.check_exe.trim();
+    if exe.is_empty() { bail!("独立验收未启动：请先配置并验证 qflux_check_exe；不会根据 pyQFlux.exe 或 python38.dll 的存在猜测兼容性"); }
+    let input = resolve_path(ctx, &get_str(args,"input").context("缺少 input")?)?;
+    let expected = resolve_path(ctx, &get_str(args,"expected").context("缺少 expected")?)?;
+    let extension = input.extension().map(|value| value.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    if !matches!(extension.as_str(), "qfx" | "cgns" | "msh") || !input.is_file() || !expected.is_file() {
+        bail!("验收输入必须为已有的 QFX/CGNS/MSH 文件，expected 必须为已有 JSON 清单");
+    }
+    if !Path::new(ctx.cfg.qflux.root.trim()).is_dir() { bail!("请先配置有效的 QFLUX 安装根目录"); }
+    if ctx.cancel.load(Ordering::SeqCst) {
+        outcome.status = super::outcome::ToolStatus::Cancelled;
+        bail!("已取消，未启动独立验收");
+    }
+    let before = crate::validation::sha256(&input)?;
+    let directory = case_root(ctx).join(crate::store::DIR_AGENT).join("checks");
+    std::fs::create_dir_all(&directory)?;
+    let stamp = crate::run_store::unique_id();
+    let script = directory.join(format!("qflux-handoff-{stamp}.py"));
+    let output = directory.join(format!("qflux-handoff-{stamp}"));
+    std::fs::write(&script, include_bytes!("../../assets/skills/freecad-gmsh-qflux/scripts/qflux_handoff.py"))?;
+    let mut spec = CmdSpec::new(exe);
+    spec.args = vec![script.to_string_lossy().into(),input.to_string_lossy().into(),"--expected".into(),expected.to_string_lossy().into(),
+        "--output-dir".into(),output.to_string_lossy().into(),"--qflux-directory".into(),ctx.cfg.qflux.root.clone()];
+    if extension=="qfx" { spec.args.push("--open-case".into()); }
+    spec.cwd = Some(PathBuf::from(&ctx.cfg.qflux.root));
+    let label = "执行方式：独立后台只读验收，不更新当前 GUI，也不保存输入工程";
+    ctx.wf.push_log(label);
+    (ctx.emit)(ToolEv::Log(label.into()));
+    let process = crate::process::run(&spec,&ctx.cancel,crate::process::Limits::with_timeout(2),|_stderr,line| {
+        ctx.wf.push_log(line);
+        (ctx.emit)(ToolEv::Log(line.to_string()));
+    })?;
+    outcome.process("qflux_validation", &process);
+    if crate::validation::sha256(&input)? != before { bail!("独立验收后源文件发生变化，拒绝判定通过，请检查输入文件及外部工具"); }
+    let report_path = output.join("check.json");
+    if !process.success { bail!("独立验收失败；这是后台回读结果，当前 GUI 未更新。诊断目录：{}",output.display()); }
+    if std::fs::metadata(&report_path)?.len()>8*1024*1024 { bail!("验收报告异常过大"); }
+    let report: Value = serde_json::from_slice(&std::fs::read(&report_path)?)?;
+    outcome.report(&input, "qflux_input", &report, report["validation"]["passed"].as_bool()==Some(true));
+    if report["validation"]["passed"].as_bool()!=Some(true) { bail!("验收脚本未提供通过证据：{}",report_path.display()); }
+    outcome.artifact(&case_root(ctx), &input, "qflux_input", None, false, Some(&before));
+    Ok(format!("{label}\n独立验收通过：{}\n报告：{}\n本结果不证明接口耦合、收敛或当前 GUI 已更新。",report["validation"],report_path.display()))
+}
+
+/// GUI 脚本必须使用当前宿主上下文，禁止把独立进程生命周期命令带进 GUI。
+pub(crate) fn validate_qflux_gui_code(code: &str) -> Result<()> {
+    if code.trim().is_empty() || code.len() > 2 * 1024 * 1024 {
+        bail!("QFLUX GUI 代码为空或超过 2 MiB，请拆分为短步骤");
+    }
+    let compact: String = code.to_ascii_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
+    if ["qxapp.initialize(", "qxapp.finalize(", "os._exit(", "sys.exit("].iter().any(|name| compact.contains(name)) {
+        bail!("这是独立进程的初始化/退出代码，不能直接放进当前 GUI。请去掉生命周期命令，使用 qflux_execute 操作已初始化的当前工程；离线回读由独立验收入口执行。");
+    }
+    Ok(())
+}
+
+/// 读取实时脚本；只读取原有允许范围内文件，不把路径直接交给厂商 API 任意读盘。
+pub(crate) fn qflux_script_source(raw: &str, ctx: &ToolCtx) -> Result<String> {
+    let args: Value = serde_json::from_str(raw)?;
+    validate_tool_args("qflux_execute", &args)?;
+    let code = get_str(&args, "code");
+    let script = get_str(&args, "script");
+    let text = match (code, script) {
+        (Some(code), None) => code,
+        (None, Some(script)) => {
+            let path = resolve_path(ctx, &script)?;
+            if path.extension().is_none_or(|extension| !extension.to_string_lossy().eq_ignore_ascii_case("py")) {
+                bail!("实时脚本应为 .py 文件");
+            }
+            if std::fs::metadata(&path)?.len() > 2 * 1024 * 1024 { bail!("脚本超过 2 MiB，请拆分"); }
+            std::fs::read_to_string(path).context("实时脚本必须采用 UTF-8 编码")?
+        }
+        _ => bail!("qflux_execute 的 code 与 script 必须二选一，且不得为空"),
+    };
+    let text = text.trim_start_matches('\u{feff}').to_string();
+    validate_qflux_gui_code(&text)?;
+    Ok(text)
+}
+
+#[cfg(test)]
+mod tests;

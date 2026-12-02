@@ -105,9 +105,11 @@ impl App {
         {
             self.case_dir = None;
             self.bubbles.clear();
+            self.experience_dialog=None;
             self.result_files.clear();
             self.output_viewer = crate::markdown::Viewer::default();
             self.process_open.clear();
+            self.tool_groups_open.clear();
             self.completed_stages = [false; 4];
             self.stage = "待开始".into();
             self.stage_notes.clear();

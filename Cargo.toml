@@ -1,6 +1,6 @@
 [package]
 name = "qflux-agent"
-version = "0.1.13"
+version = "0.1.21"
 edition = "2021"
 description = "QFLUX CFD 全流程 AI 智能体（桌面悬浮窗）"
 
@@ -31,6 +31,10 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Wind
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# Windows PE 图标资源编译（build.rs 在 Windows 目标时调用）。
+[build-dependencies]
+winres = "0.1"
 
 [profile.release]
 opt-level = 3

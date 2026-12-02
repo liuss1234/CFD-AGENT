@@ -1,6 +1,14 @@
 //! 全链路验收驱动：调用生产工具入口，记录观察结果，不把驱动运行成功当成业务验收通过。
 //! 所有案例、外部程序和可调参数均由 QFLUX_AUDIT_PLAN 指定，不修改用户持久配置。
 use super::*;
+use crate::config::Config;
+use crate::process::CmdSpec;
+use crate::workflow::Workflow;
+use std::path::PathBuf;
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
+use super::solver::{archive_qflux_results};
+use super::solver::validation::verify_solve;
+use std::io::Write;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 

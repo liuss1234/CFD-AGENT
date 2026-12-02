@@ -233,8 +233,10 @@ pub struct QFluxConfig {
     pub residual_tolerance: f64,
     /// 求解阶段墙钟超时（分钟），0 表示不限时（默认，适配长时运算）
     pub solve_timeout_mins: u64,
-    /// MCP 控制类工具执行前，若检测到 QFLUX 宿主未运行，自动以 `QFLUX.exe --lc` 拉起宿主
+    /// MCP 控制前按需启动宿主（优先 QFLUX.exe --lc，兼容 qfxConsole.exe ui），必须回读注册状态
     pub auto_host: bool,
+    /// GUI 工程操作默认走已绑定宿主；关闭后才允许通用命令直接运行离线 QFLUX API。
+    pub live_gui: bool,
     /// 与 qfxPyApi ABI 匹配的外部 Python，用于独立读取末场；不在 Agent 内加载厂商 DLL。
     pub check_exe: String,
     /// 可选自定义场校验参数，默认执行内置的官方 API 调度脚本。
@@ -257,6 +259,7 @@ impl Default for QFluxConfig {
             residual_tolerance: 1e-4,
             solve_timeout_mins: 0,
             auto_host: true,
+            live_gui: true,
             check_exe: String::new(),
             check_args_template: String::new(),
         }
@@ -322,7 +325,7 @@ impl ExecScope {
 }
 
 /// 智能体全部可持久化配置
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub llm: LlmConfig,
@@ -348,6 +351,36 @@ pub struct Config {
     pub extra_programs: Vec<String>,
     /// 通用命令墙钟超时（分钟），0 表示不限时；默认 30
     pub command_timeout_mins: u64,
+    /// 配置解析失败时保留错误状态，阻止默认值自动覆盖原文件；不写入 JSON。
+    #[serde(skip)]
+    pub(crate) load_error: Option<String>,
+    /// 最近成功加载/保存时的 JSON 基线，用于只合并内存中实际修改的字段；不写入 JSON。
+    #[serde(skip)]
+    baseline_json: Option<serde_json::Value>,
+}
+
+/// 配置调试输出显式省略原始 JSON 基线，避免其中的 API Key 被 `Debug` 意外打印。
+impl std::fmt::Debug for Config {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Config")
+            .field("llm", &self.llm)
+            .field("geometry", &self.geometry)
+            .field("mesh", &self.mesh)
+            .field("qflux", &self.qflux)
+            .field("workspace", &self.workspace)
+            .field("exec_scope", &self.exec_scope)
+            .field("always_on_top", &self.always_on_top)
+            .field("theme", &self.theme)
+            .field("show_process", &self.show_process)
+            .field("enabled_skills", &self.enabled_skills)
+            .field("mcp_servers", &self.mcp_servers)
+            .field("extra_programs", &self.extra_programs)
+            .field("command_timeout_mins", &self.command_timeout_mins)
+            .field("load_error", &self.load_error)
+            .field("baseline_loaded", &self.baseline_json.is_some())
+            .finish()
+    }
 }
 
 impl Default for Config {
@@ -366,6 +399,8 @@ impl Default for Config {
             mcp_servers: Vec::new(),
             extra_programs: Vec::new(),
             command_timeout_mins: 30,
+            load_error: None,
+            baseline_json: None,
         }
     }
 }
@@ -384,7 +419,63 @@ impl Config {
         base.join("qflux-agent").join("config.json")
     }
 
-    /// 读取配置；文件缺失或损坏时回退默认值，并返回提示信息
+    /// 模型列表缓存路径（与配置文件同目录；列表来自接口 GET /models，
+    /// 持久化后重启无需重新获取即可在对话页下拉选择）。
+    pub fn model_cache_path() -> PathBuf {
+        Config::path().with_file_name("model-list.json")
+    }
+
+    /// 读取模型列表缓存；文件不存在、解析失败、或缓存对应的接口地址
+    /// 与当前 Base URL 不一致时返回空（换接口后旧模型列表不得沿用）。
+    pub fn load_model_cache(base_url: &str) -> Vec<String> {
+        let path = Config::model_cache_path();
+        if !path.is_file() {
+            return Vec::new();
+        }
+        let parsed: serde_json::Value = match std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+        {
+            Some(value) => value,
+            None => return Vec::new(),
+        };
+        let cached_base = parsed.get("base_url").and_then(|v| v.as_str()).unwrap_or("");
+        if cached_base.trim() != base_url.trim() {
+            return Vec::new();
+        }
+        parsed
+            .get("models")
+            .and_then(|m| m.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// 写入模型列表缓存（与当前接口地址绑定）；失败静默。
+    pub fn save_model_cache(base_url: &str, models: &[String]) {
+        let path = Config::model_cache_path();
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let payload = serde_json::json!({
+            "base_url": base_url,
+            "models": models,
+        });
+        if let Ok(json) = serde_json::to_string_pretty(&payload) {
+            let _ = std::fs::write(&path, json);
+        }
+    }
+
+    /// 删除模型列表缓存（接口更换后旧列表不再适用）。
+    pub fn clear_model_cache() {
+        let _ = std::fs::remove_file(Config::model_cache_path());
+    }
+
+    /// 读取配置；支持 UTF-8 BOM，解析失败时保留原文件并设置写入保护。
     pub fn load_or_default() -> (Self, Option<String>) {
         #[cfg(windows)]
         {
@@ -402,23 +493,35 @@ impl Config {
         if !path.is_file() {
             return (Self::default(), None);
         }
-        match std::fs::read_to_string(&path) {
-            Ok(text) => match serde_json::from_str::<Config>(&text) {
-                Ok(cfg) => (cfg, None),
-                Err(e) => (
-                    Self::default(),
-                    Some(format!("配置文件解析失败，已使用默认配置：{e}")),
-                ),
-            },
-            Err(e) => (
-                Self::default(),
-                Some(format!("读取配置文件失败，已使用默认配置：{e}")),
-            ),
+        let parsed = std::fs::read(&path)
+            .map_err(|e| format!("读取配置文件失败：{e}"))
+            .and_then(|bytes| {
+                let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+                let value = serde_json::from_slice::<serde_json::Value>(bytes)
+                    .map_err(|e| format!("配置文件 JSON 解析失败：{e}"))?;
+                let cfg = serde_json::from_value::<Config>(value.clone())
+                    .map_err(|e| format!("配置字段解析失败：{e}"))?;
+                Ok((cfg, value))
+            });
+        match parsed {
+            Ok((mut cfg, baseline)) => {
+                cfg.baseline_json = Some(baseline);
+                (cfg, None)
+            }
+            Err(error) => {
+                let warning = format!(
+                    "配置文件 {}：{error}。原文件已保留，普通保存已锁定；请检查文件，或在设置页确认备份后覆盖。",
+                    path.display()
+                );
+                let mut cfg = Self::default();
+                cfg.load_error = Some(warning.clone());
+                (cfg, Some(warning))
+            }
         }
     }
 
     /// 写入配置文件
-    pub fn save(&self) -> Result<()> {
+    pub fn save(&mut self) -> Result<()> {
         #[cfg(windows)]
         {
             return self.save_with_keys(&Self::path(), &crate::credentials::WindowsKeys::default());
@@ -427,13 +530,88 @@ impl Config {
         self.save_to_path(&Self::path())
     }
 
-    fn save_to_path(&self, path: &std::path::Path) -> Result<()> {
+    fn save_to_path(&mut self, path: &std::path::Path) -> Result<()> {
+        self.save_to_path_inner(path, false)
+    }
+
+    /// 用户确认后，先备份无法解析的原配置，再显式用当前设置替换。
+    pub(crate) fn save_recovery(&mut self) -> Result<()> {
+        #[cfg(windows)]
+        {
+            return self.save_with_keys_recovery(
+                &Self::path(),
+                &crate::credentials::WindowsKeys::default(),
+            );
+        }
+        #[cfg(not(windows))]
+        self.save_to_path_inner(&Self::path(), true)
+    }
+
+    fn save_to_path_inner(&mut self, path: &std::path::Path, recover_invalid: bool) -> Result<()> {
+        if self.load_error.is_some() && !recover_invalid {
+            anyhow::bail!(
+                "配置加载失败，为防止覆盖原文件已禁用保存；请确认备份后再覆盖，或先修复配置文件"
+            );
+        }
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)
                 .with_context(|| format!("无法创建配置目录: {}", dir.display()))?;
         }
-        crate::run_store::write_json(path, &serde_json::to_value(self)?)
+
+        let desired = serde_json::to_value(&*self)?;
+        let current = if path.is_file() {
+            let bytes = std::fs::read(path)
+                .with_context(|| format!("读取现有配置失败，未覆盖原文件：{}", path.display()))?;
+            let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+            match serde_json::from_slice::<serde_json::Value>(bytes) {
+                Ok(value) => Some(value),
+                Err(_error) if recover_invalid => None,
+                Err(error) => {
+                    anyhow::bail!(
+                        "当前配置文件已无法解析，为防止覆盖原文件已停止保存：{error}；请重新启动后使用备份覆盖流程"
+                    )
+                }
+            }
+        } else {
+            None
+        };
+
+        let replace_corrupt_file =
+            recover_invalid && self.load_error.is_some() && current.is_none();
+        let mut merged = if replace_corrupt_file {
+            // 恢复流程必须完整替换损坏 JSON，不能把旧字节混入新配置。
+            desired.clone()
+        } else {
+            current
+                .or_else(|| self.baseline_json.clone())
+                .or_else(|| serde_json::to_value(Self::default()).ok())
+                .unwrap_or_else(|| serde_json::json!({}))
+        };
+        if !replace_corrupt_file {
+            let baseline = self
+                .baseline_json
+                .clone()
+                .or_else(|| serde_json::to_value(Self::default()).ok())
+                .unwrap_or_else(|| serde_json::json!({}));
+            merge_changed_fields(&baseline, &desired, &mut merged);
+        }
+        // Windows 凭据只保存在系统凭据库，不能因差异合并而把旧明文 Key 留在 JSON。
+        #[cfg(windows)]
+        if let Some(llm) = merged
+            .get_mut("llm")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            llm.remove("api_key");
+        }
+
+        // 至多保留 3 个历史版本。任一备份失败都中止写入，确保原配置仍在原位。
+        backup_config(path)?;
+        crate::run_store::write_json(path, &merged)
             .with_context(|| format!("写入配置失败: {}", path.display()))
+            .map(|_| {
+                self.baseline_json = Some(merged);
+                self.load_error = None;
+            })
     }
 
     /// 旧版明文 Key 没有来源证明，不自动导入。仅加载本机、当前账户、当前接口的凭据。
@@ -453,7 +631,9 @@ impl Config {
             warnings.push("旧配置中的明文 API Key 已忽略，不会自动沿用；请在这台电脑重新填写并保存自己的 Key。".into());
             // 只移除旧 Key，保留未知扩展字段；写入失败时仍不把该 Key 交给模型。
             let scrub = (|| -> Result<()> {
-                let mut value: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
+                let bytes = std::fs::read(path)?;
+                let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+                let mut value: serde_json::Value = serde_json::from_slice(bytes)?;
                 if let Some(llm) = value
                     .get_mut("llm")
                     .and_then(serde_json::Value::as_object_mut)
@@ -487,7 +667,7 @@ impl Config {
     /// 系统凭据写入失败不降级明文；配置写入失败时回滚已更新的凭据。
     #[cfg(windows)]
     fn save_with_keys(
-        &self,
+        &mut self,
         path: &std::path::Path,
         keys: &impl crate::credentials::KeyStore,
     ) -> Result<()> {
@@ -499,6 +679,26 @@ impl Config {
         if let Err(error) = self.save_to_path(path) {
             keys.write(&self.llm.base_url, previous.as_deref().unwrap_or(""))
                 .context("配置保存失败，凭据回滚也未完成，请重新保存设置")?;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Windows 恢复保存与普通保存一样遵守系统凭据回滚，只额外允许用户确认覆盖损坏文件。
+    #[cfg(windows)]
+    fn save_with_keys_recovery(
+        &mut self,
+        path: &std::path::Path,
+        keys: &impl crate::credentials::KeyStore,
+    ) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let previous = keys.read(&self.llm.base_url)?;
+        keys.write(&self.llm.base_url, &self.llm.api_key)?;
+        if let Err(error) = self.save_to_path_inner(path, true) {
+            keys.write(&self.llm.base_url, previous.as_deref().unwrap_or(""))
+                .context("配置恢复失败，凭据回滚也未完成，请重新保存设置")?;
             return Err(error);
         }
         Ok(())
@@ -564,6 +764,102 @@ impl Config {
             },
         )
     }
+}
+
+/// 把内存配置相对加载基线的变更合并到磁盘当前 JSON，保留外部扩展字段与并发修改。
+fn merge_changed_fields(
+    baseline: &serde_json::Value,
+    desired: &serde_json::Value,
+    current: &mut serde_json::Value,
+) {
+    match (baseline.as_object(), desired.as_object()) {
+        (Some(before), Some(after)) => {
+            let Some(target) = current.as_object_mut() else {
+                *current = desired.clone();
+                return;
+            };
+            for (key, wanted) in after {
+                match before.get(key) {
+                    // 未修改字段继续采用磁盘值，避免覆盖外部编辑器或其他实例的新值。
+                    Some(original) if original == wanted => {}
+                    Some(original) => {
+                        let value = target
+                            .entry(key.clone())
+                            .or_insert_with(|| original.clone());
+                        merge_changed_fields(original, wanted, value);
+                    }
+                    // 新增字段按当前程序值补入；未知字段不会出现在 desired 中，因此保留。
+                    None => {
+                        target.insert(key.clone(), wanted.clone());
+                    }
+                }
+            }
+        }
+        _ if baseline != desired => *current = desired.clone(),
+        _ => {}
+    }
+}
+
+/// 为 config.json 保留最近三份原文件备份；备份失败时调用方不得继续覆盖原文件。
+fn backup_config(path: &std::path::Path) -> Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let backups = [".bak", ".bak.1", ".bak.2"].map(|suffix| append_path_suffix(path, suffix));
+    for index in (0..backups.len() - 1).rev() {
+        let source = &backups[index];
+        let destination = &backups[index + 1];
+        if source.exists() {
+            if destination.exists() {
+                std::fs::remove_file(destination)
+                    .with_context(|| format!("无法轮转配置备份：{}", destination.display()))?;
+            }
+            std::fs::rename(source, destination)
+                .with_context(|| format!("无法轮转配置备份：{}", source.display()))?;
+        }
+    }
+
+    let temporary = append_path_suffix(&backups[0], ".tmp");
+    if temporary.exists() {
+        std::fs::remove_file(&temporary)?;
+    }
+    let original = std::fs::read(path)
+        .with_context(|| format!("无法读取待备份配置文件：{}", path.display()))?;
+    #[cfg(windows)]
+    let backup_bytes = {
+        // 有效旧配置中的明文 Key 不复制进备份；JSON 已损坏时保留原始字节供人工恢复。
+        let bytes = original
+            .strip_prefix(&[0xEF, 0xBB, 0xBF])
+            .unwrap_or(&original);
+        match serde_json::from_slice::<serde_json::Value>(bytes) {
+            Ok(mut value) => {
+                if let Some(llm) = value
+                    .get_mut("llm")
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    llm.remove("api_key");
+                }
+                serde_json::to_vec_pretty(&value)?
+            }
+            Err(_) => original.clone(),
+        }
+    };
+    #[cfg(not(windows))]
+    let backup_bytes = original;
+    if let Err(error) = std::fs::write(&temporary, backup_bytes) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error).with_context(|| format!("无法备份配置文件：{}", path.display()));
+    }
+    std::fs::rename(&temporary, &backups[0])
+        .with_context(|| format!("无法提交配置备份：{}", backups[0].display()))?;
+    Ok(())
+}
+
+/// 追加文件名后缀而不替换原扩展名，例如 config.json -> config.json.bak。
+fn append_path_suffix(path: &std::path::Path, suffix: &str) -> PathBuf {
+    let mut value = path.as_os_str().to_os_string();
+    value.push(suffix);
+    PathBuf::from(value)
 }
 
 fn blank(s: &str, alt: &str) -> String {

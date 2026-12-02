@@ -158,6 +158,19 @@ impl App {
         }
         ui.horizontal_centered(|ui| {
             ui.add_space(10.0);
+            // 透明底 Q/AI 图标，折叠后仍能识别程序，不额外加底色。
+            draw_avatar_logo(ui, &self.logo, pal);
+            ui.add_space(6.0);
+            // 运行状态：空闲 / 运行中 / 停止中，停止中不再误显示为运行中。
+            let (label, color) = if self.busy {
+                if self.stopping {
+                    ("停止中", pal.warn)
+                } else {
+                    ("运行中", pal.accent)
+                }
+            } else {
+                ("就绪", pal.muted)
+            };
             if self.busy {
                 ui.spinner();
             } else {
@@ -165,7 +178,17 @@ impl App {
                 ui.painter().circle_filled(r.center(), 4.5, pal.accent);
             }
             ui.add_space(4.0);
-            ui.label(RichText::new(&self.stage).size(12.0).color(pal.text));
+            ui.label(RichText::new(label).size(11.0).color(color));
+            ui.add_space(6.0);
+            // 右侧按钮固定占位，阶段文本吃剩余宽度并截断，避免折叠窗口内溢出。
+            const CHROME_RESERVED_W: f32 = 92.0;
+            let stage_w = (ui.available_width() - CHROME_RESERVED_W).max(24.0);
+            ui.add_sized(
+                [stage_w, 20.0],
+                egui::Label::new(RichText::new(&self.stage).size(12.0).color(pal.text))
+                    .truncate(),
+            )
+            .on_hover_text(&self.stage);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(8.0);
                 if chrome_button(ui, "×", pal).clicked() {

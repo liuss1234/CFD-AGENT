@@ -23,6 +23,7 @@ async fn controlled<F: Future>(
     future: F,
     cancel: &AtomicBool,
     idle: Duration,
+    idle_message: &str,
 ) -> Result<F::Output> {
     let mut future = std::pin::pin!(future);
     let start = Instant::now();
@@ -31,7 +32,7 @@ async fn controlled<F: Future>(
             return Err(Cancelled.into());
         }
         if start.elapsed() >= idle {
-            bail!("LLM 流空闲超时，已中止本次请求");
+            bail!("{idle_message}（{} 秒）", idle.as_secs());
         }
         match tokio::time::timeout(Duration::from_millis(CONTROL_POLL_MS), &mut future).await {
             Ok(value) => {
@@ -49,7 +50,8 @@ async fn controlled<F: Future>(
 pub fn lines(
     request: reqwest::RequestBuilder,
     cancel: &AtomicBool,
-    idle: Duration,
+    first_data_idle: Duration,
+    stream_idle: Duration,
     mut on_line: impl FnMut(&str) -> Result<bool>,
 ) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -57,18 +59,36 @@ pub fn lines(
         .enable_all()
         .build()?;
     runtime.block_on(async {
-        let mut response = controlled(request.send(), cancel, idle)
+        let first_data_message = "等待模型首段数据超时，已中止本次请求；可精简上下文或检查模型服务";
+        let mut response = controlled(request.send(), cancel, first_data_idle, first_data_message)
             .await?
             .context("连接模型接口失败")?;
         if !response.status().is_success() {
             let status = response.status();
-            let text = controlled(response.text(), cancel, idle)
-                .await?
-                .unwrap_or_default();
+            let text = controlled(
+                response.text(),
+                cancel,
+                stream_idle,
+                "读取模型错误详情超时，已中止本次请求",
+            )
+            .await?
+            .unwrap_or_default();
             bail!("模型接口返回 {status}：{}", super::truncate(&text, 600));
         }
         let mut buffer = Vec::new();
-        while let Some(chunk) = controlled(response.chunk(), cancel, idle).await?? {
+        let mut waiting_for_first_chunk = true;
+        loop {
+            let (idle, message) = if waiting_for_first_chunk {
+                (first_data_idle, first_data_message)
+            } else {
+                (stream_idle, "模型输出中断超时，已中止本次请求")
+            };
+            let Some(chunk) = controlled(response.chunk(), cancel, idle, message).await?? else {
+                break;
+            };
+            if !chunk.is_empty() {
+                waiting_for_first_chunk = false;
+            }
             buffer.extend_from_slice(&chunk);
             while let Some(end) = buffer.iter().position(|b| *b == b'\n') {
                 if end > MAX_LINE_BYTES {
