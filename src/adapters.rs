@@ -8,6 +8,8 @@
 use crate::config::{Config, DEFAULT_GEOMETRY_ARGS, DEFAULT_MESH_ARGS};
 use crate::process::CmdSpec;
 use anyhow::{bail, Context, Result};
+use std::fs::File;
+use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
 /// QFLUX 流程阶段
@@ -474,6 +476,210 @@ pub fn find_first(dir: &Path, exts: &[&str]) -> Option<PathBuf> {
         }
     }
     best
+}
+
+// ---------------------------------------------------------------------------
+// .qfx 工程解包（本机 QFLUX 的 .qfx 实际是未压缩 tar 归档）
+// ---------------------------------------------------------------------------
+
+/// 判断文件是否为 tar 归档：ustar 魔数位于第 257 字节起。
+fn is_tar_archive(path: &Path) -> bool {
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let mut header = [0u8; 512];
+    if file.read_exact(&mut header).is_err() {
+        return false;
+    }
+    &header[257..262] == b"ustar" || &header[257..265] == b"ustar\x0000"
+}
+
+/// 把 .qfx 输入统一转换为 uiToCore 可接受的工程目录。
+///
+/// - 输入是目录：原样返回；
+/// - 输入是 tar 归档（实测 .qfx 格式）：解包到 `dest` 并返回该目录；
+/// - 其他格式：原样返回，保持旧行为（由 uiToCore 自行判断）。
+pub fn unpack_qfx_if_archive(input: &Path, dest: &Path) -> Result<PathBuf> {
+    if input.is_dir() {
+        return Ok(input.to_path_buf());
+    }
+    if !is_tar_archive(input) {
+        return Ok(input.to_path_buf());
+    }
+    if dest.exists() {
+        std::fs::remove_dir_all(dest)
+            .with_context(|| format!("清理旧解包目录失败：{}", dest.display()))?;
+    }
+    std::fs::create_dir_all(dest)
+        .with_context(|| format!("创建解包目录失败：{}", dest.display()))?;
+    let file = File::open(input)
+        .with_context(|| format!("打开 .qfx 工程失败：{}", input.display()))?;
+    let mut reader = BufReader::new(file);
+    extract_tar(&mut reader, dest)
+        .with_context(|| format!("解包 .qfx 工程失败：{}", input.display()))?;
+    Ok(dest.to_path_buf())
+}
+
+/// 最小 ustar 解包器：支持普通文件、目录、GNU 长文件名与 PAX 扩展头。
+/// 只读取需要的字段，不依赖外部解压工具，保证 Windows 下开箱可用。
+fn extract_tar<R: Read>(reader: &mut R, dest: &Path) -> Result<()> {
+    let mut pending_name: Option<String> = None;
+    let mut header = [0u8; 512];
+    loop {
+        // 读到文件尾或全零块表示归档结束
+        match reader.read_exact(&mut header) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(error) => return Err(error).context("读取 tar 头失败"),
+        }
+        if header.iter().all(|byte| *byte == 0) {
+            break;
+        }
+        let size = parse_tar_number(&header[124..136])?;
+        let typeflag = header[156];
+        let blocks = size / 512 + if size % 512 == 0 { 0 } else { 1 };
+
+        // 扩展头：PAX 记录 path=，GNU 记录长文件名
+        if matches!(typeflag, b'x' | b'g' | b'L' | b'K') {
+            let mut data = vec![0u8; size as usize];
+            reader.read_exact(&mut data).context("读取 tar 扩展头失败")?;
+            skip_bytes(reader, blocks * 512 - size)?;
+            if typeflag == b'L' {
+                let name = String::from_utf8_lossy(&data);
+                pending_name = Some(name.trim_end_matches('\0').to_string());
+            } else if typeflag == b'x' {
+                if let Some(path) = pax_path(&data) {
+                    pending_name = Some(path);
+                }
+            }
+            continue;
+        }
+
+        let name = tar_entry_name(&header, pending_name.take());
+        match typeflag {
+            b'5' => {
+                if let Some(target) = safe_join(dest, &name)? {
+                    std::fs::create_dir_all(&target)
+                        .with_context(|| format!("创建目录失败：{}", target.display()))?;
+                }
+                skip_bytes(reader, blocks * 512)?;
+            }
+            b'0' | 0 => {
+                match safe_join(dest, &name)? {
+                    Some(target) => {
+                        if let Some(parent) = target.parent() {
+                            std::fs::create_dir_all(parent)?;
+                        }
+                        let mut out = File::create(&target)
+                            .with_context(|| format!("写入文件失败：{}", target.display()))?;
+                        copy_exact(reader, &mut out, size)?;
+                        out.flush().ok();
+                        // 跳过 512 字节对齐填充
+                        skip_bytes(reader, blocks * 512 - size)?;
+                    }
+                    None => skip_bytes(reader, blocks * 512)?,
+                }
+            }
+            // 符号链接、硬链接、设备文件等一律跳过，避免越界写入
+            _ => skip_bytes(reader, blocks * 512)?,
+        }
+    }
+    Ok(())
+}
+
+/// 解析 tar 数字字段（八进制为主，兼容 base-256 编码）
+fn parse_tar_number(bytes: &[u8]) -> Result<u64> {
+    if bytes.first().is_some_and(|byte| byte & 0x80 != 0) {
+        let mut value: u64 = 0;
+        for byte in &bytes[1..] {
+            value = (value << 8) | u64::from(*byte);
+        }
+        return Ok(value);
+    }
+    let text = bytes
+        .iter()
+        .take_while(|byte| **byte != 0)
+        .map(|byte| *byte as char)
+        .collect::<String>();
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(0);
+    }
+    u64::from_str_radix(text, 8).with_context(|| format!("非法 tar 数字字段：{text}"))
+}
+
+/// 读取以 NUL 结尾的定长字符串
+fn cstr(bytes: &[u8]) -> String {
+    let end = bytes.iter().position(|byte| *byte == 0).unwrap_or(bytes.len());
+    String::from_utf8_lossy(&bytes[..end]).trim().to_string()
+}
+
+/// 组合 ustar 的 name/prefix，或使用扩展头给出的长文件名
+fn tar_entry_name(header: &[u8; 512], pending: Option<String>) -> String {
+    if let Some(name) = pending {
+        return name;
+    }
+    let name = cstr(&header[0..100]);
+    let prefix = cstr(&header[345..500]);
+    if prefix.is_empty() {
+        name
+    } else {
+        format!("{prefix}/{name}")
+    }
+}
+
+/// 从 PAX 扩展头中提取 path 记录
+fn pax_path(data: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(data);
+    for record in text.lines() {
+        if let Some((_, kv)) = record.split_once(' ') {
+            if let Some(path) = kv.strip_prefix("path=") {
+                return Some(path.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// 归一化归档内路径并拒绝越界写入
+fn safe_join(base: &Path, name: &str) -> Result<Option<PathBuf>> {
+    let normalized = name.replace('\\', "/");
+    let normalized = normalized.trim_start_matches("./");
+    if normalized.is_empty() {
+        return Ok(None);
+    }
+    let mut target = base.to_path_buf();
+    for part in normalized.split('/') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." || part.contains(':') {
+            bail!("QFX 归档包含非法路径，已拒绝解包：{name}");
+        }
+        target.push(part);
+    }
+    Ok(Some(target))
+}
+
+/// 精确拷贝 `len` 字节
+fn copy_exact<R: Read, W: Write>(reader: &mut R, writer: &mut W, len: u64) -> Result<()> {
+    let mut remaining = len;
+    let mut buffer = [0u8; 64 * 1024];
+    while remaining > 0 {
+        let chunk = remaining.min(buffer.len() as u64) as usize;
+        reader
+            .read_exact(&mut buffer[..chunk])
+            .context("tar 数据提前结束")?;
+        writer.write_all(&buffer[..chunk])?;
+        remaining -= chunk as u64;
+    }
+    Ok(())
+}
+
+/// 跳过 `len` 字节
+fn skip_bytes<R: Read>(reader: &mut R, len: u64) -> Result<()> {
+    let mut sink = std::io::sink();
+    copy_exact(reader, &mut sink, len)
 }
 
 // ---------------------------------------------------------------------------

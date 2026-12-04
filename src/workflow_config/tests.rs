@@ -176,6 +176,37 @@ fn root_geo_existing_mesh_and_explicit_missing_input_are_checked() {
  let second=fixture.call("run_mesh",r#"{"input":"02_mesh/fixture.msh","output":"02_mesh/again.msh"}"#); assert!(second.ok,"{}",second.content);
  let steps=fixture.wf.steps.len(); let missing=fixture.call("run_mesh",r#"{"input":"absent.geo"}"#); assert!(!missing.ok && missing.content.contains("网格输入文件不存在")); assert_eq!(fixture.wf.steps.len(),steps,"门禁失败不可执行目标工具");
 }
+/// P2-2：直接使用导入的几何文件划网格，不要求先跑 run_geometry；
+/// 阶段只推进到网格，导入的几何文件不得被改写，也不能被记成本次生成的几何。
+#[test]
+fn imported_geometry_meshes_without_regenerating_geometry() {
+ let mut fixture=Fixture::new("workflow-imported-geometry");
+ let imported=fixture.root.join("01_geometry/imported.step");
+ std::fs::write(&imported,"ISO-10303-21; synthetic imported geometry").unwrap();
+ let before=crate::validation::sha256(&imported).unwrap();
+ let out=fixture.call("run_mesh",r#"{"input":"01_geometry/imported.step","output":"02_mesh/imported.msh"}"#);
+ assert!(out.ok,"{}",out.content);
+ assert!(fixture.wf.mesh_done && !fixture.wf.geometry_done,"导入几何不应被当作本次建模产物");
+ assert_eq!(fixture.wf.stage,Stage::Mesh,"阶段只应推进到网格");
+ assert_eq!(crate::validation::sha256(&imported).unwrap(),before,"网格划分不得改写导入的几何文件");
+ assert!(fixture.root.join("02_mesh/imported.msh").is_file());
+}
+
+/// P2-2：导入的网格不能靠"文件已存在"冒充本次产物；
+/// 网格命令没有生成/更新文件时必须失败，且不能标记网格完成。
+#[test]
+fn imported_mesh_cannot_be_reused_as_fresh_artifact() {
+ let mut fixture=Fixture::new("workflow-imported-mesh");
+ std::fs::write(fixture.root.join("02_mesh/imported.msh"),"synthetic imported mesh").unwrap();
+ // 空操作网格命令：退出码 0 但不写任何文件，模拟直接复用导入网格。
+ fixture.cfg.mesh.args_template=format!("\"{{exe}}\" \"{}\"",fixture.root.join("noop.py").display());
+ let out=fixture.call("run_mesh",r#"{"input":"02_mesh/imported.msh","output":"02_mesh/imported.msh"}"#);
+ assert!(!out.ok,"复用旧网格不得判定成功：{}",out.content);
+ assert!(out.content.contains("本次没有生成/更新非空网格文件"),"{}",out.content);
+ assert!(!fixture.wf.mesh_done,"未重新生成时不能标记网格完成");
+ assert_eq!(fixture.wf.stage,Stage::Failed);
+}
+
 #[test]
 fn failed_partial_output_is_isolated_before_same_stage_retry() {
  let mut fixture=Fixture::new("workflow-retry");

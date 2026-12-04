@@ -7,6 +7,17 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 fn main() {
+    // Windows PE 资源：把应用图标嵌入 EXE，供资源管理器、任务栏与快捷方式读取。
+    // 仅对 Windows 目标生效，兼容在非 Windows 主机上构建同一份源码。
+    println!("cargo:rerun-if-changed=assets/Agent.ico");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        let mut resources = winres::WindowsResource::new();
+        resources.set_icon("assets/Agent.ico");
+        resources
+            .compile()
+            .expect("无法把 assets/Agent.ico 编译进 Windows EXE 资源");
+    }
+
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("缺少 CARGO_MANIFEST_DIR"));
     let skills_root = manifest_dir.join("assets").join("skills");
     println!("cargo:rerun-if-changed={}", skills_root.display());

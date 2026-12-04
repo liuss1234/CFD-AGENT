@@ -10,9 +10,22 @@ use std::sync::atomic::{Ordering};
 use crate::tools::{ToolEv, DIR_PROJECT, DIR_RESULTS, ToolCtx};
 use crate::tools::common::{validate_tool_args, run_and_report_with_outcome as run_and_report, get_str};
 use crate::tools::common::paths::{case_root, resolve_path};
-use crate::tools::solver::validation::{apply_solve_check, read_residuals, verify_solve, result_data_dir, validate_final_field, final_field, record_solve_evidence};
+use crate::tools::solver::validation::{apply_solve_check, read_residuals, verify_solve_with_logs, result_data_dir, validate_final_field, final_field, record_solve_evidence};
 
 pub(super) mod validation;
+
+/// 求解核验统一入口。
+///
+/// 本机 QFLUX 只把残差打印到标准输出，因此除 `core/data/*-Residual.dat` 外，
+/// 同时把 `<案例>/logs` 交给核验逻辑做残差回退解析；收敛门槛优先取工程 case JSON。
+pub(super) fn solve_check(ctx: &ToolCtx, dir: &Path) -> validation::SolveCheck {
+    let logs = case_root(ctx).join("logs");
+    verify_solve_with_logs(
+        dir,
+        ctx.cfg.qflux.residual_tolerance,
+        &[logs.as_path()],
+    )
+}
 
 /// 把求解结果（从工程目录 / 案例根）复制到 04_results
 fn collect_results(src_dir: &Path, results: &Path) -> Result<Vec<String>> {
@@ -141,7 +154,12 @@ pub(super) fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx, outcome: &mut supe
         crate::run_store::active(&project)?
     };
     let qfx = if stage == QStage::Preprocess {
-        Some(cwd.join("input.qfx"))
+        // 实测本机 .qfx 为未压缩 tar 归档；uiToCore 只接受解包后的工程目录，
+        // 因此先解包到运行目录下的 ui_case，再交给前处理阶段。
+        Some(adapters::unpack_qfx_if_archive(
+            &cwd.join("input.qfx"),
+            &cwd.join("ui_case"),
+        )?)
     } else {
         qfx
     };
@@ -168,7 +186,7 @@ pub(super) fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx, outcome: &mut supe
                 let (_, ui_stage)=crate::workflow_config::execution(outcome)?;
                 let idx = ctx.wf.begin_step(ui_stage, "QFLUX 结果核验（串行）");
                 let before = crate::validation::snapshot(&[result_data_dir(&cwd)], &["dat"]);
-                let mut check = verify_solve(&cwd, ctx.cfg.qflux.residual_tolerance);
+                let mut check = solve_check(ctx, &cwd);
                 record_solve_evidence(ctx, &cwd, &before, &check, outcome);
                 validate_final_field(ctx, &cwd, &mut check, outcome);
                 outcome.metrics.insert("solve_check".into(), json!({"passed":check.ok,"detail":check.detail}));
@@ -227,7 +245,7 @@ pub(super) fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx, outcome: &mut supe
             }
             QStage::Solve => {
                 // 退出码只说明进程结束；必须用残差与数据产物核验后才算完成
-                let mut check = verify_solve(&cwd, ctx.cfg.qflux.residual_tolerance);
+                let mut check = solve_check(ctx, &cwd);
                 if check.ok {
                     let fresh = final_field(&cwd).is_ok_and(|(_, path)| {
                         crate::validation::changed(&path, &outputs_before).unwrap_or(false)
@@ -254,7 +272,7 @@ pub(super) fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx, outcome: &mut supe
             }
             QStage::Recombine => {
                 // 防止未收敛案例在单独执行 recombine 后绕过 solve 阶段的归档门禁。
-                let mut check = verify_solve(&cwd, ctx.cfg.qflux.residual_tolerance);
+                let mut check = solve_check(ctx, &cwd);
                 record_solve_evidence(ctx, &cwd, &outputs_before, &check, outcome);
                 validate_final_field(ctx, &cwd, &mut check, outcome);
                 outcome.metrics.insert("solve_check".into(), json!({"passed":check.ok,"detail":check.detail}));
@@ -396,7 +414,7 @@ pub(super) fn tool_qflux_verify(ctx: &ToolCtx) -> Result<String> {
     let memory = adapters::resolve_core_memory(&dir.join(adapters::CORE_SUBDIR).join("case"))
         .context("运行目录内缺少核心 CASE 文件，请重新执行前处理")?;
     let tolerance = ctx.cfg.qflux.residual_tolerance;
-    let check = verify_solve(&dir, tolerance);
+    let check = solve_check(ctx, &dir);
     let data = result_data_dir(&dir);
     // 数据产物统计：只数文件，不解析内容，保持只读语义
     let dat_count = std::fs::read_dir(&data)
@@ -420,7 +438,7 @@ pub(super) fn tool_qflux_verify(ctx: &ToolCtx) -> Result<String> {
          核心 CASE：{}\n\
          数据目录：{}（.dat 文件 {dat_count} 个）\n\
          末场：{field}\n\
-         残差阈值：{tolerance:.1e}\n\
+         配置兜底阈值：{tolerance:.1e}（实际门槛见下方核验说明）\n\
          结论：{}",
         dir.display(),
         memory.display(),
