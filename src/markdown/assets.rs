@@ -1,6 +1,6 @@
 //! 结果图片缓存、文件预览与打开入口。解码在后台执行，避免阻塞聊天流式输出。
 use super::{render, MdStyle};
-use egui::{ColorImage, RichText, TextureHandle, Ui, Vec2};
+use egui::{ColorImage, Margin, RichText, Stroke, TextureHandle, Ui, Vec2};
 use std::{
     collections::{HashMap, HashSet},
     io::Read,
@@ -14,6 +14,9 @@ const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_TEXT_BYTES: u64 = 1024 * 1024;
 const MAX_IMAGE_SIDE: u32 = 2048;
 const CACHE_CAPACITY: usize = 24;
+/// 独立预览窗口的缩放范围（倍数）：0.25x ~ 8x
+const MIN_ZOOM: f32 = 0.25;
+const MAX_ZOOM: f32 = 8.0;
 
 #[derive(Default)]
 pub struct Viewer {
@@ -22,6 +25,10 @@ pub struct Viewer {
     text: Option<(PathBuf, Receiver<Result<String, String>>)>,
     text_result: Option<Result<Arc<str>, String>>,
     zoom: f32,
+    /// 独立预览窗口的平移偏移（像素）
+    pan: Vec2,
+    /// 首次打开 / 点击「适应窗口」时按窗口大小自适应一次
+    fit: bool,
     open_error: Option<String>,
     document: Option<egui::Id>,
     picture_pass: u64,
@@ -114,6 +121,8 @@ impl Viewer {
                 self.text = None;
                 self.text_result = None;
                 self.zoom = 1.0;
+                self.pan = Vec2::ZERO;
+                self.fit = true;
             } else {
                 self.open_error = open_path(&path).err();
             }
@@ -205,21 +214,32 @@ impl Viewer {
         let state = self.image_state(ui, &path);
         match state {
             ImageState::Ready(texture) => {
+                // 克隆句柄，便于回调内修改 self 而不与借用冲突。
+                let texture = texture.clone();
                 let image_size = texture.size_vec2();
                 let scale = (ui.available_width() / image_size.x)
                     .min(280.0 / image_size.y)
                     .min(1.0);
-                if ui
-                    .add(
-                        egui::Image::new(texture)
-                            .fit_to_exact_size(image_size * scale)
-                            .sense(egui::Sense::click()),
-                    )
-                    .on_hover_text("点击放大查看")
-                    .clicked()
-                {
+                let mut clicked = false;
+                // 单图缩略：1px 细边框 + 2px 内衬，与卡片圆角呼应。
+                egui::Frame::NONE
+                    .stroke(Stroke::new(1.0_f32, st.stroke))
+                    .corner_radius(6)
+                    .inner_margin(Margin::same(2))
+                    .show(ui, |ui| {
+                        clicked = ui
+                            .add(
+                                egui::Image::new(&texture)
+                                    .fit_to_exact_size(image_size * scale)
+                                    .sense(egui::Sense::click()),
+                            )
+                            .on_hover_text("点击放大查看（独立窗口，可滚轮缩放、拖拽平移）")
+                            .clicked();
+                    });
+                if clicked {
                     self.preview = Some(path.clone());
-                    self.zoom = 1.0;
+                    self.pan = Vec2::ZERO;
+                    self.fit = true;
                 }
             }
             ImageState::Loading(_) => {
@@ -274,6 +294,8 @@ impl Viewer {
                     self.text = None;
                     self.text_result = None;
                     self.zoom = 1.0;
+                    self.pan = Vec2::ZERO;
+                    self.fit = true;
                 }
                 // 脚本仅在内置预览中阅读；数据、图片和文档可交由系统关联软件打开。
                 let ext = path
@@ -315,7 +337,7 @@ impl Viewer {
         });
     }
 
-    /// 放大预览在主页面绘制结束后显示，避免持有消息列表的借用。
+    /// 图片放大为独立原生窗口（可拖出主窗口）；文本 / CSV 仍用内嵌预览窗口。
     pub fn show_preview(&mut self, ctx: &egui::Context, st: &MdStyle) {
         if let Some(error) = self.open_error.clone() {
             let mut show = true;
@@ -331,8 +353,11 @@ impl Viewer {
         let Some(path) = self.preview.clone() else {
             return;
         };
-        let is_image = crate::media::is_image(&path);
-        if !is_image && self.text.as_ref().map(|(p, _)| p) != Some(&path) {
+        if crate::media::is_image(&path) {
+            self.show_image_viewport(ctx, &path, st);
+            return;
+        }
+        if self.text.as_ref().map(|(p, _)| p) != Some(&path) {
             let file = path.clone();
             let ctx = ctx.clone();
             let (tx, rx) = mpsc::channel();
@@ -379,73 +404,52 @@ impl Viewer {
                         .wrap()
                         .selectable(true),
                 );
-                if is_image {
-                    ui.add(egui::Slider::new(&mut self.zoom, 0.25..=4.0).text("缩放"));
-                    let zoom = self.zoom;
-                    egui::ScrollArea::both()
-                        .id_salt("large-image")
-                        .show(ui, |ui| match self.image_state(ui, &path) {
-                            ImageState::Ready(texture) => {
-                                ui.add(
-                                    egui::Image::new(texture)
-                                        .fit_to_exact_size(texture.size_vec2() * zoom),
-                                );
-                            }
-                            ImageState::Loading(_) => {
-                                ui.spinner();
-                            }
-                            ImageState::Failed(error) => {
-                                ui.label(error);
-                            }
-                        });
-                } else {
-                    let result = self.text_result.clone();
-                    egui::ScrollArea::both()
-                        .id_salt("text-preview")
-                        .show(ui, |ui| match result {
-                            Some(Ok(text))
-                                if path
-                                    .extension()
-                                    .is_some_and(|ext| ext == "md" || ext == "txt") =>
-                            {
-                                self.begin_document(egui::Id::new(("file-preview", &path)));
-                                render(
+                let result = self.text_result.clone();
+                egui::ScrollArea::both()
+                    .id_salt("text-preview")
+                    .show(ui, |ui| match result {
+                        Some(Ok(text))
+                            if path
+                                .extension()
+                                .is_some_and(|ext| ext == "md" || ext == "txt") =>
+                        {
+                            self.begin_document(egui::Id::new(("file-preview", &path)));
+                            render(
+                                ui,
+                                &text,
+                                st,
+                                self,
+                                &[path.parent().unwrap_or(Path::new(".")).to_path_buf()],
+                            )
+                        }
+                        Some(Ok(text)) if path.extension().is_some_and(|ext| ext == "csv") => {
+                            ui.label("表格预览最多显示前 200 行；完整数据请打开原文件。");
+                            let rows = csv_rows(&text);
+                            if let Some((header, body)) = rows.split_first() {
+                                super::table(
                                     ui,
-                                    &text,
                                     st,
+                                    header,
+                                    body,
                                     self,
                                     &[path.parent().unwrap_or(Path::new(".")).to_path_buf()],
-                                )
-                            }
-                            Some(Ok(text)) if path.extension().is_some_and(|ext| ext == "csv") => {
-                                ui.label("表格预览最多显示前 200 行；完整数据请打开原文件。");
-                                let rows = csv_rows(&text);
-                                if let Some((header, body)) = rows.split_first() {
-                                    super::table(
-                                        ui,
-                                        st,
-                                        header,
-                                        body,
-                                        self,
-                                        &[path.parent().unwrap_or(Path::new(".")).to_path_buf()],
-                                        None,
-                                    );
-                                }
-                            }
-                            Some(Ok(text)) => {
-                                ui.add(
-                                    egui::Label::new(RichText::new(text.as_ref()).monospace())
-                                        .selectable(true),
+                                    None,
                                 );
                             }
-                            Some(Err(error)) => {
-                                ui.label(error);
-                            }
-                            None => {
-                                ui.spinner();
-                            }
-                        });
-                }
+                        }
+                        Some(Ok(text)) => {
+                            ui.add(
+                                egui::Label::new(RichText::new(text.as_ref()).monospace())
+                                    .selectable(true),
+                            );
+                        }
+                        Some(Err(error)) => {
+                            ui.label(error);
+                        }
+                        None => {
+                            ui.spinner();
+                        }
+                    });
             });
         if !open {
             self.preview = None;
@@ -453,10 +457,137 @@ impl Viewer {
             self.text_result = None;
         }
     }
+
+    /// 独立原生窗口预览图片：滚轮以光标为锚点缩放、拖拽平移、右上角关闭。
+    ///
+    /// 使用 `show_viewport_immediate`：eframe 桌面后端（glow）会创建独立系统窗口，
+    /// 且回调允许直接借用 `&mut self`，无需 Arc/Mutex。
+    fn show_image_viewport(&mut self, ctx: &egui::Context, path: &Path, st: &MdStyle) {
+        let file_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "结果预览".to_owned());
+        let viewport_id = egui::ViewportId::from_hash_of(("qflux-result-preview", path));
+        let builder = egui::ViewportBuilder::default()
+            .with_title(format!("结果预览 — {file_name}"))
+            .with_inner_size([860.0, 640.0])
+            .with_min_inner_size([320.0, 240.0])
+            .with_resizable(true);
+        let path_owned = path.to_path_buf();
+        ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
+            // 用户直接关闭独立窗口
+            if ctx.input(|i| i.viewport().close_requested()) {
+                self.preview = None;
+                self.pan = Vec2::ZERO;
+                return;
+            }
+            let mut close = false;
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE.fill(st.code_bg))
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add_space(4.0);
+                        if ui.button("-").on_hover_text("缩小").clicked() {
+                            self.zoom = (self.zoom / 1.2).clamp(MIN_ZOOM, MAX_ZOOM);
+                        }
+                        ui.label(format!("{:.0}%", self.zoom * 100.0));
+                        if ui.button("+").on_hover_text("放大").clicked() {
+                            self.zoom = (self.zoom * 1.2).clamp(MIN_ZOOM, MAX_ZOOM);
+                        }
+                        if ui.button("100%").clicked() {
+                            self.zoom = 1.0;
+                            self.pan = Vec2::ZERO;
+                        }
+                        if ui.button("适应窗口").clicked() {
+                            self.fit = true;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("关闭").clicked() {
+                                close = true;
+                            }
+                            if ui.button("打开文件").clicked() {
+                                let _ = open_path(&path_owned);
+                            }
+                            ui.label(RichText::new(&file_name).color(st.muted));
+                        });
+                    });
+                    ui.add_space(4.0);
+                    let avail = ui.available_size();
+                    let (rect, response) =
+                        ui.allocate_exact_size(avail, egui::Sense::click_and_drag());
+                    let painter = ui.painter_at(rect);
+                    painter.rect_filled(rect, 0.0, st.code_bg);
+                    // 克隆纹理句柄，避免在下方修改 self 时与借用冲突。
+                    let texture = match self.image_state(ui, &path_owned) {
+                        ImageState::Ready(texture) => Some(texture.clone()),
+                        ImageState::Loading(_) => {
+                            ui.put(rect, egui::Spinner::new());
+                            None
+                        }
+                        ImageState::Failed(error) => {
+                            painter.text(
+                                rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                error,
+                                egui::FontId::proportional(14.0),
+                                st.muted,
+                            );
+                            None
+                        }
+                    };
+                    if let Some(texture) = texture {
+                        let image_size = texture.size_vec2();
+                        if self.zoom <= 0.0 {
+                            self.zoom = 1.0;
+                        }
+                        // 首次打开 / 点击「适应窗口」：按窗口大小自适应一次
+                        if self.fit && image_size.x > 0.0 && image_size.y > 0.0 {
+                            let fit_zoom = ((rect.width() - 24.0) / image_size.x)
+                                .min((rect.height() - 24.0) / image_size.y)
+                                .clamp(MIN_ZOOM, MAX_ZOOM);
+                            self.zoom = fit_zoom;
+                            self.pan = Vec2::ZERO;
+                            self.fit = false;
+                        }
+                        // 滚轮缩放：保持光标下的图像点不动
+                        if response.hovered() {
+                            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+                            if scroll.abs() > 0.5 {
+                                let old = self.zoom;
+                                let new_zoom =
+                                    (old * (scroll * 0.0015).exp()).clamp(MIN_ZOOM, MAX_ZOOM);
+                                if let Some(cursor) = response.hover_pos() {
+                                    let anchor = (cursor - (rect.center() + self.pan)) / old;
+                                    self.pan = cursor - anchor * new_zoom - rect.center();
+                                }
+                                self.zoom = new_zoom;
+                            }
+                        }
+                        // 拖拽平移
+                        if response.dragged() {
+                            self.pan += response.drag_delta();
+                            ctx.request_repaint();
+                        }
+                        let draw_rect =
+                            egui::Rect::from_center_size(rect.center() + self.pan, image_size * self.zoom);
+                        painter.image(
+                            texture.id(),
+                            draw_rect,
+                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                            egui::Color32::WHITE,
+                        );
+                    }
+                });
+            if close {
+                self.preview = None;
+                self.pan = Vec2::ZERO;
+            }
+        });
+    }
 }
 
 /// 通过平台关联程序打开文件/文件夹；不拼接 shell 命令。
-fn open_path(path: &Path) -> Result<(), String> {
+pub(crate) fn open_path(path: &Path) -> Result<(), String> {
     let path = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
     #[cfg(windows)]
     let mut command = std::process::Command::new("explorer.exe");

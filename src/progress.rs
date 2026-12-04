@@ -1,7 +1,7 @@
 //! 把自然语言后处理请求、通用绘图脚本和 MCP 结果映射到同一阶段状态。
 //! 阶段与产出完成标记独立于求解收敛验收，不能通过出图伪造 solve_done。
+#[cfg(test)]
 use crate::workflow::{Stage, Workflow};
-use serde_json::Value;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -12,110 +12,17 @@ const MAX_RESULT_FILES: usize = 400;
 const MAX_RESULT_DIRS: usize = 64;
 pub type Snapshot = BTreeMap<PathBuf, (u64, SystemTime)>;
 
-pub fn solver_context(wf: &Workflow) -> bool {
-    wf.solve_done || matches!(wf.stage, Stage::Solve | Stage::Post | Stage::Done)
-}
 
-pub fn requested(text: &str, wf: &Workflow) -> bool {
-    if !solver_context(wf) {
-        return false;
-    }
-    let text = text.to_lowercase();
-    [
-        "后处理",
-        "出结果",
-        "输出结果",
-        "查看结果",
-        "看结果",
-        "生成结果",
-        "云图",
-        "流线",
-        "结果图片",
-        "结果数据",
-        "残差曲线",
-        "统计流量",
-        "压降统计",
-        "postprocess",
-        "post-process",
-    ]
-    .iter()
-    .any(|word| text.contains(word))
-}
+
+
 
 /// 只分析执行参数/目标路径，不把 write_file 的脚本正文误当作执行动作。
-pub fn post_tool(name: &str, arguments: &str) -> bool {
-    let args: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
-    let native = name.rsplit("__").next().unwrap_or(name).to_lowercase();
-    let terms = [
-        "postprocess",
-        "post_process",
-        "contour",
-        "streamline",
-        "plot_",
-        "plotresults",
-        "export_result",
-        "load_result",
-        "result_statistics",
-        "surface_integral",
-        "force_report",
-        "statistics",
-        "mass_flow",
-        "pressure_drop",
-        "extract_result",
-        "integrate_surface",
-    ];
-    if name.starts_with("mcp__") && terms.iter().any(|term| native.contains(term)) {
-        return true;
-    }
-    let normalized = |text: &str| text.replace('\\', "/").to_lowercase();
-    if matches!(name, "write_file" | "read_file" | "list_files") {
-        return args
-            .get("path")
-            .and_then(Value::as_str)
-            .is_some_and(|path| normalized(path).split('/').any(|part| part == "04_results"));
-    }
-    if name == "run_command" || name == "qflux_execute" || name.starts_with("mcp__") {
-        let command = [
-            "program",
-            "args",
-            "cwd",
-            "action",
-            "operation",
-            "command",
-            "script",
-            "code",
-        ]
-        .iter()
-        .filter_map(|key| args.get(key))
-        .map(Value::to_string)
-        .collect::<Vec<_>>()
-        .join(" ");
-        let command = normalized(&command);
-        return command.contains("04_results/")
-            || [
-                "matplotlib",
-                "pyvista",
-                "pvpython",
-                "paraview",
-                "plot_results",
-                "plot_contours",
-                "postprocess",
-            ]
-            .iter()
-            .any(|term| command.contains(term));
-    }
-    false
-}
 
-pub fn enter(wf: &mut Workflow) {
-    if wf.stage != Stage::Post {
-        wf.post_done = false;
-    }
-    wf.stage = Stage::Post;
-}
+
+
 
 /// 只把实际可读的图像、统计表和报告作为后处理产物；脚本、原始流场与残差日志不算。
-fn result_file(path: &Path) -> bool {
+pub(crate) fn result_file(path: &Path) -> bool {
     let Ok(meta) = path.metadata() else {
         return false;
     };
@@ -185,81 +92,15 @@ pub fn snapshot(case: &str) -> Snapshot {
 }
 
 /// 处理成功产物后再设置 post_done；失败、只写脚本或只合并流场时不冒充后处理完成。
-pub fn finish(
-    wf: &mut Workflow,
-    name: &str,
-    arguments: &str,
-    ok: bool,
-    before: &Snapshot,
-    images: &[PathBuf],
-) -> bool {
-    if !ok
-        || matches!(
-            name,
-            "qflux_run" | "run_geometry" | "run_mesh" | "create_case" | "configure"
-        )
-    {
-        return false;
-    }
-    let explicit = post_tool(name, arguments);
-    let image = images.iter().any(|path| result_file(path));
-    let after = snapshot(&wf.case_dir);
-    let changed = after
-        .iter()
-        .any(|(path, stamp)| before.get(path) != Some(stamp));
-    let view_existing = explicit && matches!(name, "read_file" | "list_files") && !after.is_empty();
-    if explicit || (solver_context(wf) && (image || changed)) {
-        let previous = (wf.stage, wf.post_done);
-        enter(wf);
-        if image || changed || view_existing {
-            wf.post_done = true;
-        }
-        return previous != (wf.stage, wf.post_done);
-    }
-    false
-}
+
 
 /// 旧版本可能已经完成绘图，但把状态存成 solve。仅有成功后处理记录及真实产物才修复。
-pub fn repair_saved(wf: &mut Workflow, root: &Path) {
-    if !matches!(
-        wf.stage,
-        Stage::Solve | Stage::Preprocess | Stage::Partition
-    ) {
-        return;
-    }
-    if snapshot(&root.to_string_lossy()).is_empty() {
-        return;
-    }
-    let messages = crate::store::load_session(
-        &root
-            .join(crate::store::DIR_AGENT)
-            .join(crate::store::SESSION_FILE),
-    );
-    let mut evidence = false;
-    for message in messages {
-        if message.role != "tool" || !message.ok {
-            continue;
-        }
-        let summary = message.summary.replace('\\', "/").to_lowercase();
-        // 后续若重新求解，不能沿用此前的图作为本轮后处理完成凭据。
-        if summary.contains("qcore")
-            || summary.contains("solve.py")
-            || message.name.ends_with("start_solver")
-        {
-            evidence = false;
-        }
-        if (matches!(message.name.as_str(), "run_command" | "write_file")
-            && summary.contains("04_results/"))
-            || post_tool(&message.name, "{}")
-        {
-            evidence = true;
-        }
-    }
-    if evidence {
-        enter(wf);
-        wf.post_done = true;
-    }
-}
+
+
+
+// 保留原 progress 入口，避免改变 Agent 与 UI 的调用方式。
+#[allow(unused_imports)]
+pub(crate) use crate::workflow_config::post::{solver_context,requested,post_tool,enter,finish,repair_saved};
 
 #[cfg(test)]
 mod tests {

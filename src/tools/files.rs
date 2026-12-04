@@ -270,23 +270,106 @@ pub(super) fn tool_write_file(args: &Value, ctx: &mut ToolCtx) -> Result<String>
     ))
 }
 
+/// 分窗口读取文本文件：按行偏移或尾部截取，避免长日志一次性撑满上下文。
+///
+/// 返回（窗口行, 文件总行数, 文件字节数）。读取采用流式逐行扫描，不整体载入内存。
+fn read_text_window(
+    full: &Path,
+    offset: usize,
+    max_lines: usize,
+    tail: bool,
+) -> Result<(Vec<String>, usize, u64)> {
+    use std::io::BufRead;
+    let file = std::fs::File::open(full)?;
+    let total_bytes = file.metadata()?.len();
+    let mut reader = std::io::BufReader::new(file);
+    let mut window: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+    let mut total = 0usize;
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        if reader.read_until(b'\n', &mut buf)? == 0 {
+            break;
+        }
+        total += 1;
+        let line = String::from_utf8_lossy(&buf)
+            .trim_end_matches(['\r', '\n'])
+            .to_string();
+        if tail {
+            // 尾部模式：滚动保留最后 max_lines 行
+            if window.len() == max_lines {
+                window.pop_front();
+            }
+            window.push_back(line);
+        } else if total > offset && window.len() < max_lines {
+            window.push_back(line);
+        }
+        // 头部窗口已取满且非尾部模式时，仍需继续计数总行数
+    }
+    Ok((window.into(), total, total_bytes))
+}
+
 pub(super) fn tool_read_file(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
     let path = get_str(args, "path").ok_or_else(|| anyhow::anyhow!("缺少参数 path"))?;
-    let max = args
+    let max_bytes = args
         .get("max_bytes")
         .and_then(|v| v.as_u64())
         .unwrap_or(50_000)
-        .min(500_000) as usize;
+        .clamp(1_000, 500_000) as usize;
+    let max_lines = args
+        .get("max_lines")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(400)
+        .clamp(1, 5_000) as usize;
+    let offset = args
+        .get("offset_lines")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as usize;
+    let tail = args.get("tail").and_then(Value::as_bool).unwrap_or(false);
     let full = resolve_path(ctx, &path)?;
-    let bytes = std::fs::read(&full)?;
-    let slice = &bytes[..bytes.len().min(max)];
-    let text = String::from_utf8_lossy(slice).to_string();
-    let suffix = if bytes.len() > max {
-        "\n…（已截断）"
+    let (lines, total, total_bytes) = read_text_window(&full, offset, max_lines, tail)?;
+    let header = format!(
+        "文件：{}（共 {total} 行，{total_bytes} 字节）",
+        full.display()
+    );
+    if lines.is_empty() {
+        let hint = if tail {
+            "文件为空".to_string()
+        } else {
+            format!("offset_lines={offset} 已超出文件末尾（共 {total} 行）")
+        };
+        return Ok(format!("{header}\n{hint}"));
+    }
+    let start = if tail {
+        total.saturating_sub(lines.len()) + 1
     } else {
-        ""
+        offset + 1
     };
-    Ok(format!("文件：{}\n{}\n{}", full.display(), text, suffix))
+    let end = start + lines.len() - 1;
+    // 再套一层字节上限，防止单行超长内容撑爆输出
+    let mut body = String::new();
+    let mut capped = false;
+    for line in &lines {
+        if body.len() + line.len() + 1 > max_bytes {
+            let remain = max_bytes.saturating_sub(body.len());
+            body.push_str(&line.chars().take(remain).collect::<String>());
+            capped = true;
+            break;
+        }
+        body.push_str(line);
+        body.push('\n');
+    }
+    let truncated = end < total || tail && start > 1 || capped;
+    let hint = if truncated {
+        format!(
+            "…（显示第 {start}-{end} 行{}；续读用 offset_lines={}，查看末尾用 tail=true）",
+            if capped { "，内容已截断" } else { "" },
+            end
+        )
+    } else {
+        "（已到文件末尾）".to_string()
+    };
+    Ok(format!("{header}\n{body}{hint}"))
 }
 
 pub(super) fn tool_list_files(args: &Value, ctx: &mut ToolCtx) -> Result<String> {

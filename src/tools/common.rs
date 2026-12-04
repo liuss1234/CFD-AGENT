@@ -13,7 +13,7 @@ use crate::tools::{defs, ToolEv, ToolCtx};
 use crate::tools::context::RunReport;
 use crate::tools::commands::{guard_live_qflux_command, log_file_path};
 
-pub(super) mod paths;
+pub(crate) mod paths;
 
 use super::outcome::{ToolOutcome, ToolStatus};
 
@@ -258,7 +258,7 @@ pub(super) fn run_and_report_with_outcome(
 }
 
 /// 按子目录优先级查找指定后缀的文件（先查子目录，再查案例根目录）
-pub(super) fn find_first_in_dirs(root: &Path, dirs: &[&str], exts: &[&str]) -> Option<PathBuf> {
+pub(crate) fn find_first_in_dirs(root: &Path, dirs: &[&str], exts: &[&str]) -> Option<PathBuf> {
     for d in dirs {
         if let Some(p) = adapters::find_first(&root.join(d), exts) {
             return Some(p);
@@ -267,7 +267,7 @@ pub(super) fn find_first_in_dirs(root: &Path, dirs: &[&str], exts: &[&str]) -> O
     adapters::find_first(root, exts)
 }
 
-pub(super) fn get_str(v: &Value, key: &str) -> Option<String> {
+pub(crate) fn get_str(v: &Value, key: &str) -> Option<String> {
     v.get(key)
         .and_then(|x| x.as_str())
         .map(|s| s.trim().to_string())

@@ -29,11 +29,13 @@ pub(super) fn fixture() -> (App, Receiver<AgentCmd>, Sender<AgentEv>) {
         startup_warning: None,
         config_recovery_confirm: false,
         pal: Palette::QFLUX,
-        process_open: Vec::new(),
         tool_groups_open: Vec::new(),
+        process_closed: Vec::new(),
+        plan: Vec::new(),
         experience_dialog: None,
         experience_generating: None,
         attachments: Vec::new(),
+        pick: None,
         skills: Vec::new(),
         skill_install_input: String::new(),
         skill_job: None,
@@ -58,6 +60,9 @@ pub(super) fn fixture() -> (App, Receiver<AgentCmd>, Sender<AgentEv>) {
         model_options: Vec::new(),
         stage_notes: Vec::new(),
         live_log: String::new(),
+        turn_tools: 0,
+        turn_failures: 0,
+        last_event_at: None,
         history: Vec::new(),
         history_archived: false,
         history_delete_confirm: None,
@@ -255,6 +260,42 @@ fn running_send_queues_next_message_without_starting_a_second_turn() {
 }
 
 #[test]
+fn tool_progress_counts_and_first_failure_are_reported_immediately() {
+    let (mut app, _rx, events) = fixture();
+    events.send(AgentEv::Busy(true)).unwrap();
+    app.pump();
+    for name in ["read_file", "run_mesh"] {
+        events
+            .send(AgentEv::ToolStart {
+                name: name.into(),
+                detail: String::new(),
+                purpose: String::new(),
+            })
+            .unwrap();
+        app.pump();
+    }
+    assert_eq!(app.turn_tools, 2, "运行中进度要能统计已发起的工具调用");
+    assert!(app.last_event_at.is_some(), "收到事件后应刷新静默计时");
+    events
+        .send(AgentEv::ToolEnd {
+            name: "run_mesh".into(),
+            ok: false,
+            summary: "网格生成失败".into(),
+        })
+        .unwrap();
+    app.pump();
+    assert_eq!(app.turn_failures, 1);
+    assert!(
+        app.bubbles
+            .iter()
+            .rev()
+            .any(|bubble| matches!(bubble, Bubble::Tool(card) if card.expanded && card.status == ToolStatus::Err)),
+        "本轮第一次失败应立即展开错误详情"
+    );
+    assert!(app.notice.as_ref().is_some_and(|(_, _, error)| *error));
+}
+
+#[test]
 fn queue_dispatches_fifo_only_after_previous_turn_has_finished() {
     let (mut app, rx, events) = fixture();
     app.send_text("当前操作".into(), vec![]);
@@ -349,22 +390,35 @@ fn busy_composer_and_queue_controls_fit_the_smallest_supported_window() {
     let ctx = context();
     app.busy = true;
     app.input = "修改入口尺寸".into();
+    // 长模型名曾把三列下拉框撑宽，进而把输入卡片和底部按钮挤出窗口。
+    app.cfg.llm.model = "deepseek-v4-flash-261017".into();
     for index in 0..5 {
         app.send_text(format!("排队消息 {index}"), vec![]);
     }
-    let size = Vec2::new(440.0, 600.0);
-    render(&mut app, &ctx, size, vec![]);
-    let labels = render(&mut app, &ctx, size, vec![]);
-    for name in ["加入队列", "↪", "停止", "暂停队列"] {
-        let rect = labels
-            .iter()
-            .find(|(label, _)| label == name)
-            .unwrap_or_else(|| panic!("未绘制 {name}"))
-            .1;
-        assert!(
-            rect.min.x >= 0.0 && rect.max.x <= size.x && rect.min.y >= 0.0 && rect.max.y <= size.y,
-            "{name}: {rect:?}"
-        );
+    for size in [Vec2::new(440.0, 600.0), Vec2::new(440.0, 744.0)] {
+        render(&mut app, &ctx, size, vec![]);
+        let labels = render(&mut app, &ctx, size, vec![]);
+        for name in ["加入队列", "↪", "停止", "暂停队列"] {
+            let rect = labels
+                .iter()
+                .find(|(label, _)| label == name)
+                .unwrap_or_else(|| panic!("未绘制 {name}"))
+                .1;
+            assert!(
+                rect.min.x >= 0.0
+                    && rect.max.x <= size.x
+                    && rect.min.y >= 0.0
+                    && rect.max.y <= size.y,
+                "{name}: {rect:?}"
+            );
+        }
+        // 任何文字（含截断后的下拉框与提示）都不应超出窗口右边界。
+        for (label, rect) in &labels {
+            assert!(
+                rect.right() <= size.x + 1.0,
+                "文字 {label:?} 越界: {rect:?}, size={size:?}"
+            );
+        }
     }
 }
 
@@ -510,7 +564,6 @@ fn collapsed_bar_keeps_stage_status_and_controls_in_all_states() {
 fn empty_streaming_messages_do_not_push_the_answer_down() {
     let (mut app, _rx, _events) = fixture();
     let ctx = context();
-    app.cfg.show_process = true;
     app.bubbles.push(Bubble::User { text: "继续".into(), files: vec![] });
     app.bubbles.push(Bubble::Assistant { text: "可见结果".into(), process: false });
     let size = Vec2::new(WIN_W, WIN_H);
@@ -533,6 +586,7 @@ fn failed_tool_is_visible_when_process_is_collapsed() {
     let ctx = context();
     app.bubbles.push(Bubble::Tool(ToolCard {
         name: "run_mesh".into(),
+        purpose: String::new(),
         detail: String::new(),
         logs: vec!["failed mesh".into()],
         status: ToolStatus::Err,
@@ -542,6 +596,120 @@ fn failed_tool_is_visible_when_process_is_collapsed() {
     let labels = render(&mut app, &ctx, Vec2::new(WIN_W, WIN_H), Vec::new());
     assert!(labels.iter().any(|(text, _)| text == "失败"));
     assert!(labels.iter().any(|(text, _)| text == "网格文件缺失"));
+}
+
+#[test]
+fn process_can_be_collapsed_without_hiding_final_answer() {
+    let (mut app, _rx, _events) = fixture();
+    let ctx = context();
+    let size = Vec2::new(WIN_W, WIN_H);
+    app.bubbles.push(Bubble::User { text: "跑一遍".into(), files: vec![] });
+    app.bubbles.push(Bubble::Assistant { text: "先建立几何".into(), process: true });
+    app.bubbles.push(Bubble::Tool(ToolCard {
+        name: "run_mesh".into(),
+        purpose: String::new(),
+        detail: String::new(),
+        logs: Vec::new(),
+        status: ToolStatus::Ok,
+        summary: "网格已完成".into(),
+        expanded: false,
+    }));
+    app.bubbles.push(Bubble::Assistant { text: "最终结论".into(), process: false });
+
+    // 默认展开：过程内容与开关同时可见
+    let labels = render(&mut app, &ctx, size, Vec::new());
+    assert!(labels.iter().any(|(t, _)| t.contains("收起过程 · 2 项")));
+    assert!(labels.iter().any(|(t, _)| t.contains("先建立几何")));
+    assert!(labels.iter().any(|(t, _)| t.contains("网格已完成")));
+
+    // 手动收起：过程隐藏，最终回答保留
+    app.process_closed.push(1);
+    let labels = render(&mut app, &ctx, size, Vec::new());
+    assert!(labels.iter().any(|(t, _)| t.contains("展开过程 · 2 项")));
+    assert!(!labels.iter().any(|(t, _)| t.contains("先建立几何")));
+    assert!(!labels.iter().any(|(t, _)| t.contains("网格已完成")));
+    assert!(labels.iter().any(|(t, _)| t.contains("最终结论")));
+
+    // 再次展开：过程恢复
+    app.process_closed.clear();
+    let labels = render(&mut app, &ctx, size, Vec::new());
+    assert!(labels.iter().any(|(t, _)| t.contains("先建立几何")));
+}
+
+#[test]
+fn plan_is_visible_and_update_plan_does_not_create_tool_card() {
+    let (mut app, _rx, events) = fixture();
+    let ctx = context();
+    let size = Vec2::new(WIN_W, WIN_H);
+    app.bubbles.push(Bubble::User {
+        text: "跑一遍".into(),
+        files: vec![],
+    });
+    app.bubbles.push(Bubble::Assistant {
+        text: "开始执行".into(),
+        process: false,
+    });
+    events.send(AgentEv::Busy(true)).unwrap();
+    events
+        .send(AgentEv::Plan(vec![
+            PlanStep {
+                title: "建立几何".into(),
+                status: PlanStatus::Done,
+            },
+            PlanStep {
+                title: "划分网格".into(),
+                status: PlanStatus::Active,
+            },
+            PlanStep {
+                title: "求解计算".into(),
+                status: PlanStatus::Pending,
+            },
+        ]))
+        .unwrap();
+    // 计划工具本身不应计入工具调用，也不应生成工具卡片
+    events
+        .send(AgentEv::ToolStart {
+            name: "update_plan".into(),
+            detail: String::new(),
+            purpose: "更新进度".into(),
+        })
+        .unwrap();
+    app.pump();
+    assert_eq!(app.plan.len(), 3);
+    assert_eq!(app.turn_tools, 0, "update_plan 不是真实执行工具");
+    assert!(
+        !app.bubbles
+            .iter()
+            .any(|bubble| matches!(bubble, Bubble::Tool(_))),
+        "update_plan 不应生成工具卡片"
+    );
+    let labels = render(&mut app, &ctx, size, Vec::new());
+    assert!(labels.iter().any(|(t, _)| t.contains("执行计划 · 1/3")));
+    assert!(labels.iter().any(|(t, _)| t.contains("划分网格（进行中）")));
+    assert!(labels.iter().any(|(t, _)| t.contains("求解计算")));
+}
+
+#[test]
+fn tool_card_shows_purpose_under_title() {
+    let (mut app, _rx, _events) = fixture();
+    let ctx = context();
+    app.bubbles.push(Bubble::User {
+        text: "跑一遍".into(),
+        files: vec![],
+    });
+    app.bubbles.push(Bubble::Tool(ToolCard {
+        name: "run_mesh".into(),
+        purpose: "检查四面体网格能否成功生成".into(),
+        detail: String::new(),
+        logs: Vec::new(),
+        status: ToolStatus::Ok,
+        summary: "网格已完成".into(),
+        expanded: false,
+    }));
+    let labels = render(&mut app, &ctx, Vec2::new(WIN_W, WIN_H), Vec::new());
+    assert!(labels
+        .iter()
+        .any(|(t, _)| t.contains("目的：检查四面体网格能否成功生成")));
 }
 
 #[test]
@@ -621,6 +789,21 @@ fn stage_bar_completes_all_prerequisites_as_confirmed() {
         assert_eq!(app.display_completed_stages(), expected);
         assert_eq!(app.completed_stages, [false; 4]);
     }
+}
+
+#[test]
+fn failed_step_keeps_current_stage_and_later_steps_stay_off() {
+    let (mut app, _commands, _events) = fixture();
+    app.on_event(AgentEv::Progress([true, false, false, false]));
+    app.on_event(AgentEv::Stage("网格划分".into()));
+    assert_eq!(app.display_completed_stages(), [true, false, false, false]);
+    // 历史标记中混入后序完成也不能提前点亮：后续环节必须等前面全完成
+    app.on_event(AgentEv::Progress([true, false, true, true]));
+    assert_eq!(app.display_completed_stages(), [true, false, false, false]);
+    // 工具失败只记录红点，不清空当前正在使用的环节
+    app.on_event(AgentEv::Stage("已失败".into()));
+    assert_eq!(app.stage, "网格划分");
+    assert_eq!(app.display_completed_stages(), [true, false, false, false]);
 }
 
 #[test]
@@ -759,3 +942,5 @@ fn table_cells_are_vertically_centered_and_numeric_columns_align_right() {
     assert!((rect("1.2").right() - rect("125.30").right()).abs() < 1.0);
     assert!((rect("数值").right() - rect("125.30").right()).abs() < 1.0);
 }
+
+

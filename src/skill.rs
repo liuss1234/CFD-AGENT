@@ -36,42 +36,169 @@ pub fn skills_root() -> PathBuf {
     base.join("qflux-agent").join("skills")
 }
 
-/// 新电脑首次运行时部署内嵌技能。已有同名技能及用户关闭状态不覆盖。
+/// 部署内嵌技能：首次安装全量释放，后续版本只覆盖有变化的程序文件。
+///
+/// 规则：
+/// - 用户自建技能目录不扫描、不覆盖；
+/// - `references/agent-experience/` 为运行期积累的经验，已有内容永不覆盖，仅补缺失文件；
+/// - 覆盖前把旧技能目录备份到 `%APPDATA%\QFluxAgent\skill-backups\`；
+/// - 已关闭的技能不会因升级被重新启用，仅新安装的技能默认启用。
 pub fn bootstrap_bundled(cfg: &mut Config) -> Result<()> {
     let root = skills_root();
-    let marker = root.parent().context("无法定位技能配置目录")?.join("builtin-skill-v1.installed");
-    if marker.is_file() {
+    std::fs::create_dir_all(&root)?;
+    let state_path = root
+        .parent()
+        .context("无法定位技能配置目录")?
+        .join("builtin-skills.json");
+    let previous: serde_json::Value = std::fs::read(&state_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or(serde_json::Value::Null);
+    let previous_version = previous
+        .get("version")
+        .and_then(|value| value.as_str())
+        .unwrap_or("unknown")
+        .to_string();
+
+    let mut newly_installed: Vec<&str> = Vec::new();
+    let mut deployed: Vec<&str> = Vec::new();
+    for skill in crate::builtin_skill::SKILLS {
+        let destination = root.join(skill);
+        let files: Vec<_> = crate::builtin_skill::FILES
+            .iter()
+            .filter(|file| file.skill == *skill)
+            .collect();
+        if files.is_empty() {
+            continue;
+        }
+        if !destination.exists() {
+            install_skill(&root, &destination, &files)?;
+            newly_installed.push(skill);
+        } else {
+            upgrade_skill(&root, &destination, skill, &files, &previous_version)?;
+        }
+        deployed.push(skill);
+    }
+
+    if !newly_installed.is_empty() {
+        for name in &newly_installed {
+            if !cfg.enabled_skills.iter().any(|item| item.as_str() == *name) {
+                cfg.enabled_skills.push((*name).into());
+            }
+        }
+        if let Err(error) = cfg.save() {
+            // 文件已部署但启用状态未保存：不删除技能，下次启动仍可手动启用。
+            return Err(error.context("内嵌技能已部署，但启用状态保存失败"));
+        }
+    }
+
+    let state = serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "skills": deployed,
+        "updated_at": chrono::Local::now().to_rfc3339(),
+    });
+    std::fs::write(&state_path, serde_json::to_vec_pretty(&state)?)?;
+    Ok(())
+}
+
+/// 首次安装：写入暂存目录后整体改名，避免中途失败留下半安装技能。
+fn install_skill(root: &Path, destination: &Path, files: &[&crate::builtin_skill::BuiltinFile]) -> Result<()> {
+    let staging = root.join(format!(
+        ".builtin-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    std::fs::create_dir(&staging)?;
+    let copied = (|| -> Result<()> {
+        for file in files {
+            let path = staging.join(file.path);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(path, file.bytes)?;
+        }
+        std::fs::rename(&staging, destination)?;
+        Ok(())
+    })();
+    if copied.is_err() {
+        let _ = std::fs::remove_dir_all(&staging);
+    }
+    copied
+}
+
+/// 升级：只重写内容变化的程序文件；经验目录只补缺失文件，不覆盖已有内容。
+fn upgrade_skill(
+    root: &Path,
+    destination: &Path,
+    skill: &str,
+    files: &[&crate::builtin_skill::BuiltinFile],
+    previous_version: &str,
+) -> Result<()> {
+    let mut changed: Vec<&crate::builtin_skill::BuiltinFile> = Vec::new();
+    for file in files {
+        let installed = std::fs::read(destination.join(file.path)).ok();
+        let exists = installed.is_some();
+        let same = installed.is_some_and(|bytes| bytes == file.bytes);
+        if same {
+            continue;
+        }
+        // 运行期积累的经验文件只补缺，不覆盖
+        if exists && is_user_data(file.path) {
+            continue;
+        }
+        changed.push(file);
+    }
+    if changed.is_empty() {
         return Ok(());
     }
-    let name = "freecad-gmsh-qflux";
-    let destination = root.join(name);
-    std::fs::create_dir_all(&root)?;
-    if !destination.exists() {
-        let previous_enabled = cfg.enabled_skills.clone();
-        let staging = root.join(format!(".builtin-{}-{}", std::process::id(), chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()));
-        std::fs::create_dir(&staging)?;
-        let copied = (|| -> Result<()> {
-            for (relative, bytes) in crate::builtin_skill::FILES {
-                let path = staging.join(relative);
-                if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
-                std::fs::write(path, bytes)?;
-            }
-            std::fs::rename(&staging, &destination)?;
-            Ok(())
-        })();
-        if copied.is_err() { let _ = std::fs::remove_dir_all(&staging); }
-        copied?;
-        if !cfg.enabled_skills.iter().any(|item| item == name) {
-            cfg.enabled_skills.push(name.into());
+    backup_skill(root, skill, previous_version)?;
+    for file in changed {
+        let path = destination.join(file.path);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
         }
-        // 保存失败不能把新安装状态误记为已完成，下次启动仍会明确提示。
-        if let Err(error) = cfg.save() {
-            let _ = std::fs::remove_dir_all(&destination);
-            cfg.enabled_skills = previous_enabled;
-            return Err(error);
+        std::fs::write(path, file.bytes)?;
+    }
+    Ok(())
+}
+
+/// 运行期会由 Agent 追加内容的路径，升级时必须保留用户已有内容。
+fn is_user_data(relative: &str) -> bool {
+    relative.replace('\\', "/").starts_with("references/agent-experience/")
+}
+
+/// 覆盖前备份旧技能目录；跳过历史经验备份目录，避免备份套备份。
+fn backup_skill(root: &Path, skill: &str, version: &str) -> Result<PathBuf> {
+    let base = root
+        .parent()
+        .context("无法定位技能配置目录")?
+        .join("skill-backups");
+    std::fs::create_dir_all(&base)?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let target = base.join(format!("{skill}-v{version}-{stamp}"));
+    copy_dir(&root.join(skill), &target)?;
+    Ok(target)
+}
+
+/// 递归复制目录，跳过 `.agent-experience-backups`（已有独立备份）。
+fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir_all(to)?;
+    let Ok(entries) = std::fs::read_dir(from) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name == ".agent-experience-backups" {
+            continue;
+        }
+        let destination = to.join(&name);
+        if path.is_dir() {
+            copy_dir(&path, &destination)?;
+        } else if path.is_file() {
+            std::fs::copy(&path, &destination)?;
         }
     }
-    std::fs::write(marker, b"freecad-gmsh-qflux 1.1.0\n")?;
     Ok(())
 }
 
@@ -487,22 +614,6 @@ fn sanitize_name(s: &str) -> String {
     } else {
         out
     }
-}
-
-/// 递归复制目录
-fn copy_dir(src: &Path, dest: &Path) -> Result<()> {
-    std::fs::create_dir_all(dest)?;
-    for e in std::fs::read_dir(src)?.flatten() {
-        let from = e.path();
-        let to = dest.join(e.file_name());
-        if from.is_dir() {
-            copy_dir(&from, &to)?;
-        } else {
-            std::fs::copy(&from, &to)
-                .with_context(|| format!("复制失败：{}", from.display()))?;
-        }
-    }
-    Ok(())
 }
 
 /// 调用 git（Windows 下不弹控制台）

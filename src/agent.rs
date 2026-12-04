@@ -11,6 +11,7 @@ use crate::prompt;
 use crate::store;
 use crate::tools::{self, ToolCtx, ToolEv};
 use crate::workflow::Workflow;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -79,7 +80,11 @@ pub enum AgentEv {
     ToolStart {
         name: String,
         detail: String,
+        /// 本次调用的目的（一句话），用于让用户判断是否走偏
+        purpose: String,
     },
+    /// 执行计划更新（由 update_plan 工具触发）
+    Plan(Vec<PlanStep>),
     /// 工具输出行
     ToolLog(String),
     /// 工具结束
@@ -94,6 +99,22 @@ pub enum AgentEv {
     Stage(String),
     Error(String),
     Toast(String),
+}
+
+/// 计划步骤状态（由模型通过 update_plan 更新）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlanStatus {
+    Pending,
+    Active,
+    Done,
+    Failed,
+}
+
+/// 面向用户的执行计划步骤
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanStep {
+    pub title: String,
+    pub status: PlanStatus,
 }
 
 /// 启动 Agent 线程，返回命令通道、事件通道与停止标志
@@ -338,14 +359,77 @@ impl Agent {
         if gui_only { qflux_gui_host_ids(&content) } else { qflux_host_ids(&content) }
     }
 
+    /// 宿主空闲等待：状态查询超时说明宿主正在计算（长时运算属正常现象），
+    /// 按 3 秒间隔继续轮询，而不是直接判定失败。
+    /// timeout_mins = 0 表示不限时，仅由用户取消结束；非超时错误立即返回。
+    fn call_status_wait(
+        &self,
+        full: &str,
+        args_json: &str,
+        timeout_mins: u64,
+    ) -> anyhow::Result<String> {
+        let started = std::time::Instant::now();
+        let deadline = if timeout_mins == 0 {
+            None
+        } else {
+            Some(started + std::time::Duration::from_secs(timeout_mins.saturating_mul(60)))
+        };
+        let mut noted_secs: Option<u64> = None;
+        loop {
+            if self.cancel.load(Ordering::SeqCst) {
+                anyhow::bail!("已取消等待 QFLUX 宿主空闲");
+            }
+            match self.mcp.call_status(full, args_json, &self.cancel) {
+                Ok(text) => return Ok(text),
+                Err(error) => {
+                    if !crate::mcp::is_timeout_error(&error) {
+                        return Err(error);
+                    }
+                    if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                        anyhow::bail!("等待 QFLUX 宿主空闲超过 {timeout_mins} 分钟：{error:#}");
+                    }
+                    let elapsed = started.elapsed().as_secs();
+                    // 首次超时即提示；之后每 30 秒刷新已等待时长
+                    if noted_secs.map_or(true, |last| elapsed >= last + 30) {
+                        noted_secs = Some(elapsed);
+                        let _ = self.ev.send(AgentEv::ToolLog(format!(
+                            "QFLUX 正在计算或宿主繁忙，等待空闲后继续…（已等待 {elapsed} 秒）"
+                        )));
+                    }
+                    // 轮询间隔 3 秒，期间保持可取消
+                    let wake = std::time::Instant::now() + std::time::Duration::from_secs(3);
+                    while std::time::Instant::now() < wake {
+                        if self.cancel.load(Ordering::SeqCst) {
+                            anyhow::bail!("已取消等待 QFLUX 宿主空闲");
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(200));
+                    }
+                }
+            }
+        }
+    }
+
+    /// 宿主列表查询的等待版本：宿主计算期间查询会超时，改为等待空闲。
+    fn qflux_host_list_wait(
+        &self,
+        gui_only: bool,
+        timeout_mins: u64,
+    ) -> anyhow::Result<Vec<String>> {
+        let content =
+            self.call_status_wait("mcp__qflux-mcp__list_qflux_hosts", "{}", timeout_mins)?;
+        if gui_only { qflux_gui_host_ids(&content) } else { qflux_host_ids(&content) }
+    }
+
     /// 实时模式只接受 GUI 类型宿主，并在整个会话内固定目标。
     fn ensure_qflux_target(&mut self, tool: &str, requested: Option<&str>, gui_only: bool) -> anyhow::Result<()> {
         let list_tool = "mcp__qflux-mcp__list_qflux_hosts";
+        // 宿主长时间计算期间的等待上限跟随「求解超时」设置（0=不限时）
+        let wait_mins = self.cfg.qflux.solve_timeout_mins;
         // 首次列出宿主；只有「工具缺失」（qflux-mcp 未连接）才触发破坏性自动恢复
-        // （重连/拉起宿主）。工具存在但调用超时（如 GUI 正在计算）只提示稍候，
+        // （重连/拉起宿主）。工具存在但调用超时（如 GUI 正在计算）只等待宿主空闲，
         // 绝不重启 sidecar 或关掉正在计算的宿主。
         let missing_tool = !self.mcp.has_tool(list_tool);
-        let mut hosts = match self.qflux_host_list(gui_only) {
+        let mut hosts = match self.qflux_host_list_wait(gui_only, wait_mins) {
             Ok(hosts) => hosts,
             Err(first_error) => {
                 if !missing_tool {
@@ -504,8 +588,8 @@ impl Agent {
                 anyhow::bail!("发现多个 QFLUX GUI：{}。请先调用 select_qflux_host 指定窗口，未执行操作。", hosts.join("、"));
             };
             if self.cancel.load(Ordering::SeqCst) { anyhow::bail!("已取消 GUI 绑定检查"); }
-            self.mcp.call_status("mcp__qflux-mcp__select_qflux_host", &serde_json::json!({"host_id":target}).to_string(), &self.cancel)?;
-            self.mcp.call_status("mcp__qflux-mcp__get_qflux_host_info", "{}", &self.cancel)?;
+            self.call_status_wait("mcp__qflux-mcp__select_qflux_host", &serde_json::json!({"host_id":target}).to_string(), wait_mins)?;
+            self.call_status_wait("mcp__qflux-mcp__get_qflux_host_info", "{}", wait_mins)?;
             let changed = self.bound_gui_host.as_deref() != Some(target.as_str());
             self.bound_gui_host = Some(target.clone());
             // 首次绑定时请求显示目标窗口；后续短调用不反复抢走用户输入焦点。
@@ -523,14 +607,14 @@ impl Agent {
         }
         // 显式选择由调用方指定；不会把操作悄悄切到另一个已打开的工程。
         if tool.ends_with("__select_qflux_host") { return Ok(()); }
-        if self.mcp.call_status("mcp__qflux-mcp__get_qflux_host_info", "{}", &self.cancel).is_ok() {
+        if self.call_status_wait("mcp__qflux-mcp__get_qflux_host_info", "{}", wait_mins).is_ok() {
             return Ok(());
         }
         if hosts.len() != 1 {
             anyhow::bail!("发现 {} 个 QFLUX 宿主，但当前会话尚未选定。请先调用 select_qflux_host 明确选择目标：{}；未执行控制操作。", hosts.len(), hosts.join("、"));
         }
-        self.mcp.call_status("mcp__qflux-mcp__select_qflux_host", &serde_json::json!({"host_id":hosts[0]}).to_string(), &self.cancel)?;
-        self.mcp.call_status("mcp__qflux-mcp__get_qflux_host_info", "{}", &self.cancel)?;
+        self.call_status_wait("mcp__qflux-mcp__select_qflux_host", &serde_json::json!({"host_id":hosts[0]}).to_string(), wait_mins)?;
+        self.call_status_wait("mcp__qflux-mcp__get_qflux_host_info", "{}", wait_mins)?;
         Ok(())
     }
 
@@ -569,9 +653,11 @@ impl Agent {
         let _ = self.ev.send(AgentEv::Busy(true));
 
         let mut rounds = 0usize;
-        // 连续重复调用检测：同名同参出现 3 次即判定空转
-        let mut last_sig = String::new();
-        let mut dup = 0usize;
+        // 失败熔断：按「工具 + 阶段 + 错误签名」累计，同一失败第 2 次出现即冻结该工具，
+        // 避免同名同参空转之外，模型换个参数仍反复踩同一个错误、持续消耗 token。
+        let mut failure_counts: HashMap<String, usize> = HashMap::new();
+        // 已冻结的「工具 + 阶段」组合：本阶段内不再执行，强制换方法或交还用户。
+        let mut frozen_tools: HashSet<String> = HashSet::new();
         loop {
             if self.cancel.load(Ordering::SeqCst) {
                 break;
@@ -675,40 +761,69 @@ impl Agent {
                     let _ = self.ev.send(AgentEv::Toast("已停止执行".into()));
                     break;
                 }
-                // 同名同参连续第 3 次：判定空转，拦截并跳过剩余调用
-                let sig = format!("{}|{}", call.name, call.arguments.trim());
-                if sig == last_sig {
-                    dup += 1;
-                } else {
-                    last_sig = sig;
-                    dup = 1;
-                }
-                if dup >= 3 {
+                // 同阶段同工具已因同一错误失败 2 次：冻结该工具，拦截并跳过剩余调用
+                let freeze_key = format!("{}|{}", call.name, self.wf.stage.label());
+                if frozen_tools.contains(&freeze_key) {
                     let _ = self.ev.send(AgentEv::ToolStart {
                         name: call.name.clone(),
                         detail: summarize_call(call),
+                        purpose: call_purpose(call),
                     });
-                    let content =
-                        "检测到连续 3 次相同参数的调用，已停止本轮。请换参数或换方法，避免空转。"
-                            .to_string();
+                    let content = format!(
+                        "工具 {} 在「{}」阶段已因同一错误失败 2 次，已被冻结。请先检查已有产物或换一种方法，必要时把问题交还用户，不要继续重试。",
+                        call.name,
+                        self.wf.stage.label()
+                    );
                     let _ = self.ev.send(AgentEv::ToolEnd {
                         name: call.name.clone(),
                         ok: false,
-                        summary: "重复调用已拦截".into(),
+                        summary: "同阶段重复失败，已冻结".into(),
                     });
                     self.history.push(Msg::tool(call, content));
-                    abort_from = Some((idx + 1, "因重复调用被跳过"));
+                    abort_from = Some((idx + 1, "因同阶段重复失败被冻结"));
                     stuck = true;
                     break;
                 }
                 let _ = self.ev.send(AgentEv::ToolStart {
                     name: call.name.clone(),
                     detail: summarize_call(call),
+                    purpose: call_purpose(call),
                 });
+                // 计划更新是纯界面动作：只刷新计划卡，不生成工具卡片、不进入执行与日志。
+                if call.name == "update_plan" {
+                    match parse_plan(&call.arguments) {
+                        Ok(steps) => {
+                            let _ = self.ev.send(AgentEv::Plan(steps));
+                            let _ = self.ev.send(AgentEv::ToolEnd {
+                                name: call.name.clone(),
+                                ok: true,
+                                summary: "计划已更新".into(),
+                            });
+                            self.history
+                                .push(Msg::tool(call, "计划已更新。请继续按最新计划推进。"));
+                            last_tool_ok = Some(true);
+                        }
+                        Err(error) => {
+                            let _ = self.ev.send(AgentEv::ToolEnd {
+                                name: call.name.clone(),
+                                ok: false,
+                                summary: error.clone(),
+                            });
+                            self.history.push(Msg::tool(call, error));
+                            last_tool_ok = Some(false);
+                        }
+                    }
+                    continue;
+                }
+                // purpose 只用于界面展示，执行前剥离，避免传给普通工具或外部 MCP 服务器
+                let exec_args = strip_purpose(&call.arguments);
 
                 // 原生 MCP 与普通绘图脚本共用后处理阶段，不再依赖命令名恰好匹配内置 CLI。
                 if crate::progress::post_tool(&call.name, &call.arguments) {
                     crate::progress::enter(&mut self.wf);
+                    let _ = self.ev.send(AgentEv::Stage(self.wf.stage.label().into()));
+                } else if crate::workflow_config::advance_tool(&mut self.wf, &call.name, &call.arguments) {
+                    // 现在在用哪个软件（几何/网格/求解）就把阶段条切到对应环节
                     let _ = self.ev.send(AgentEv::Stage(self.wf.stage.label().into()));
                 }
                 let outputs_before = crate::progress::snapshot(&self.wf.case_dir);
@@ -735,10 +850,17 @@ impl Agent {
                                 tools::qflux_script_source(&call.arguments, &ctx)
                             };
                             match source {
-                                Ok(code) => serde_json::json!({"code":code}).to_string(),
+                                Ok(code) => {
+                                    // 求解准入门禁：识别求解启动特征，前置证据不足时直接拒绝，
+                                    // 避免异步启动后长时间空跑且产物无法验收。
+                                    if let Some(reason) = self.gui_solve_gate(&code) {
+                                        return tools::ToolOut { ok: false, content: reason };
+                                    }
+                                    serde_json::json!({"code":code}).to_string()
+                                }
                                 Err(error) => return tools::ToolOut { ok:false,content:format!("实时脚本未执行：{error:#}") },
                             }
-                        } else { call.arguments.clone() };
+                        } else { exec_args.clone() };
                         if qflux_requires_host(mcp_name) {
                             let parsed: serde_json::Value = serde_json::from_str(&mcp_args).unwrap_or_default();
                             let requested = if mcp_name.ends_with("__select_qflux_host") { parsed.get("host_id").and_then(|v| v.as_str()) } else { None };
@@ -749,6 +871,10 @@ impl Agent {
                             }
                             let gui_only = native_live || self.cfg.qflux.live_gui;
                             if let Err(error) = self.ensure_qflux_target(mcp_name, requested, gui_only) {
+                                // 用户主动取消等待时不按实时目标失败处理，也不弹出「暂停」提示
+                                if self.cancel.load(Ordering::SeqCst) {
+                                    return tools::ToolOut { ok: false, content: "已取消 QFLUX 就绪检查，本次控制操作未执行。".into() };
+                                }
                                 live_target_failed = gui_only;
                                 return tools::ToolOut { ok: false, content: format!("QFLUX 就绪检查未通过：{error:#}") };
                             }
@@ -761,8 +887,11 @@ impl Agent {
                                 .join("04_results")
                                 .join("mcp-images")
                         };
-                        // 控制宿主的工具给长超时；其余外部 MCP 工具保持默认一分钟。
-                        let mcp_timeout = if qflux_requires_host(mcp_name) {
+                        // 控制宿主的工具给长超时；QFLUX 脚本可能包含长时求解，
+                        // 超时跟随「求解超时」设置（0=不限时，仅由用户取消结束）。
+                        let mcp_timeout = if mcp_name.ends_with("__run_qfx_python") {
+                            self.cfg.qflux.solve_timeout_mins.saturating_mul(60)
+                        } else if qflux_requires_host(mcp_name) {
                             QFLUX_TOOL_TIMEOUT_SECS
                         } else {
                             60
@@ -819,7 +948,7 @@ impl Agent {
                             cancel: &self.cancel,
                             emit: &mut emit,
                         };
-                        tools::execute(&call.name, &call.arguments, &mut ctx)
+                        tools::execute(&call.name, &exec_args, &mut ctx)
                     }
                 }))
                 .unwrap_or_else(|_| tools::ToolOut {
@@ -834,6 +963,20 @@ impl Agent {
                     ok: result.ok,
                     content: sanitize_tool_output(&result.content),
                 };
+                // 失败熔断计数：同一工具在同一阶段因同一错误失败 2 次即冻结该工具。
+                // 成功一次即清零该工具本阶段的计数，避免早期偶发失败长期累积。
+                let tool_stage = format!("{}|{}", call.name, self.wf.stage.label());
+                if result.ok {
+                    failure_counts.retain(|key, _| !key.starts_with(&format!("{tool_stage}|")));
+                    frozen_tools.remove(&tool_stage);
+                } else {
+                    let key = format!("{tool_stage}|{}", error_signature(&result.content));
+                    let count = failure_counts.entry(key).or_insert(0);
+                    *count += 1;
+                    if *count >= 2 {
+                        frozen_tools.insert(tool_stage);
+                    }
+                }
 
                 last_tool_ok = Some(result.ok);
                 if experience::simulation_action(&call.name,&call.arguments) {
@@ -1113,6 +1256,37 @@ impl Agent {
     /// 控制上下文体积：按估算 token 预算裁剪早期消息，保留摘要与最近若干条
     fn trim_history(&mut self) {
         trim_messages(&mut self.history);
+    }
+
+    /// GUI 求解准入门禁：脚本中出现求解启动特征时，要求案例已通过前处理验收。
+    /// 没有 03_project 的外部工程不在门禁范围内，避免误伤手工打开的 GUI 工程。
+    fn gui_solve_gate(&self, code: &str) -> Option<String> {
+        if !gui_launches_solver(code) {
+            return None;
+        }
+        let case = self.wf.case_dir.trim();
+        if case.is_empty() {
+            return Some("求解准入未通过：尚未创建案例目录，请先完成几何、网格与前处理。".into());
+        }
+        let project = Path::new(case).join(crate::tools::DIR_PROJECT);
+        if !project.is_dir() {
+            return None;
+        }
+        let dir = match crate::run_store::active(&project) {
+            Ok(dir) => dir,
+            Err(error) => {
+                return Some(format!(
+                    "求解准入未通过：{error:#}。请先完成并验收前处理，再启动 GUI 求解。"
+                ))
+            }
+        };
+        let core_case = dir.join(crate::adapters::CORE_SUBDIR).join("case");
+        if let Err(error) = crate::adapters::resolve_core_memory(&core_case) {
+            return Some(format!(
+                "求解准入未通过：{error:#}。当前没有可求解的核心 CASE，请先完成前处理/分区。"
+            ));
+        }
+        None
     }
 }
 
@@ -1495,6 +1669,96 @@ fn summarize_call(call: &llm::ToolCall) -> String {
     }
 }
 
+/// 本次工具调用的目的：优先取模型写的 purpose，缺失时按工具名给出兜底说明。
+fn call_purpose(call: &llm::ToolCall) -> String {
+    let args: serde_json::Value = serde_json::from_str(&call.arguments).unwrap_or_default();
+    if let Some(text) = args
+        .get("purpose")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return text.chars().take(120).collect();
+    }
+    default_purpose(&call.name).to_string()
+}
+
+/// 缺少 purpose 时的确定性说明，保证界面上永远能看到“在做什么”。
+fn default_purpose(name: &str) -> &'static str {
+    match name {
+        "run_geometry" => "建立/转换几何并检查有效性",
+        "run_mesh" => "划分网格并检查网格质量",
+        "qflux_run" => "执行求解计算",
+        "qflux_check_exe" => "独立回读结果并验收",
+        "qflux_validate" => "校验工程与网格结果",
+        "qflux_execute" => "在 QFLUX GUI 中执行操作",
+        "read_file" => "读取文件内容",
+        "write_file" => "写入文件",
+        "list_files" => "查看目录内容",
+        "run_command" => "运行外部命令",
+        "get_state" => "查询当前状态与进度",
+        "get_output" => "查看命令输出",
+        "stop_process" => "停止当前进程",
+        "configure" => "修改运行配置",
+        "update_plan" => "更新执行计划",
+        _ if name.starts_with("mcp__") => "调用外部 MCP 工具",
+        _ => "执行工具",
+    }
+}
+
+/// 剥离仅用于界面展示的 purpose 字段，避免传给普通工具或外部 MCP 服务器。
+fn strip_purpose(raw: &str) -> String {
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return raw.to_string();
+    };
+    let Some(obj) = value.as_object_mut() else {
+        return raw.to_string();
+    };
+    if obj.remove("purpose").is_none() {
+        return raw.to_string();
+    }
+    value.to_string()
+}
+
+/// 解析 update_plan 的步骤；非法输入返回可读错误交给模型自行纠正。
+fn parse_plan(raw: &str) -> Result<Vec<PlanStep>, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(raw).map_err(|e| format!("计划参数不是合法 JSON：{e}"))?;
+    let steps = value
+        .get("steps")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "缺少 steps 数组；请给出 1-6 个步骤".to_string())?;
+    let mut out = Vec::new();
+    for step in steps.iter().take(6) {
+        let title = step
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if title.is_empty() {
+            continue;
+        }
+        let status = match step
+            .get("status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("pending")
+        {
+            "active" => PlanStatus::Active,
+            "done" => PlanStatus::Done,
+            "failed" => PlanStatus::Failed,
+            _ => PlanStatus::Pending,
+        };
+        out.push(PlanStep {
+            title: title.chars().take(60).collect(),
+            status,
+        });
+    }
+    if out.is_empty() {
+        return Err("计划步骤标题不能为空".into());
+    }
+    Ok(out)
+}
+
 fn first_line(s: &str, max: usize) -> String {
     let line = s
         .lines()
@@ -1506,6 +1770,19 @@ fn first_line(s: &str, max: usize) -> String {
         out.push('…');
     }
     out
+}
+
+/// 失败签名：取错误内容首行并截断，用于同阶段重复失败计数。
+fn error_signature(content: &str) -> String {
+    first_line(content, 120)
+}
+
+/// 判断 GUI 脚本是否包含求解启动特征；命中时才触发求解准入门禁。
+fn gui_launches_solver(code: &str) -> bool {
+    let lower = code.to_ascii_lowercase();
+    ["startsolver", "start_solver", "run_qcore", "qcore"]
+        .iter()
+        .any(|marker| lower.contains(marker))
 }
 
 /// 人类可读的文件大小

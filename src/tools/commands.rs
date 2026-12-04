@@ -2,7 +2,6 @@
 
 use crate::config::{Config, ExecScope};
 use crate::process::{CmdSpec};
-use crate::workflow::{Stage};
 use anyhow::{bail, Context, Result};
 use serde_json::{Value};
 use std::path::{Path, PathBuf};
@@ -102,11 +101,7 @@ pub(super) fn tool_run_command(args: &Value, ctx: &mut ToolCtx) -> Result<String
         windows_raw_args: None,
     };
     // 通用命令（如直接跑 python 脚本）也要推进进度条：按程序/参数特征推断环节
-    if let Some(st) = infer_stage(&spec.program, &spec.args) {
-        if stage_rank(ctx.wf.stage) < stage_rank(st) {
-            ctx.wf.stage = st;
-        }
-    }
+    crate::workflow_config::advance_command(ctx.wf,&spec.program,&spec.args);
     let cur_stage = ctx.wf.stage;
     let rep = run_and_report(
         ctx,
@@ -118,49 +113,7 @@ pub(super) fn tool_run_command(args: &Value, ctx: &mut ToolCtx) -> Result<String
     rep.into_result()
 }
 
-/// 按命令特征推断所处环节（用于 run_command，避免进度条长期停在「待开始」）
-fn infer_stage(program: &str, args: &[String]) -> Option<Stage> {
-    let joined = format!("{} {}", program, args.join(" ")).to_lowercase();
-    let stage = if joined.contains("gmsh") {
-        Stage::Mesh
-    } else if joined.contains("freecad") || joined.contains(".fcmacro") {
-        Stage::Geometry
-    } else if joined.contains("qsolver") || joined.contains("qcore") {
-        Stage::Solve
-    } else if joined.contains("uitocore") {
-        Stage::Preprocess
-    } else if joined.contains("partition") {
-        Stage::Partition
-    } else if joined.contains("recombine") {
-        Stage::Solve
-    } else if joined.contains("mesh.py") || joined.contains("mesh.geo") {
-        Stage::Mesh
-    } else if joined.contains("solve.py") || joined.contains("qsolver") {
-        Stage::Solve
-    } else if joined.contains("geometry.py") || joined.contains("geo.py") {
-        Stage::Geometry
-    } else {
-        return None;
-    };
-    Some(stage)
-}
-
-/// 环节序号（用于「只前进不后退」的推进判断）
-///
-/// 前处理、分区、求解同属第 3 环节「求解计算」，共用序号 3；
-/// 后处理为第 4 环节。这样 qfx 转换→分区→求解不会造成阶段跳变。
-fn stage_rank(s: Stage) -> u8 {
-    match s {
-        Stage::Idle => 0,
-        Stage::Geometry => 1,
-        Stage::Mesh => 2,
-        Stage::Preprocess | Stage::Partition | Stage::Solve => 3,
-        Stage::Post => 4,
-        Stage::Done => 5,
-        Stage::Failed => 0,
-    }
-}
-
+/// 请求停止当前外部任务。
 pub(super) fn tool_stop(ctx: &mut ToolCtx) -> Result<String> {
     ctx.cancel.store(true, Ordering::SeqCst);
     Ok("已发送停止信号，当前外部进程将被结束。".into())

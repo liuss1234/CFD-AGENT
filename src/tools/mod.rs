@@ -1,7 +1,7 @@
 //! 工具 Schema、参数兼容与统一路由。
 
 mod commands;
-mod common;
+pub(crate) mod common;
 mod context;
 mod files;
 mod geometry;
@@ -26,7 +26,7 @@ use crate::tools::common::validate_tool_args;
 use crate::tools::files::{tool_configure, tool_get_state, tool_create_case, tool_write_file, tool_read_file, tool_list_files, tool_get_output};
 use crate::tools::geometry::tool_run_geometry;
 use crate::tools::mesh::tool_run_mesh;
-use crate::tools::solver::{tool_qflux_run, tool_qflux_validate};
+use crate::tools::solver::{tool_qflux_run, tool_qflux_validate, tool_qflux_verify};
 use crate::tools::commands::{tool_run_command, tool_stop};
 
 #[cfg(test)]
@@ -105,12 +105,15 @@ pub fn defs() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "read_file".into(),
-            description: "读取案例目录内的文本文件（脚本、日志、参数文件）。".into(),
+            description: "读取案例目录内的文本文件（脚本、日志、参数文件）。默认返回开头 400 行；长日志用 tail=true 看末尾，或用 offset_lines/max_lines 分段续读，避免一次读满上下文。".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "path": {"type": "string", "description": "文件路径"},
-                    "max_bytes": {"type": "integer", "description": "最大读取字节数，默认 50000"}
+                    "offset_lines": {"type": "integer", "minimum": 0, "description": "起始行偏移（0 为第一行），用于分段续读"},
+                    "max_lines": {"type": "integer", "minimum": 1, "maximum": 5000, "description": "本次返回的最大行数，默认 400"},
+                    "tail": {"type": "boolean", "description": "为 true 时返回文件末尾 max_lines 行，适合查看最新日志"},
+                    "max_bytes": {"type": "integer", "description": "单次输出字节上限，默认 50000，最大 500000"}
                 },
                 "required": ["path"]
             }),
@@ -173,6 +176,11 @@ pub fn defs() -> Vec<ToolDef> {
             }),
         },
         ToolDef {
+            name: "qflux_verify".into(),
+            description: "只读核验当前案例的求解结果：运行目录一致性、核心 CASE、残差收敛、数据产物与末场文件。不启动进程、不改变工作流阶段；求解结束后或怀疑结果不可用时调用，未通过会列出缺失项。".into(),
+            parameters: json!({"type": "object", "properties": {}}),
+        },
+        ToolDef {
             name: "run_command".into(),
             description: "执行外部命令（仅在专用工具不适用时使用，如检查许可证、调用其他前后处理工具）。实时模式禁止直接运行独立 QFLUX API，请用 qflux_execute。外部进程输出不表示当前 GUI 已更新。".into(),
             parameters: json!({
@@ -198,27 +206,60 @@ pub fn defs() -> Vec<ToolDef> {
                 "properties": {"lines": {"type": "integer", "description": "行数，默认 60，最多 300"}}
             }),
         },
+        ToolDef {
+            name: "update_plan".into(),
+            description: "更新给用户看的执行计划（只刷新界面，不执行实际操作）。开始任务时先调用一次，列出 3-6 个步骤；每完成或失败一步再调用一次，提交最新完整计划。用户据此判断进展是否偏航，并可在界面上停止。".into(),
+            parameters: json!({"type":"object","properties":{
+                "steps":{"type":"array","description":"最新完整计划（覆盖旧计划）","items":{"type":"object","properties":{
+                    "title":{"type":"string","description":"一句话步骤名，包含对象与预期产出"},
+                    "status":{"type":"string","enum":["pending","active","done","failed"],"description":"该步骤当前状态"}
+                },"required":["title","status"]}},
+                "note":{"type":"string","description":"当前步骤的补充说明，可选"}
+            },"required":["steps"]}),
+        },
     ];
     for definition in &mut definitions {
         definition.parameters["additionalProperties"] = json!(false);
+        // 所有执行类工具都接受可选的 purpose：一句话说明本次调用目的，直接显示给用户。
+        if definition.name != "update_plan" {
+            definition.parameters["properties"]["purpose"] = json!({
+                "type": "string",
+                "description": "必填（仅用于界面展示）：一句话说明这次调用要达成什么，用户看到后判断是否需要干预"
+            });
+        }
     }
     definitions
 }
 
 pub fn execute(name: &str, raw_args: &str, ctx: &mut ToolCtx) -> ToolOut {
+    match crate::workflow_config::builtin() {
+        Ok(config) => execute_configured(config,name,raw_args,ctx),
+        Err(error) => ToolOut {ok:false,content:format!("执行失败：{error:#}")},
+    }
+}
+
+/// 内部声明式阶段入口，不增加模型工具或异步执行路径。
+pub(crate) fn execute_configured(config: &crate::workflow_config::WorkflowConfig, name: &str, raw_args: &str, ctx: &mut ToolCtx) -> ToolOut {
     let stage = match name {
         "run_geometry" => Some(Stage::Geometry),
         "run_mesh" => Some(Stage::Mesh),
         _ => None,
     };
     let mut outcome = ToolOutcome::new(stage);
-    let output = dispatch(name, raw_args, ctx, &mut outcome);
-    if !RECORDED_TOOLS.contains(&name) {
+    let output = dispatch(config,name, raw_args, ctx, &mut outcome);
+    if !RECORDED_TOOLS.contains(&name) && outcome.workflow.is_none() {
         return output;
     }
     outcome.finish(output);
+    if let Err(error)=crate::workflow_config::finish(ctx,&mut outcome) {
+        let reason=format!("工作流结果记录失败：{error:#}");
+        outcome.status=outcome::ToolStatus::Failed;
+        outcome.error=Some(reason.clone()); outcome.message.push_str(&format!("\n{reason}"));
+        crate::workflow_config::invalidate(ctx.wf,&outcome);
+    }
     let root = common::paths::case_root(ctx);
-    if let Err(error) = outcome.persist(&root, &crate::run_store::unique_id()) {
+    let run_id=outcome.workflow.as_ref().map(|run|run.run_id.clone()).unwrap_or_else(crate::run_store::unique_id);
+    if let Err(error) = outcome.persist(&root, &run_id) {
         // 存储故障明确显示；已完成的外部操作不会因此被重放或改写工作流。
         let warning = format!("结构化结果保存失败：{error:#}");
         ctx.wf.push_log(&warning);
@@ -229,7 +270,7 @@ pub fn execute(name: &str, raw_args: &str, ctx: &mut ToolCtx) -> ToolOut {
 }
 
 /// 旧模型边界与失败阶段传播保持原样；结构化数据沿同步调用显式传入。
-fn dispatch(name: &str, raw_args: &str, ctx: &mut ToolCtx, outcome: &mut ToolOutcome) -> ToolOut {
+fn dispatch(config: &crate::workflow_config::WorkflowConfig, name: &str, raw_args: &str, ctx: &mut ToolCtx, outcome: &mut ToolOutcome) -> ToolOut {
     let mut args: Value = if raw_args.trim().is_empty() {
         json!({})
     } else {
@@ -272,20 +313,9 @@ fn dispatch(name: &str, raw_args: &str, ctx: &mut ToolCtx, outcome: &mut ToolOut
         };
     }
 
-    // 配置级产物前置：只拦截配置声明的必需输入，不替代工具内部的路径与快照校验。
-    if let Err(error) =
-        crate::workflow_config::check_tool(name, &args, &common::paths::case_root(ctx))
-    {
-        ctx.wf.stage = Stage::Failed;
-        (ctx.emit)(ToolEv::Stage(Stage::Failed.label().into()));
-        return ToolOut {
-            ok: false,
-            content: format!("前置条件未满足：{error:#}"),
-        };
-    }
-
     let step_count = ctx.wf.steps.len();
-    let res = match name {
+    let prepared=crate::workflow_config::prepare(config,name,&args,ctx,outcome);
+    let res = match prepared { Err(error)=>Err(error), Ok(())=>match name {
         "configure" => tool_configure(&args, ctx),
         "get_state" => tool_get_state(ctx),
         "create_case" => tool_create_case(&args, ctx),
@@ -296,11 +326,12 @@ fn dispatch(name: &str, raw_args: &str, ctx: &mut ToolCtx, outcome: &mut ToolOut
         "run_mesh" => tool_run_mesh(&args, ctx, outcome),
         "qflux_run" => tool_qflux_run(&args, ctx, outcome),
         "qflux_validate" => tool_qflux_validate(&args, ctx, outcome),
+        "qflux_verify" => tool_qflux_verify(ctx),
         "run_command" => tool_run_command(&args, ctx),
         "stop_process" => tool_stop(ctx),
         "get_output" => tool_get_output(&args, ctx),
         _ => Err(anyhow::anyhow!("未知工具：{name}")),
-    };
+    }};
 
     match res {
         Ok(s) => ToolOut {

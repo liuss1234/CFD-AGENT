@@ -108,12 +108,15 @@ impl App {
             self.experience_dialog=None;
             self.result_files.clear();
             self.output_viewer = crate::markdown::Viewer::default();
-            self.process_open.clear();
             self.tool_groups_open.clear();
+            self.process_closed.clear();
             self.completed_stages = [false; 4];
             self.stage = "待开始".into();
             self.stage_notes.clear();
             self.live_log.clear();
+            self.turn_tools = 0;
+            self.turn_failures = 0;
+            self.last_event_at = None;
             self.preview_state = None;
             self.turn_started = None;
             self.usage = (0, 0, 0, 0);

@@ -32,8 +32,6 @@ pub const DEFAULT_MESH_ARGS: &str = "\"{exe}\" -3 -o \"{output}\" \"{input}\"";
 pub const DEFAULT_TEMPERATURE: f32 = 0.2;
 /// 默认界面主题：QFLUX 风格（白色底 + 微软雅黑）
 pub const DEFAULT_THEME: Theme = Theme::Qflux;
-/// 默认是否展示中间过程（模型推理 / 工具调用）；关闭时只交付关键结果
-pub const DEFAULT_SHOW_PROCESS: bool = false;
 
 // ---------------------------------------------------------------------------
 // 界面主题
@@ -233,7 +231,8 @@ pub struct QFluxConfig {
     pub residual_tolerance: f64,
     /// 求解阶段墙钟超时（分钟），0 表示不限时（默认，适配长时运算）
     pub solve_timeout_mins: u64,
-    /// MCP 控制前按需启动宿主（优先 QFLUX.exe --lc，兼容 qfxConsole.exe ui），必须回读注册状态
+    /// 无可用宿主时自动拉起 GUI（优先 QFLUX.exe --lc，兼容 qfxConsole.exe ui），必须回读注册状态；
+    /// 默认开启，避免未启动 QFLUX 时直接报错中断
     pub auto_host: bool,
     /// GUI 工程操作默认走已绑定宿主；关闭后才允许通用命令直接运行离线 QFLUX API。
     pub live_gui: bool,
@@ -340,8 +339,6 @@ pub struct Config {
     pub always_on_top: bool,
     /// 界面风格（深色 / 亮色）
     pub theme: Theme,
-    /// 对话区是否展示中间过程（模型推理与工具调用）
-    pub show_process: bool,
     /// 已启用技能的目录名（对应 %APPDATA%\QFluxAgent\skills\<name>）
     pub enabled_skills: Vec<String>,
     /// 外部 MCP 服务器列表
@@ -372,7 +369,6 @@ impl std::fmt::Debug for Config {
             .field("exec_scope", &self.exec_scope)
             .field("always_on_top", &self.always_on_top)
             .field("theme", &self.theme)
-            .field("show_process", &self.show_process)
             .field("enabled_skills", &self.enabled_skills)
             .field("mcp_servers", &self.mcp_servers)
             .field("extra_programs", &self.extra_programs)
@@ -394,7 +390,6 @@ impl Default for Config {
             exec_scope: ExecScope::default(),
             always_on_top: true,
             theme: DEFAULT_THEME,
-            show_process: DEFAULT_SHOW_PROCESS,
             enabled_skills: Vec::new(),
             mcp_servers: Vec::new(),
             extra_programs: Vec::new(),

@@ -60,7 +60,16 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
     // 首次启动时自动登记 QFLUX 安装目录内的 MCP 服务端
-    if mcp::autodetect(&mut cfg).is_some() {
+    let mut cfg_changed = mcp::autodetect(&mut cfg).is_some();
+    // 自动关联本机已安装的 FreeCAD / Gmsh / QFLUX 与 Python，免去手填路径
+    if adapters::autodetect_config(&mut cfg) {
+        cfg_changed = true;
+    }
+    // 部署内嵌技能：首次全量释放，升级时只更新变化的程序文件并备份旧版本
+    if let Err(error) = skill::bootstrap_bundled(&mut cfg) {
+        eprintln!("内嵌技能部署失败：{error:#}");
+    }
+    if cfg_changed {
         let _ = cfg.save();
     }
     let always_on_top = cfg.always_on_top;

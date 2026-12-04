@@ -5,7 +5,7 @@ use anyhow::{bail, Result};
 use std::path::{Component, Path, PathBuf};
 use crate::tools::{ToolCtx};
 
-pub(in crate::tools) fn case_root(ctx: &ToolCtx) -> PathBuf {
+pub(crate) fn case_root(ctx: &ToolCtx) -> PathBuf {
     if !ctx.wf.case_dir.trim().is_empty() {
         PathBuf::from(ctx.wf.case_dir.trim())
     } else if !ctx.cfg.workspace.trim().is_empty() {
@@ -17,7 +17,7 @@ pub(in crate::tools) fn case_root(ctx: &ToolCtx) -> PathBuf {
 
 /// 解析并校验路径，只允许工作目录/案例目录/软件安装目录内。
 /// 校验前先解析真实路径，覆盖符号链接与 Windows junction 造成的越界。
-pub(in crate::tools) fn resolve_path(ctx: &ToolCtx, p: &str) -> Result<PathBuf> {
+pub(crate) fn resolve_path(ctx: &ToolCtx, p: &str) -> Result<PathBuf> {
     let raw = PathBuf::from(p);
     let base = case_root(ctx);
     let joined = if raw.is_absolute() {
@@ -47,7 +47,7 @@ pub(in crate::tools) fn resolve_path(ctx: &ToolCtx, p: &str) -> Result<PathBuf> 
 
 /// 解析真实路径：存在的路径直接规范化（解开符号链接/junction），
 /// 不存在的路径则规范化最近的已存在父目录后再拼接剩余部分。
-pub(in crate::tools) fn real_path(p: &Path) -> PathBuf {
+pub(crate) fn real_path(p: &Path) -> PathBuf {
     if let Ok(real) = std::fs::canonicalize(p) {
         return strip_verbatim(real);
     }

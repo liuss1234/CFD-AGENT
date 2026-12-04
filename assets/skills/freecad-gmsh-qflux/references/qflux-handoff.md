@@ -91,3 +91,15 @@ $handoffScript = 'skills/freecad-gmsh-qflux/scripts/qflux_handoff.py'
 以安装目录 `qfxPyApi/*.pyi` 为准。此版本已使用：`qxapp.initialize()`、`getActiveModel()`、`ICmdImportMesh`、`ICmdSetRegionName`、`ICmdSetRegionZone`、`ICmdSetBoundaryCondition(BC, Property)`、`ICmdSaveCase`、`ICmdOpenCase`、`ICmdExportCaseJson`。
 
 保存采用 `fileType=1` 与 `ESaveCasePersistence.ProjectFile`；回读采用 `onlyLoadCase=True`。脚本未调用任何启动求解命令。
+
+## QFlux API 调用高频坑点（2026-12 实测）
+
+1. **实时模式不要用 `run_command` 启动独立 QFLUX/API 进程**：该进程不同步当前窗口，连接失败也不能回退后台；改用 `qflux_execute` 或绑定 GUI 的 MCP 工具。
+2. **先探活再执行长脚本**：`run_qfx_python` 异常时，先用一条最小 `qflux_execute` 指令验证 GUI 通道，避免把通道故障误判为接口错误。
+3. **按报错签名改参，不追加默认空值**：`ICmdOpenData` / `ICmdOpenDataParameter` 多传 `[]` 或 `False` 会失败；`ICmdExportFileParameter` 传“参数对象 + `[0]`”失败；保存类接口存在“参数对象 + 枚举”与“仅参数对象”两种签名，多传位置参数即 `TypeError`。
+4. **外层 `ok:true` 不是业务成功**：业务 JSON 位于 `stdout` 字符串中，需二次解析后再核对键名与字段。
+5. **导出/保存的成功提示不等于成功**：错误文本里的“已导出”不可作为依据；即使返回 `ok`、`path`、`bytes`，也要回读文件是否存在、非零、可解析。
+6. **`Solver is running` 不是完成**：记录 `TaskId` 与 `State`，MCP 服务恢复后重查同一任务，再判断保存或后处理。
+7. **退出码不可单独采信**：同一脚本首次 1、第二次 0 时，保留两次完整输出做差异对比，并对落盘结果独立验收。
+8. **结论限定执行环境**：实时 GUI 结论绑定宿主标识（如 `gui-20268`）；后台只读的 `checked=true` 只覆盖文件回读，不证明 GUI 状态、接口耦合或求解收敛。
+9. **对象创建后回读身份**：切片等对象创建返回 `ok` 后，回读 `names` 与范围元数据，以回读值作为创建证据。

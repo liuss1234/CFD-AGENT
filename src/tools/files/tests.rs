@@ -281,6 +281,35 @@ fn list_files_rejects_path_outside_workspace() {
 }
 
 #[test]
+fn read_file_offset_and_tail_windows() {
+    let (mut cfg, mut wf, cancel) = ctx_setup();
+    let mut emit = |_e: ToolEv| {};
+    let mut ctx = ToolCtx { cfg: &mut cfg, wf: &mut wf, cancel: &cancel, emit: &mut emit };
+    let content = (1..=10).map(|i| format!("line-{i}")).collect::<Vec<_>>().join("\n");
+    execute(
+        "write_file",
+        &serde_json::json!({"path": "log.txt", "content": content}).to_string(),
+        &mut ctx,
+    );
+    // 分段续读：跳过前 4 行，取 2 行
+    let out = execute(
+        "read_file",
+        r#"{"path":"log.txt","offset_lines":4,"max_lines":2}"#,
+        &mut ctx,
+    );
+    assert!(out.ok, "{}", out.content);
+    assert!(out.content.contains("line-5") && out.content.contains("line-6"), "{}", out.content);
+    assert!(!out.content.contains("line-7"), "{}", out.content);
+    assert!(out.content.contains("共 10 行"), "{}", out.content);
+    // 尾部模式：取最后 2 行
+    let out = execute("read_file", r#"{"path":"log.txt","tail":true,"max_lines":2}"#, &mut ctx);
+    assert!(out.ok, "{}", out.content);
+    assert!(out.content.contains("line-9") && out.content.contains("line-10"), "{}", out.content);
+    assert!(!out.content.contains("line-8"), "{}", out.content);
+    let _ = std::fs::remove_dir_all(PathBuf::from(&cfg.workspace));
+}
+
+#[test]
 fn read_file_truncates_large_files() {
     let (mut cfg, mut wf, cancel) = ctx_setup();
     let mut emit = |_e: ToolEv| {};

@@ -1,12 +1,12 @@
 //! 几何脚本调度及几何产物归集。
 
 use crate::workflow::{Stage};
-use anyhow::{bail, Result};
+use anyhow::Result;
 use serde_json::{Value};
 use std::path::{Path};
 use crate::tools::{DIR_GEOMETRY, ToolCtx};
-use crate::tools::common::{check_artifact, artifact_failure, run_and_report_with_outcome as run_and_report, find_first_in_dirs, get_str};
-use crate::tools::common::paths::{case_root, resolve_path};
+use crate::tools::common::{check_artifact, artifact_failure, run_and_report_with_outcome as run_and_report};
+use crate::tools::common::paths::case_root;
 
 /// 把案例根目录下的散落产物归集到指定子目录（仅处理给定后缀、不递归）
 fn collect_into(root: &Path, target: &Path, exts: &[&str]) -> Vec<String> {
@@ -85,38 +85,20 @@ fn geometry_artifact(dir: &Path) -> Option<(String, u64)> {
     best
 }
 
-pub(super) fn tool_run_geometry(args: &Value, ctx: &mut ToolCtx, outcome: &mut super::outcome::ToolOutcome) -> Result<String> {
+pub(super) fn tool_run_geometry(_args: &Value, ctx: &mut ToolCtx, outcome: &mut super::outcome::ToolOutcome) -> Result<String> {
     let root = case_root(ctx);
-    let script = match get_str(args, "script") {
-        Some(p) => resolve_path(ctx, &p)?,
-        None => find_first_in_dirs(
-            &root,
-            &[DIR_GEOMETRY],
-            &["py", "fcmacro", "bas", "swp", "scr"],
-        )
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "案例目录中没有可运行的几何脚本，请先用 write_file 写入 {DIR_GEOMETRY}/"
-            )
-        })?,
-    };
-    if !script.is_file() {
-        bail!("脚本不存在：{}", script.display());
-    }
+    let script = crate::workflow_config::input(outcome)?;
     let spec = crate::preview::geometry(ctx.cfg, &root, &script)?;
     let before = crate::validation::snapshot(
         &[root.clone(), root.join(DIR_GEOMETRY)],
         &["step", "stp", "iges", "igs", "brep", "stl", "x_t", "x_b"],
     );
-    ctx.wf.geometry_done = false;
-    ctx.wf.mesh_done = false;
-    ctx.wf.solve_done = false;
-    ctx.wf.post_done = false;
+    let stage=crate::workflow_config::start(ctx.wf,outcome)?;
     let mut rep = run_and_report(
         ctx,
         &spec,
         "几何建模",
-        Stage::Geometry,
+        stage,
         ctx.cfg.command_timeout_mins,
         Some(outcome),
     )?;
@@ -167,7 +149,6 @@ pub(super) fn tool_run_geometry(args: &Value, ctx: &mut ToolCtx, outcome: &mut s
                 }
             }
         }
-        ctx.wf.geometry_done = true;
     }
     rep.into_result()
 }

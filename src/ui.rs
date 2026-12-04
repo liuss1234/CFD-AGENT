@@ -1,11 +1,11 @@
 //! 悬浮窗界面：聊天、设置、折叠态
 //!
 //! - 风格可切换：深色 / 亮色（微软雅黑），统一由 [`Palette`] 定义
-//! - 对话区默认只展示最终结果，中间过程（模型推理文本 + 工具卡片）折叠可展开
+//! - 对话区直接展示中间过程（模型推理文本 + 工具卡片），不提供额外的中间过程按钮
 //! - 设置页选择目录即可自动关联 FreeCAD / Gmsh / QFLUX 可执行文件
 
 use crate::adapters;
-use crate::agent::{self, AgentCmd, AgentEv};
+use crate::agent::{self, AgentCmd, AgentEv, PlanStatus, PlanStep};
 use crate::config::{Config, ExecScope, Provider, Theme, MODEL_PRESETS};
 use crate::skill;
 
@@ -22,6 +22,7 @@ mod queue;
 use queue::PendingMessage;
 #[cfg(test)]
 mod history_tests;
+mod picker;
 mod settings;
 mod shell;
 #[cfg(test)]
@@ -88,6 +89,11 @@ struct Palette {
     ok: Color32,
     err: Color32,
     warn: Color32,
+    /// 任务分类标识色（欢迎区入口卡片左侧色条）：几何青 / 网格琥珀 / 求解紫 / 完整流程绿
+    cat_geometry: Color32,
+    cat_mesh: Color32,
+    cat_solve: Color32,
+    cat_full: Color32,
     stroke: Color32,
     /// 输入框 / 日志块底色
     input_bg: Color32,
@@ -112,6 +118,10 @@ impl Palette {
         ok: Color32::from_rgb(52, 211, 153),
         err: Color32::from_rgb(248, 113, 113),
         warn: Color32::from_rgb(251, 191, 36),
+        cat_geometry: Color32::from_rgb(34, 211, 238),
+        cat_mesh: Color32::from_rgb(251, 191, 36),
+        cat_solve: Color32::from_rgb(167, 139, 250),
+        cat_full: Color32::from_rgb(52, 211, 153),
         stroke: Color32::from_rgb(31, 41, 55),
         input_bg: Color32::from_rgb(15, 23, 42),
         dark: true,
@@ -133,6 +143,10 @@ impl Palette {
         ok: Color32::from_rgb(4, 120, 87),
         err: Color32::from_rgb(185, 28, 28),
         warn: Color32::from_rgb(180, 83, 9),
+        cat_geometry: Color32::from_rgb(8, 145, 178),
+        cat_mesh: Color32::from_rgb(217, 119, 6),
+        cat_solve: Color32::from_rgb(124, 58, 237),
+        cat_full: Color32::from_rgb(5, 150, 105),
         stroke: Color32::from_rgb(226, 232, 240),
         input_bg: Color32::from_rgb(255, 255, 255),
         dark: false,
@@ -142,6 +156,17 @@ impl Palette {
         match theme {
             Theme::Dark => Self::DARK,
             Theme::Qflux => Self::QFLUX,
+        }
+    }
+
+    /// 按任务标签返回分类标识色；未识别标签回退主色。
+    fn category(&self, tag: &str) -> Color32 {
+        match tag {
+            "几何" => self.cat_geometry,
+            "网格" => self.cat_mesh,
+            "求解" | "求解+后处理" => self.cat_solve,
+            "完整流程" => self.cat_full,
+            _ => self.accent,
         }
     }
 }
@@ -174,10 +199,10 @@ enum Bubble {
     Experience(crate::experience::TaskPrompt),
     /// 工具原生图片始终可见，不归入默认折叠的工具日志。
     Artifact(PathBuf),
-    /// 用户消息；`files` 为附件文件名（含截图）
+    /// 用户消息；`files` 为附件路径（含截图），用于渲染附件卡片并支持打开
     User {
         text: String,
-        files: Vec<String>,
+        files: Vec<PathBuf>,
     },
     /// 助手文本；`process` 为真表示该段属于中间过程（推理/过渡语）
     Assistant {
@@ -201,6 +226,8 @@ enum ToolStatus {
 
 struct ToolCard {
     name: String,
+    /// 本次调用的目的（一句话），显示在标题下方，方便用户判断是否走偏
+    purpose: String,
     detail: String,
     logs: Vec<String>,
     status: ToolStatus,
@@ -231,14 +258,18 @@ pub struct App {
     /// 损坏配置只有在用户阅读确认后才允许备份并替换。
     config_recovery_confirm: bool,
     pal: Palette,
-    /// 已手动展开「中间过程」的轮次（键 = 该轮首个进程气泡下标）
-    process_open: Vec<usize>,
     /// 已手动展开工具记录组的轮次（键 = 该组首个工具气泡下标）
     tool_groups_open: Vec<usize>,
+    /// 已手动收起整轮过程的轮次（键 = 该轮首个非用户气泡下标）；默认展开，不在集合中即展开
+    process_closed: Vec<usize>,
+    /// 当前轮的执行计划（由 update_plan 推送）；新一轮发送时清空
+    plan: Vec<PlanStep>,
     experience_dialog: Option<ExperienceDialog>,
     experience_generating: Option<PathBuf>,
     /// 待发送附件（截图与文件共用）
     attachments: Vec<PathBuf>,
+    /// 进行中的文件 / 目录选择：对话框跑在后台线程，选择期间悬浮窗仍可拖动
+    pick: Option<picker::Pending>,
     /// 已安装技能
     skills: Vec<skill::SkillMeta>,
     /// 技能安装地址输入框（GitHub 仓库）
@@ -281,6 +312,12 @@ pub struct App {
     stage_notes: Vec<(String, bool)>,
     /// 正在执行命令的最新一行输出（实时显示在「正在处理」下方）
     live_log: String,
+    /// 本轮已发起的工具调用次数（运行中进度显示）
+    turn_tools: usize,
+    /// 本轮工具失败次数（运行中进度与结束摘要）
+    turn_failures: usize,
+    /// 最近一次收到 Agent 事件的时间；长时间无事件说明模型仍在推理或外部工具无输出
+    last_event_at: Option<Instant>,
     /// 历史案例列表（进入历史页时扫描工作目录）
     history: Vec<crate::store::HistoryItem>,
     history_archived: bool,
@@ -303,7 +340,11 @@ impl App {
             return [true; 4];
         }
         if let Some(active) = stage_index(&self.stage) {
+            // 处于某环节即视为前序已具备；后续环节必须真实完成，不能提前点亮。
             completed[..active].fill(true);
+            if active + 1 < completed.len() {
+                completed[active + 1..].fill(false);
+            }
         }
         completed
     }
@@ -337,14 +378,18 @@ impl App {
             stage: "待开始".into(),
             stage_notes: Vec::new(),
             live_log: String::new(),
+            turn_tools: 0,
+            turn_failures: 0,
+            last_event_at: None,
             collapsed: false,
             notice: None,
             test_rx: None,
             startup_warning: warning,
             config_recovery_confirm: false,
             pal,
-            process_open: Vec::new(),
             tool_groups_open: Vec::new(),
+            process_closed: Vec::new(),
+            plan: Vec::new(),
             experience_dialog: None,
             experience_generating: None,
             logo: crate::media::logo_texture(&cc.egui_ctx),
@@ -365,6 +410,7 @@ impl App {
             models_rx: None,
             model_options: cached_models,
             attachments: Vec::new(),
+            pick: None,
             skills: skill::list(),
             skill_install_input: String::new(),
             skill_job: None,
@@ -466,6 +512,8 @@ impl App {
     }
 
     fn on_event(&mut self, ev: AgentEv) {
+        // 任何事件都算「有进展」，用于判断长时间无输出并提示用户仍在等待。
+        self.last_event_at = Some(Instant::now());
         match ev {
             AgentEv::ExperienceReady(mut prompt) => {
                 self.skills=skill::list();
@@ -493,9 +541,11 @@ impl App {
             AgentEv::Artifact(path) => self.bubbles.push(Bubble::Artifact(path)),
             AgentEv::Busy(b) => {
                 if b && !self.busy {
-                    // 新一轮开始：清空上一轮的环节状态
+                    // 新一轮开始：清空上一轮的环节状态与进度计数
                     self.stage_notes.clear();
                     self.live_log.clear();
+                    self.turn_tools = 0;
+                    self.turn_failures = 0;
                     self.turn_started = Some(Instant::now());
                 }
                 if !b {
@@ -509,6 +559,39 @@ impl App {
             } => {
                 if failed && !interrupted {
                     self.queue_paused = true;
+                }
+                // 本轮结束给一条可回看的摘要，避免长任务结束后只看到一长串工具记录。
+                if self.turn_tools > 0 {
+                    let elapsed = self
+                        .turn_started
+                        .map(|t| t.elapsed().as_secs())
+                        .unwrap_or(0);
+                    let state = if interrupted {
+                        "本轮已中断"
+                    } else if failed {
+                        "本轮失败"
+                    } else {
+                        "本轮完成"
+                    };
+                    let detail = if self.turn_failures > 0 {
+                        format!(
+                            "{}：{} 步 · {} 项失败 · 用时 {}:{:02}",
+                            state,
+                            self.turn_tools,
+                            self.turn_failures,
+                            elapsed / 60,
+                            elapsed % 60
+                        )
+                    } else {
+                        format!(
+                            "{}：{} 步 · 用时 {}:{:02}",
+                            state,
+                            self.turn_tools,
+                            elapsed / 60,
+                            elapsed % 60
+                        )
+                    };
+                    self.toast(detail, failed && !interrupted);
                 }
             }
             AgentEv::QueueHold(reason) => {
@@ -563,23 +646,37 @@ impl App {
                     self.bubbles.pop();
                 }
             }
-            AgentEv::ToolStart { name, detail } => {
+            AgentEv::ToolStart {
+                name,
+                detail,
+                purpose,
+            } => {
+                // update_plan 只刷新计划卡，不产生工具记录，避免过程区被计划调用刷屏
+                if name == "update_plan" {
+                    return;
+                }
                 if matches!(name.as_str(), "run_geometry" | "run_mesh") {
                     self.preview_state = None;
                 }
                 self.live_log.clear();
+                self.turn_tools += 1;
                 // 工具介入说明上一段模型文本只是过渡语，归入中间过程
                 if let Some(Bubble::Assistant { process, .. }) = self.bubbles.last_mut() {
                     *process = true;
                 }
                 self.bubbles.push(Bubble::Tool(ToolCard {
                     name,
+                    purpose,
                     detail,
                     logs: Vec::new(),
                     status: ToolStatus::Running,
                     summary: String::new(),
                     expanded: false,
                 }));
+            }
+            AgentEv::Plan(steps) => {
+                // 模型每次提交完整计划，直接覆盖旧计划，避免追加造成噪声
+                self.plan = steps;
             }
             AgentEv::ToolLog(line) => {
                 if let Some(path) = line.strip_prefix("[PREVIEW_STATE] ") {
@@ -599,6 +696,8 @@ impl App {
                 }
             }
             AgentEv::ToolEnd { name, ok, summary } => {
+                // 本轮第一次真实失败：直接展开该工具卡片并提示，不用再点「详情」找问题。
+                let first_failure = !ok && !self.stopping && self.turn_failures == 0;
                 for b in self.bubbles.iter_mut().rev() {
                     if let Bubble::Tool(card) = b {
                         if card.status == ToolStatus::Running && card.name == name {
@@ -610,8 +709,20 @@ impl App {
                                 ToolStatus::Err
                             };
                             card.summary = summary;
+                            if first_failure {
+                                card.expanded = true;
+                            }
                             break;
                         }
+                    }
+                }
+                if !ok && !self.stopping {
+                    self.turn_failures += 1;
+                    if first_failure {
+                        self.toast(
+                            format!("{}失败，已展开错误详情", tool_title(&name)),
+                            true,
+                        );
                     }
                 }
                 // 记录「哪个环节成功/失败」：同一环节只保留最新一次结果
@@ -641,7 +752,9 @@ impl App {
                     });
                 }
             }
-            AgentEv::Stage(s) => self.stage = s,
+            // 失败不改写当前阶段：保留正在使用的环节高亮，失败由工具卡与阶段红点表达。
+            AgentEv::Stage(s) if s != "已失败" => self.stage = s,
+            AgentEv::Stage(_) => {}
             AgentEv::Error(e) => self.bubbles.push(Bubble::Notice {
                 text: e,
                 error: true,
@@ -722,14 +835,8 @@ impl App {
         if self.busy || self.history_job.is_some() {
             return false;
         }
-        let names: Vec<String> = files
-            .iter()
-            .map(|p| {
-                p.file_name()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_else(|| p.display().to_string())
-            })
-            .collect();
+        // 气泡内保存原始路径，附件卡片据此渲染文件名、大小并可点击打开。
+        let bubble_files = files.clone();
         let (images, docs): (Vec<PathBuf>, Vec<PathBuf>) =
             files.into_iter().partition(|p| crate::media::is_image(p));
         self.cancel.store(false, Ordering::SeqCst);
@@ -749,13 +856,18 @@ impl App {
             );
             return false;
         }
-        self.bubbles.push(Bubble::User { text, files: names });
+        self.bubbles.push(Bubble::User { text, files: bubble_files });
         // 同一帧锁定发送，防止快速连点把请求重复排队。
         self.busy = true;
         self.stopping = false;
         self.turn_started = Some(Instant::now());
         self.stage_notes.clear();
         self.live_log.clear();
+        self.turn_tools = 0;
+        self.turn_failures = 0;
+        // 新一轮开始：上一轮的计划已无效，清空避免误导
+        self.plan.clear();
+        self.last_event_at = Some(Instant::now());
         self.scroll_to_latest = true;
         true
     }
@@ -845,7 +957,14 @@ impl App {
             return;
         }
         if collapsed {
-            self.expanded_size = ctx.input(|i| i.screen_rect().size());
+            // 最大化状态下 InnerSize 不生效，先还原窗口再切折叠；
+            // 同时保留最大化前记录的展开尺寸，避免折叠后丢失原窗口大小。
+            let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+            if maximized {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+            } else {
+                self.expanded_size = ctx.input(|i| i.screen_rect().size());
+            }
         }
         self.collapsed = collapsed;
         let size = if collapsed {
@@ -869,6 +988,77 @@ impl App {
             egui::WindowLevel::Normal
         };
         ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
+    }
+
+    // -----------------------------------------------------------------------
+    // 文件 / 目录选择：对话框在后台线程，选择期间悬浮窗保持可拖动
+    // -----------------------------------------------------------------------
+    /// 发起一次系统选择框；已有对话框未结束时忽略重复点击。
+    fn start_pick(&mut self, ctx: &egui::Context, target: picker::Target) {
+        if self.pick.is_some() {
+            return;
+        }
+        self.pick = Some(picker::start(target));
+        // 对话框自身不是置顶窗口：先把浮窗降为普通层，避免挡住对话框，结束再恢复
+        if self.cfg.always_on_top {
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
+                egui::WindowLevel::Normal,
+            ));
+        }
+        ctx.request_repaint();
+    }
+
+    /// 每帧轮询选择结果；未结束时保持低频重绘，保证拖动与按钮状态及时更新。
+    fn poll_pick(&mut self, ctx: &egui::Context) {
+        let Some(target) = self.pick.as_ref().map(|p| p.target()) else {
+            return;
+        };
+        match self.pick.as_ref().and_then(|p| p.poll()) {
+            Some(picked) => {
+                self.pick = None;
+                self.apply_pick(target, picked);
+                self.apply_on_top(ctx);
+                ctx.request_repaint();
+            }
+            None => ctx.request_repaint_after(std::time::Duration::from_millis(120)),
+        }
+    }
+
+    /// 选择结果回填：聊天附件追加，设置页写入对应路径并触发自动关联。
+    fn apply_pick(&mut self, target: picker::Target, picked: Option<Vec<PathBuf>>) {
+        let Some(paths) = picked else {
+            return;
+        };
+        if target == picker::Target::AttachFiles {
+            self.attachments.extend(paths);
+            return;
+        }
+        let Some(path) = paths.into_iter().next() else {
+            return;
+        };
+        let path = path.to_string_lossy().into_owned();
+        match target {
+            // 附件已在上面单独处理
+            picker::Target::AttachFiles => {}
+            picker::Target::GeometryExe => {
+                self.draft.geometry.exe = path;
+                self.link_geometry();
+            }
+            picker::Target::GeometryGui => self.draft.geometry.gui_exe = path,
+            picker::Target::MeshExe => {
+                self.draft.mesh.exe = path;
+                self.link_mesh();
+            }
+            picker::Target::MeshGuiPython => self.draft.mesh.gui_python = path,
+            picker::Target::GeometryCheck => self.draft.geometry.check_exe = path,
+            picker::Target::MeshCheck => self.draft.mesh.check_exe = path,
+            picker::Target::QfluxCheck => self.draft.qflux.check_exe = path,
+            picker::Target::QfluxRoot => {
+                self.draft.qflux.root = path;
+                self.link_qflux();
+            }
+            picker::Target::Workspace => self.draft.workspace = path,
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -970,6 +1160,7 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.sync_theme(ctx);
         self.pump();
+        self.poll_pick(ctx);
 
         let pal = self.pal;
         let frame = egui::Frame::default()
@@ -1017,6 +1208,8 @@ impl eframe::App for App {
                     // 只在启动时扫描会让「技能」页签长期显示为空。
                     if self.prev_view != View::Settings {
                         self.skills = skill::list();
+                        // 打开设置页时自动关联本机工具，已识别的路径直接只读展示
+                        crate::adapters::autodetect_config(&mut self.draft);
                     }
                     egui::Frame::default()
                         .inner_margin(Margin::symmetric(12, 6))
@@ -1032,7 +1225,10 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
 
-        if !self.collapsed {
+        // 最大化时窗口尺寸由系统管理，BeginResize 会被忽略，直接隐藏手柄；
+        // 还原后手柄重新可用。
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        if !self.collapsed && !maximized {
             self.resize_grip(ctx);
         }
 

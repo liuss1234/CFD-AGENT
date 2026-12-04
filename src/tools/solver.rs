@@ -102,11 +102,6 @@ pub(super) fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx, outcome: &mut supe
     let stage = QStage::parse(&stage_s).ok_or_else(|| {
         anyhow::anyhow!("stage 必须是 preprocess / partition / solve / recombine")
     })?;
-    outcome.stage = Some(match stage {
-        QStage::Preprocess => Stage::Preprocess,
-        QStage::Partition => Stage::Partition,
-        QStage::Solve | QStage::Recombine => Stage::Solve,
-    });
     let root = case_root(ctx);
     if !root.is_dir() {
         bail!("案例目录不存在：{}", root.display());
@@ -140,8 +135,7 @@ pub(super) fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx, outcome: &mut supe
         if !qfx.is_file() || qfx.metadata()?.len() == 0 {
             bail!("QFX 不存在或为空：{}", qfx.display());
         }
-        ctx.wf.solve_done = false;
-        ctx.wf.post_done = false;
+        crate::workflow_config::start(ctx.wf,outcome)?;
         crate::run_store::prepare(&project, qfx)?
     } else {
         crate::run_store::active(&project)?
@@ -157,8 +151,8 @@ pub(super) fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx, outcome: &mut supe
                 let memory =
                     adapters::resolve_core_memory(&cwd.join(adapters::CORE_SUBDIR).join("case"))?;
                 outcome.artifact(&root, &memory, "core_case", None, false, None);
-                let idx = ctx.wf.begin_step(Stage::Partition, "QFLUX 分区");
-                ctx.wf.stage = Stage::Partition;
+                let (_, ui_stage)=crate::workflow_config::execution(outcome)?;
+                let idx = ctx.wf.begin_step(ui_stage, "QFLUX 分区");
                 ctx.wf.end_step(
                     idx,
                     true,
@@ -171,19 +165,14 @@ pub(super) fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx, outcome: &mut supe
                 ));
             }
             QStage::Recombine => {
-                let idx = ctx.wf.begin_step(Stage::Solve, "QFLUX 结果核验（串行）");
+                let (_, ui_stage)=crate::workflow_config::execution(outcome)?;
+                let idx = ctx.wf.begin_step(ui_stage, "QFLUX 结果核验（串行）");
                 let before = crate::validation::snapshot(&[result_data_dir(&cwd)], &["dat"]);
                 let mut check = verify_solve(&cwd, ctx.cfg.qflux.residual_tolerance);
                 record_solve_evidence(ctx, &cwd, &before, &check, outcome);
                 validate_final_field(ctx, &cwd, &mut check, outcome);
                 outcome.metrics.insert("solve_check".into(), json!({"passed":check.ok,"detail":check.detail}));
-                ctx.wf.solve_done = check.ok;
-                ctx.wf.post_done = false;
-                ctx.wf.stage = if check.ok {
-                    Stage::Solve
-                } else {
-                    Stage::Failed
-                };
+                crate::workflow_config::verified_result(ctx.wf,outcome,check.ok)?;
                 ctx.wf.end_step(idx, check.ok, check.detail.clone());
                 let _ = (ctx.emit)(ToolEv::Stage(ctx.wf.stage.label().to_string()));
                 let copied = archive_qflux_results(stage, check.ok, &root, &cwd)?;
@@ -206,12 +195,7 @@ pub(super) fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx, outcome: &mut supe
         }
     }
     let spec = adapters::qflux_cmd(ctx.cfg, stage, &cwd, &case_name, qfx.as_deref())?;
-    let (title, ui_stage) = match stage {
-        QStage::Preprocess => ("前处理（uiToCore）", Stage::Preprocess),
-        QStage::Partition => ("网格分区", Stage::Partition),
-        QStage::Solve => ("QFLUX 求解", Stage::Solve),
-        QStage::Recombine => ("结果合并", Stage::Solve),
-    };
+    let (title, ui_stage)=crate::workflow_config::execution(outcome)?;
     // 求解默认不限时（长时运算），其余阶段沿用通用命令超时
     let timeout_mins = if stage == QStage::Solve {
         ctx.cfg.qflux.solve_timeout_mins
@@ -223,11 +207,10 @@ pub(super) fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx, outcome: &mut supe
         &["dat"],
     );
     if stage == QStage::Solve {
-        ctx.wf.solve_done = false;
-        ctx.wf.post_done = false;
+        crate::workflow_config::start(ctx.wf,outcome)?;
     }
     let memory_before = crate::validation::snapshot(&[cwd.join(adapters::CORE_SUBDIR).join("case")], &["memory"]);
-    let mut rep = run_and_report(ctx, &spec, title, ui_stage, timeout_mins, Some(outcome))?;
+    let mut rep = run_and_report(ctx, &spec, &title, ui_stage, timeout_mins, Some(outcome))?;
     let mut verified = true;
     if rep.ok {
         match stage {
@@ -237,10 +220,10 @@ pub(super) fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx, outcome: &mut supe
                 crate::run_store::ready(&project, &cwd, &memory)?;
                 let fresh = crate::validation::changed(&memory, &memory_before).unwrap_or(false);
                 outcome.artifact(&root, &memory, "core_case", Some(Stage::Preprocess), fresh, None);
-                ctx.wf.stage = Stage::Preprocess;
+                crate::workflow_config::verified_result(ctx.wf,outcome,true)?;
             }
             QStage::Partition => {
-                ctx.wf.stage = Stage::Partition;
+                crate::workflow_config::verified_result(ctx.wf,outcome,true)?;
             }
             QStage::Solve => {
                 // 退出码只说明进程结束；必须用残差与数据产物核验后才算完成
@@ -278,15 +261,8 @@ pub(super) fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx, outcome: &mut supe
                 rep.content
                     .push_str(&format!("\n合并后求解核验：{}", check.detail));
                 verified = check.ok;
-                if check.ok {
-                    ctx.wf.solve_done = true;
-                    // 合并仍属求解环节；云图、统计与报告产出后再完成后处理。
-                    ctx.wf.post_done = false;
-                    ctx.wf.stage = Stage::Solve;
-                } else {
-                    ctx.wf.solve_done = false;
-                    ctx.wf.post_done = false;
-                    ctx.wf.stage = Stage::Failed;
+                crate::workflow_config::verified_result(ctx.wf,outcome,check.ok)?;
+                if !check.ok {
                     if let Some(step) = ctx.wf.steps.last_mut() {
                         step.status = StepStatus::Err;
                         step.note.push_str(&format!("；{}", check.detail));
@@ -312,8 +288,7 @@ pub(super) fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx, outcome: &mut supe
         }
     } else if stage == QStage::Solve {
         // 进程本身失败时也明确落入失败阶段，避免状态停留在“求解中”。
-        ctx.wf.solve_done = false;
-        ctx.wf.stage = Stage::Failed;
+        crate::workflow_config::verified_result(ctx.wf,outcome,false)?;
         let _ = (ctx.emit)(ToolEv::Stage(ctx.wf.stage.label().to_string()));
     }
     rep.ok &= verified;
@@ -400,6 +375,65 @@ pub(crate) fn qflux_script_source(raw: &str, ctx: &ToolCtx) -> Result<String> {
     let text = text.trim_start_matches('\u{feff}').to_string();
     validate_qflux_gui_code(&text)?;
     Ok(text)
+}
+
+/// 只读核验当前案例的求解产物。
+///
+/// 依次检查：案例目录、03_project、已验收的运行目录、核心 CASE、残差收敛、
+/// 数据目录与末场文件。不启动进程、不写工作流阶段，便于在求解结束后反复调用。
+/// 未通过时以 `Err` 返回完整报告，把缺失项直接交给模型定位修复。
+pub(super) fn tool_qflux_verify(ctx: &ToolCtx) -> Result<String> {
+    let root = case_root(ctx);
+    if !root.is_dir() {
+        bail!("案例目录不存在：{}", root.display());
+    }
+    let project = root.join(DIR_PROJECT);
+    if !project.is_dir() {
+        bail!("尚未创建 {DIR_PROJECT}，请先完成几何建模与前处理");
+    }
+    let dir = crate::run_store::active(&project)
+        .context("当前没有通过前处理验收的运行目录，请先执行 qflux_run stage=preprocess")?;
+    let memory = adapters::resolve_core_memory(&dir.join(adapters::CORE_SUBDIR).join("case"))
+        .context("运行目录内缺少核心 CASE 文件，请重新执行前处理")?;
+    let tolerance = ctx.cfg.qflux.residual_tolerance;
+    let check = verify_solve(&dir, tolerance);
+    let data = result_data_dir(&dir);
+    // 数据产物统计：只数文件，不解析内容，保持只读语义
+    let dat_count = std::fs::read_dir(&data)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|entry| {
+                    let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                    entry.path().is_file() && name.ends_with(".dat")
+                })
+                .count()
+        })
+        .unwrap_or(0);
+    let field = match final_field(&dir) {
+        Ok((iteration, path)) => format!("迭代 {iteration}，{}", path.display()),
+        Err(error) => format!("未找到完整末场（{error}）"),
+    };
+    let report = format!(
+        "只读核验（未启动进程、未改变工作流阶段）\n\
+         运行目录：{}\n\
+         核心 CASE：{}\n\
+         数据目录：{}（.dat 文件 {dat_count} 个）\n\
+         末场：{field}\n\
+         残差阈值：{tolerance:.1e}\n\
+         结论：{}",
+        dir.display(),
+        memory.display(),
+        data.display(),
+        check.detail
+    );
+    if check.ok {
+        Ok(report)
+    } else {
+        Err(anyhow::anyhow!(
+            "{report}\n处理建议：确认已通过 qflux_run stage=solve 或 recombine，并核对残差是否达标、末场迭代是否与残差一致。"
+        ))
+    }
 }
 
 #[cfg(test)]

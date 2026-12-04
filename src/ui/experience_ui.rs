@@ -63,6 +63,7 @@ impl App {
                 self.experience_generating=Some(source.clone());
                 self.cancel.store(false,Ordering::SeqCst);
                 self.busy=true;self.stopping=false;self.turn_started=Some(Instant::now());
+                self.turn_tools=0;self.turn_failures=0;self.last_event_at=Some(Instant::now());
                 if self.cmd_tx.send(AgentCmd::DraftExperience {source,skill:target}).is_err() {
                     self.busy=false;self.experience_generating=None;
                     if let Some(dialog)=self.experience_dialog.as_mut(){dialog.generating=false;dialog.error=Some("执行线程已断开，尚未修改 Skill".into());}

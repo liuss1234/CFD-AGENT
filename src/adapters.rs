@@ -608,6 +608,213 @@ pub fn detect_qflux(root: &str) -> QFluxDetect {
     out
 }
 
+// ==================== 自动关联（免手填路径） ====================
+
+/// 常见软件安装根目录（Windows 优先，其他平台回退到 /opt 等）
+fn install_bases() -> Vec<PathBuf> {
+    let mut bases: Vec<PathBuf> = Vec::new();
+    #[cfg(windows)]
+    {
+        for key in ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"] {
+            if let Ok(v) = std::env::var(key) {
+                if !v.trim().is_empty() {
+                    bases.push(PathBuf::from(v));
+                }
+            }
+        }
+        if let Ok(v) = std::env::var("LOCALAPPDATA") {
+            bases.push(PathBuf::from(v).join("Programs"));
+        }
+        if let Ok(v) = std::env::var("ProgramData") {
+            bases.push(PathBuf::from(v));
+        }
+        // 自建安装目录（如 D:\CFD_Tools）不在 Program Files 下：把各磁盘根也纳入候选
+        for letter in b'C'..=b'Z' {
+            let root = PathBuf::from(format!("{}:\\", letter as char));
+            if root.is_dir() {
+                bases.push(root);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        bases.push(PathBuf::from("/opt"));
+        bases.push(PathBuf::from("/usr/local"));
+    }
+    bases
+}
+
+/// 在给定根目录的一级子目录里按关键字匹配安装目录，再定位可执行文件
+fn detect_in_bases(bases: &[PathBuf], keywords: &[&str], names: &[&str]) -> Option<PathBuf> {
+    for base in bases {
+        let Ok(entries) = std::fs::read_dir(base) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let dir = e.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            let dname = e.file_name().to_string_lossy().to_ascii_lowercase();
+            if keywords.iter().any(|k| dname.contains(k)) {
+                if let Some(hit) = detect_exe(&dir.to_string_lossy(), names) {
+                    return Some(hit);
+                }
+            }
+        }
+    }
+    // 二级：磁盘根下的一级目录名不含关键字时再下钻一层（如 D:\CFD_Tools\gmsh-4.14.1）
+    for base in bases.iter().filter(|b| b.parent().is_none()) {
+        let Ok(entries) = std::fs::read_dir(base) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let dir = e.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            let dname = e.file_name().to_string_lossy().to_ascii_lowercase();
+            // 跳过系统目录，避免无谓的遍历开销
+            if matches!(
+                dname.as_str(),
+                "windows"
+                    | "users"
+                    | "programdata"
+                    | "$recycle.bin"
+                    | "system volume information"
+                    | "recovery"
+            ) {
+                continue;
+            }
+            let Ok(subs) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for sub in subs.flatten() {
+                let sdir = sub.path();
+                if !sdir.is_dir() {
+                    continue;
+                }
+                let sname = sub.file_name().to_string_lossy().to_ascii_lowercase();
+                if keywords.iter().any(|k| sname.contains(k)) {
+                    if let Some(hit) = detect_exe(&sdir.to_string_lossy(), names) {
+                        return Some(hit);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 从系统 PATH 中查找可执行文件
+pub fn detect_on_path(names: &[&str]) -> Option<PathBuf> {
+    let Some(path) = std::env::var_os("PATH") else {
+        return None;
+    };
+    for dir in std::env::split_paths(&path) {
+        for name in names {
+            let cand = dir.join(name);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+/// 自动关联外部工具：先扫常见安装目录，再回退 PATH
+pub fn autodetect_exe(names: &[&str], keywords: &[&str]) -> Option<PathBuf> {
+    detect_in_bases(&install_bases(), keywords, names).or_else(|| detect_on_path(names))
+}
+
+/// 自动关联 QFLUX 安装根目录（要求目录内至少能探测到一个阶段命令）
+pub fn autodetect_qflux_root() -> Option<PathBuf> {
+    for base in install_bases() {
+        let Ok(entries) = std::fs::read_dir(&base) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let dir = e.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            let dname = e.file_name().to_string_lossy().to_ascii_lowercase();
+            if !dname.contains("qflux") {
+                continue;
+            }
+            if detect_qflux(&dir.to_string_lossy()).any() {
+                return Some(dir);
+            }
+            // 安装包常见的二级目录（如 Program Files\QFLUX\QFLUX-2024）
+            if let Ok(subs) = std::fs::read_dir(&dir) {
+                for sub in subs.flatten() {
+                    let sdir = sub.path();
+                    if sdir.is_dir() && detect_qflux(&sdir.to_string_lossy()).any() {
+                        return Some(sdir);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 启动或进入设置时自动补齐外部工具路径；返回是否有字段被更新
+///
+/// 仅在现有路径无法定位可执行文件时才覆盖，用户手动指定的有效路径不会被改动。
+pub fn autodetect_config(cfg: &mut Config) -> bool {
+    let mut changed = false;
+
+    if detect_exe(&cfg.geometry.exe, GEOMETRY_EXE_NAMES).is_none() {
+        if let Some(p) = autodetect_exe(GEOMETRY_EXE_NAMES, &["freecad"]) {
+            cfg.geometry.exe = p.to_string_lossy().to_string();
+            changed = true;
+        }
+    }
+    if detect_exe(&cfg.mesh.exe, MESH_EXE_NAMES).is_none() {
+        if let Some(p) = autodetect_exe(MESH_EXE_NAMES, &["gmsh"]) {
+            cfg.mesh.exe = p.to_string_lossy().to_string();
+            changed = true;
+        }
+    }
+    if !detect_qflux(&cfg.qflux.root).any() {
+        if let Some(root) = autodetect_qflux_root() {
+            cfg.qflux.root = root.to_string_lossy().to_string();
+            let det = detect_qflux(&cfg.qflux.root);
+            let slots = [
+                (&mut cfg.qflux.ui_to_core, det.ui_to_core),
+                (&mut cfg.qflux.partition, det.partition),
+                (&mut cfg.qflux.qcore, det.qcore),
+                (&mut cfg.qflux.recombine, det.recombine),
+            ];
+            for (slot, val) in slots {
+                if let Some(v) = val {
+                    if *slot != v {
+                        *slot = v;
+                    }
+                }
+            }
+            if cfg.qflux.env_script.trim().is_empty() {
+                if let Some(s) = det.env_script {
+                    cfg.qflux.env_script = s;
+                }
+            }
+            changed = true;
+        }
+    }
+    // 产物校验直接用系统 Python，避免再让用户选 exe
+    if cfg.qflux.check_exe.trim().is_empty() {
+        if let Some(p) = detect_on_path(&["python.exe", "python", "python3"]).or_else(|| {
+            autodetect_exe(&["python.exe", "python"], &["python"])
+        }) {
+            cfg.qflux.check_exe = p.to_string_lossy().to_string();
+            changed = true;
+        }
+    }
+
+    changed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

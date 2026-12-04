@@ -118,6 +118,18 @@ pub(super) fn draw_tool_card(ui: &mut Ui, card: &mut ToolCard, pal: Palette) {
                 card.expanded = !card.expanded;
             }
 
+            if !card.purpose.is_empty() {
+                // 先说明这次调用要做什么，再展开命令与日志，便于判断是否走偏
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("目的：{}", card.purpose))
+                            .size(10.0)
+                            .color(pal.muted),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(&card.purpose);
+            }
             if !card.detail.is_empty() {
                 ui.add(
                     egui::Label::new(RichText::new(&card.detail).size(11.0).color(pal.muted))
@@ -274,8 +286,95 @@ pub(super) fn chrome_button(ui: &mut Ui, label: &str, pal: Palette) -> egui::Res
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// 标题栏分段导航：选中项用浅蓝实底 + 蓝字
-pub(super) fn nav_seg(ui: &mut Ui, label: &str, active: bool, pal: Palette) -> bool {
+/// 顶部导航页签的图标类型（painter 自绘，不引入图标字体库）
+#[derive(Clone, Copy)]
+pub(super) enum NavIcon {
+    Chat,
+    History,
+    Results,
+    Settings,
+}
+
+/// 在 `rect` 内自绘页签小图标，线宽 1.2，与文字同色。
+fn nav_icon(p: &egui::Painter, rect: egui::Rect, color: Color32, icon: NavIcon) {
+    let s = rect.width();
+    let c = rect.center();
+    let stroke = Stroke::new(1.2_f32, color);
+    match icon {
+        NavIcon::Chat => {
+            let bubble = egui::Rect::from_center_size(
+                egui::pos2(c.x, c.y - s * 0.10),
+                Vec2::new(s * 0.86, s * 0.60),
+            );
+            p.rect_stroke(
+                bubble,
+                CornerRadius::same(2),
+                stroke,
+                egui::epaint::StrokeKind::Inside,
+            );
+            // 气泡尾巴
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    egui::pos2(bubble.left() + s * 0.16, bubble.bottom() - 0.5),
+                    egui::pos2(bubble.left() + s * 0.38, bubble.bottom() - 0.5),
+                    egui::pos2(bubble.left() + s * 0.16, bubble.bottom() + s * 0.22),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        NavIcon::History => {
+            p.circle_stroke(c, s * 0.40, stroke);
+            p.line_segment([c, egui::pos2(c.x, c.y - s * 0.24)], stroke);
+            p.line_segment([c, egui::pos2(c.x + s * 0.19, c.y + s * 0.07)], stroke);
+        }
+        NavIcon::Results => {
+            let page =
+                egui::Rect::from_center_size(c, Vec2::new(s * 0.64, s * 0.84));
+            p.rect_stroke(
+                page,
+                CornerRadius::same(2),
+                stroke,
+                egui::epaint::StrokeKind::Inside,
+            );
+            for i in 1..=2 {
+                let y = page.top() + page.height() * (0.36 + 0.24 * i as f32);
+                p.line_segment(
+                    [
+                        egui::pos2(page.left() + s * 0.13, y),
+                        egui::pos2(page.right() - s * 0.13, y),
+                    ],
+                    stroke,
+                );
+            }
+        }
+        NavIcon::Settings => {
+            p.circle_stroke(c, s * 0.20, stroke);
+            for i in 0..8 {
+                let a = std::f32::consts::TAU * i as f32 / 8.0;
+                let (sin, cos) = a.sin_cos();
+                p.line_segment(
+                    [
+                        egui::pos2(c.x + cos * s * 0.28, c.y + sin * s * 0.28),
+                        egui::pos2(c.x + cos * s * 0.44, c.y + sin * s * 0.44),
+                    ],
+                    stroke,
+                );
+            }
+        }
+    }
+}
+
+/// 标题栏分段导航：选中项用浅蓝实底 + 蓝字；`with_icon` 为真时「图标 + 文字」。
+/// 窄窗口由调用方传入 `false` 退回纯文字，避免四个页签挤出右边界。
+pub(super) fn nav_seg(
+    ui: &mut Ui,
+    label: &str,
+    icon: NavIcon,
+    active: bool,
+    with_icon: bool,
+    pal: Palette,
+) -> bool {
     let (fill, fg, stroke) = if active {
         (
             pal.accent_soft,
@@ -285,15 +384,44 @@ pub(super) fn nav_seg(ui: &mut Ui, label: &str, active: bool, pal: Palette) -> b
     } else {
         (Color32::TRANSPARENT, pal.muted, Stroke::NONE)
     };
-    ui.add(
-        egui::Button::new(RichText::new(label).size(10.5).strong().color(fg))
-            .fill(fill)
-            .stroke(stroke)
-            .corner_radius(20)
-            .min_size(Vec2::new(0.0, 22.0)),
-    )
-    .on_hover_cursor(egui::CursorIcon::PointingHand)
-    .clicked()
+    let font = FontId::proportional(10.5);
+    let text_w = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), fg)
+        .size()
+        .x;
+    let icon_w = if with_icon { 12.0 } else { 0.0 };
+    let gap = if with_icon { 5.0 } else { 0.0 };
+    let pad = 9.0;
+    let width = pad * 2.0 + icon_w + gap + text_w;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 22.0), egui::Sense::click());
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(11), fill);
+    if active {
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(11),
+            stroke,
+            egui::epaint::StrokeKind::Inside,
+        );
+    }
+    let mut x = rect.left() + pad;
+    if with_icon {
+        let icon_rect = egui::Rect::from_min_size(
+            egui::pos2(x, rect.center().y - icon_w * 0.5),
+            Vec2::splat(icon_w),
+        );
+        nav_icon(painter, icon_rect, fg, icon);
+        x += icon_w + gap;
+    }
+    painter.text(
+        egui::pos2(x, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        font,
+        fg,
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 /// 窗口控制图标按钮（最小化 / 关闭）
@@ -312,23 +440,127 @@ pub(super) fn icon_button(ui: &mut Ui, glyph: &str, pal: Palette) -> egui::Respo
     .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-pub(super) fn section(ui: &mut Ui, title: &str, pal: Palette) {
+/// 设置页分组图标类型（painter 自绘，不引入图标字体库）
+#[derive(Clone, Copy)]
+pub(super) enum GroupIcon {
+    /// 界面风格：半明半暗双圆
+    Theme,
+    /// AI 引擎：三角节点网络
+    Engine,
+    /// 几何工具：三角轮廓
+    Geometry,
+    /// QFLUX：播放三角
+    Qflux,
+    /// 工作目录：文件夹
+    Folder,
+    /// 技能与 MCP：四宫格
+    Extend,
+}
+
+/// 在 `rect` 内自绘分组图标（全部用基础图形，避免缺字显示成方框）。
+fn group_icon(p: &egui::Painter, rect: egui::Rect, color: Color32, icon: GroupIcon) {
+    let s = rect.width();
+    let c = rect.center();
+    let stroke = Stroke::new(1.3_f32, color);
+    match icon {
+        GroupIcon::Theme => {
+            p.circle_filled(egui::pos2(c.x - s * 0.06, c.y), s * 0.25, color);
+            p.circle_stroke(egui::pos2(c.x + s * 0.08, c.y), s * 0.22, stroke);
+        }
+        GroupIcon::Engine => {
+            let a = egui::pos2(c.x, c.y - s * 0.24);
+            let b = egui::pos2(c.x - s * 0.24, c.y + s * 0.18);
+            let d = egui::pos2(c.x + s * 0.24, c.y + s * 0.18);
+            p.line_segment([a, b], stroke);
+            p.line_segment([b, d], stroke);
+            p.line_segment([d, a], stroke);
+            for n in [a, b, d] {
+                p.circle_filled(n, s * 0.09, color);
+            }
+        }
+        GroupIcon::Geometry => {
+            let a = egui::pos2(c.x, c.y - s * 0.26);
+            let b = egui::pos2(c.x - s * 0.26, c.y + s * 0.22);
+            let d = egui::pos2(c.x + s * 0.26, c.y + s * 0.22);
+            p.add(egui::Shape::closed_line(vec![a, b, d], stroke));
+        }
+        GroupIcon::Qflux => {
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    egui::pos2(c.x - s * 0.17, c.y - s * 0.25),
+                    egui::pos2(c.x + s * 0.25, c.y),
+                    egui::pos2(c.x - s * 0.17, c.y + s * 0.25),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        GroupIcon::Folder => {
+            let r = egui::Rect::from_center_size(
+                egui::pos2(c.x, c.y + s * 0.05),
+                Vec2::new(s * 0.52, s * 0.36),
+            );
+            p.rect_filled(r, CornerRadius::same(2), color.gamma_multiply(0.35));
+            p.rect_stroke(
+                r,
+                CornerRadius::same(2),
+                stroke,
+                egui::epaint::StrokeKind::Inside,
+            );
+            let tab = egui::Rect::from_min_size(
+                egui::pos2(r.left(), r.top() - s * 0.11),
+                Vec2::new(s * 0.22, s * 0.11),
+            );
+            p.rect_filled(tab, CornerRadius::same(1), color.gamma_multiply(0.35));
+        }
+        GroupIcon::Extend => {
+            let half = s * 0.09;
+            let off = s * 0.16;
+            for (dx, dy) in [(-1.0_f32, -1.0_f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                let q = egui::Rect::from_center_size(
+                    egui::pos2(c.x + dx * off, c.y + dy * off),
+                    Vec2::splat(half * 2.0),
+                );
+                p.rect_filled(q, CornerRadius::same(2), color);
+            }
+        }
+    }
+}
+
+/// 设置页分组卡片：彩色图标 chip + 彩色加粗标题 + 柔和阴影，内容区自动铺满宽度。
+pub(super) fn card_group(
+    ui: &mut Ui,
+    pal: Palette,
+    title: &str,
+    color: Color32,
+    icon: GroupIcon,
+    add: impl FnOnce(&mut Ui),
+) {
+    egui::Frame::default()
+        .fill(pal.card)
+        .stroke(Stroke::new(1.0_f32, pal.stroke))
+        .corner_radius(10)
+        .shadow(egui::epaint::Shadow {
+            offset: [0, 2],
+            blur: 10,
+            spread: 0,
+            color: Color32::from_black_alpha(if pal.dark { 70 } else { 16 }),
+        })
+        .inner_margin(Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (chip, _) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::hover());
+                ui.painter()
+                    .rect_filled(chip, CornerRadius::same(6), color.gamma_multiply(0.16));
+                group_icon(ui.painter(), chip.shrink(2.0), color, icon);
+                ui.add_space(7.0);
+                ui.label(RichText::new(title).size(12.0).strong().color(color));
+            });
+            ui.add_space(7.0);
+            add(ui);
+        });
     ui.add_space(10.0);
-    ui.horizontal(|ui| {
-        let (bar, _) = ui.allocate_exact_size(Vec2::new(3.0, 12.0), egui::Sense::hover());
-        ui.painter()
-            .rect_filled(bar, CornerRadius::same(2), pal.accent);
-        ui.add_space(2.0);
-        ui.label(RichText::new(title).size(11.0).strong().color(pal.text));
-        let remaining = ui.available_width();
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(remaining, 1.0), egui::Sense::hover());
-        ui.painter().hline(
-            rect.x_range(),
-            rect.center().y,
-            Stroke::new(1.0_f32, pal.stroke),
-        );
-    });
-    ui.add_space(3.0);
 }
 
 /// 选项卡标签：选中项文字加深，下方画一条蓝色短线
@@ -478,7 +710,9 @@ pub(super) fn labeled(ui: &mut Ui, label: &str, value: &mut String, hint: &str, 
     ui.add_space(2.0);
 }
 
-/// 路径输入行：支持选文件 / 选目录；返回是否刚刚选择了新路径
+/// 路径输入行：返回是否点击了“选程序 / 选目录”。
+///
+/// 对话框由调用方通过 `App::start_pick` 异步发起，避免阻塞 UI 线程。
 pub(super) fn path_row(
     ui: &mut Ui,
     label: &str,
@@ -486,7 +720,7 @@ pub(super) fn path_row(
     mode: PickMode,
     pal: Palette,
 ) -> bool {
-    let mut picked: Option<PathBuf> = None;
+    let mut clicked = false;
     ui.horizontal(|ui| {
         ui.add_sized(
             [82.0, 20.0],
@@ -509,23 +743,70 @@ pub(super) fn path_row(
             .clicked()
         };
         if mode == PickMode::File && button(ui, "选程序") {
-            if let Some(p) = rfd::FileDialog::new().pick_file() {
-                picked = Some(p);
-            }
+            clicked = true;
         }
         if mode == PickMode::Folder && button(ui, "选目录") {
-            if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                picked = Some(p);
-            }
+            clicked = true;
         }
     });
     ui.add_space(2.0);
-    if let Some(p) = picked {
-        *value = p.to_string_lossy().to_string();
-        true
-    } else {
-        false
+    clicked
+}
+
+/// 自动关联路径行：只读展示识别结果，识别失败时才提示手动选择。
+///
+/// 返回是否点击了右侧“选择 / 更换”按钮（对话框仍由调用方异步发起）。
+pub(super) fn auto_path_row(ui: &mut Ui, label: &str, value: &str, resolved: bool, pal: Palette) -> bool {
+    let mut clicked = false;
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            [82.0, 20.0],
+            egui::Label::new(RichText::new(label).size(10.0).color(pal.muted)),
+        );
+        let width = (ui.available_width() - 52.0).max(56.0);
+        let (text, color) = if resolved {
+            (elide_path(value, 56), pal.muted)
+        } else {
+            ("未检测到，请手动选择".to_string(), pal.warn)
+        };
+        let resp = ui.add_sized(
+            [width, 20.0],
+            egui::Label::new(RichText::new(text).size(10.0).monospace().color(color)).truncate(),
+        );
+        if resolved && !value.trim().is_empty() {
+            resp.on_hover_text(value);
+        }
+        let text = if resolved { "更换" } else { "选择" };
+        if ui
+            .add(
+                egui::Button::new(RichText::new(text).size(10.0).color(pal.text))
+                    .fill(pal.card_hover)
+                    .corner_radius(6),
+            )
+            .clicked()
+        {
+            clicked = true;
+        }
+    });
+    ui.add_space(2.0);
+    clicked
+}
+
+/// 路径过长时保留盘符与末尾两级，避免撑破窄面板
+fn elide_path(path: &str, max: usize) -> String {
+    if path.chars().count() <= max {
+        return path.to_string();
     }
+    let parts: Vec<&str> = path.split(['\\', '/']).collect();
+    if parts.len() >= 3 {
+        let tail = format!("{}\\{}", parts[parts.len() - 2], parts[parts.len() - 1]);
+        let s = format!("{}\\…\\{}", parts[0], tail);
+        if s.chars().count() <= max {
+            return s;
+        }
+    }
+    let cut: String = path.chars().take(max.saturating_sub(1)).collect();
+    format!("{}…", cut)
 }
 
 pub(super) fn stage_index(label: &str) -> Option<usize> {

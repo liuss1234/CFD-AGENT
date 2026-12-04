@@ -44,13 +44,26 @@ impl App {
         let mut set_view = None;
         let mut collapse = false;
         let mut pin = false;
+        let mut toggle_max = false;
+        // 无边框窗口最大化后 Windows 会忽略 BeginResize，右下角手柄必然失效；
+        // 因此提供显式的「最大化/还原」入口，并在最大化时隐藏手柄。
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         // 窗口操作独占一行，导航不再和品牌、置顶、关闭争抢宽度。
         let header = ui
             .horizontal(|ui| {
                 ui.set_min_height(40.0);
                 ui.add_space(12.0);
                 draw_avatar_logo(ui, &self.logo, pal);
-                ui.label(RichText::new("Agent").size(14.0).strong().color(pal.text));
+                // 品牌名紧跟编译期版本号，形如 Agent-v0.1.26；间距置零避免中间出现空隙。
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.label(RichText::new("Agent").size(14.0).strong().color(pal.text));
+                    ui.label(
+                        RichText::new(format!("-v{}", env!("CARGO_PKG_VERSION")))
+                            .size(10.0)
+                            .color(pal.muted),
+                    );
+                });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(8.0);
                     if icon_button(ui, "×", pal)
@@ -62,6 +75,9 @@ impl App {
                     if icon_button(ui, "—", pal).on_hover_text("最小化").clicked() {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                     }
+                    toggle_max = chrome_button(ui, if maximized { "还原" } else { "最大化" }, pal)
+                        .on_hover_text("最大化 / 还原窗口（也可双击标题栏）")
+                        .clicked();
                     collapse = chrome_button(ui, "收起", pal).clicked();
                     pin = chrome_button(
                         ui,
@@ -88,11 +104,15 @@ impl App {
             ui.id().with("title-drag"),
             egui::Sense::click_and_drag(),
         );
-        if resp.drag_started() {
+        if resp.drag_started() && !maximized {
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
         if resp.double_clicked() {
-            collapse = true;
+            // 双击标题栏切换最大化/还原（与系统窗口行为一致），收起仍由「收起」按钮触发。
+            toggle_max = true;
+        }
+        if toggle_max {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
         }
         if pin {
             self.cfg.always_on_top = !self.cfg.always_on_top;
@@ -106,26 +126,34 @@ impl App {
         }
         ui.horizontal(|ui| {
             ui.add_space(12.0);
-            for (view, label) in [
-                (View::Chat, "对话"),
-                (View::History, "历史案例"),
-                (View::Results, "结果文件"),
-                (View::Settings, "设置"),
+            // 窄窗口（< 约 420px 内容宽）自动退回纯文字，避免页签加图标后越界。
+            let with_icon = ui.available_width() >= 400.0;
+            for (view, label, icon) in [
+                (View::Chat, "对话", NavIcon::Chat),
+                (View::History, "历史案例", NavIcon::History),
+                (View::Results, "结果文件", NavIcon::Results),
+                (View::Settings, "设置", NavIcon::Settings),
             ] {
-                if nav_seg(ui, label, self.view == view, pal) {
+                if nav_seg(ui, label, icon, self.view == view, with_icon, pal) {
                     set_view = Some(view);
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(12.0);
-                ui.label(
-                    RichText::new(if self.busy {
-                        "任务执行中"
-                    } else {
-                        "就绪"
-                    })
-                    .size(11.0)
-                    .color(if self.busy { pal.accent } else { pal.muted }),
+                // RTL 布局下 Label 默认按 RIGHT 锚点绘制会从右边界向右延伸，
+                // 强制左锚点后文字才落在分配到的矩形内。
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(if self.busy {
+                            "任务执行中"
+                        } else {
+                            "就绪"
+                        })
+                        .size(11.0)
+                        .color(if self.busy { pal.accent } else { pal.muted }),
+                    )
+                    .halign(Align::LEFT)
+                    .truncate(),
                 );
             });
         });

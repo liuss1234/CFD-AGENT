@@ -15,15 +15,9 @@ pub(in crate::tools) struct SolveCheck {
 
 /// 把残差核验结果映射到工作流；失败时纠正进程退出码曾标记的成功步骤。
 pub(in crate::tools) fn apply_solve_check(wf: &mut Workflow, check: &SolveCheck) -> bool {
-    wf.solve_done = check.ok;
-    if !check.ok {
-        wf.post_done = false;
+    if let Err(error)=crate::workflow_config::solve_result(wf,check.ok) {
+        wf.stage=Stage::Failed; wf.solve_done=false; wf.push_log(&format!("内置阶段映射失败：{error:#}")); return false;
     }
-    wf.stage = if check.ok {
-        Stage::Solve
-    } else {
-        Stage::Failed
-    };
     if !check.ok {
         if let Some(step) = wf.steps.last_mut() {
             step.status = StepStatus::Err;

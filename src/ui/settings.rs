@@ -113,29 +113,23 @@ impl App {
                         });
                     ui.add_space(8.0);
                 }
-                egui::Frame::default()
-                    .fill(pal.card)
-                    .stroke(Stroke::new(1.0_f32, pal.stroke))
-                    .corner_radius(8)
-                    .inner_margin(Margin::symmetric(12, 8))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        section(ui, "界面风格", pal);
-                        ui.horizontal(|ui| {
-                            ui.radio_value(&mut self.draft.theme, Theme::Dark, Theme::Dark.label());
-                            ui.radio_value(
-                                &mut self.draft.theme,
-                                Theme::Qflux,
-                                Theme::Qflux.label(),
-                            );
-                        });
-                        ui.checkbox(
-                            &mut self.draft.show_process,
-                            RichText::new("对话区展示中间过程").size(11.0),
-                        );
+                // 每个分组独立成卡片：彩色图标 chip + 彩色标题 + 柔和阴影 + 标签左/控件右
+                let c_theme = pal.accent;
+                let c_ai = pal.cat_solve;
+                let c_geo = pal.cat_geometry;
+                let c_qflux = pal.cat_full;
+                let c_work = pal.accent;
+                let c_ext = pal.cat_solve;
 
-                        section(ui, "AI 引擎", pal);
-                        ui.horizontal(|ui| {
+                card_group(ui, pal, "界面风格", c_theme, GroupIcon::Theme, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut self.draft.theme, Theme::Dark, Theme::Dark.label());
+                        ui.radio_value(&mut self.draft.theme, Theme::Qflux, Theme::Qflux.label());
+                    });
+                });
+
+                card_group(ui, pal, "AI 引擎", c_ai, GroupIcon::Engine, |ui| {
+                    ui.horizontal(|ui| {
                             ui.radio_value(
                                 &mut self.draft.llm.provider,
                                 Provider::OpenAi,
@@ -384,67 +378,116 @@ impl App {
                             );
                         }
 
-                        section(ui, "几何工具", pal);
+                });
+
+                // 建模与网格：路径自动关联，识别成功时只读展示，避免用户手填
+                card_group(ui, pal, "建模与网格", c_geo, GroupIcon::Geometry, |ui| {
+                    let geo_ok = crate::adapters::detect_exe(
+                        &self.draft.geometry.exe,
+                        crate::adapters::GEOMETRY_EXE_NAMES,
+                    )
+                    .is_some();
+                    let mesh_ok = crate::adapters::detect_exe(
+                        &self.draft.mesh.exe,
+                        crate::adapters::MESH_EXE_NAMES,
+                    )
+                    .is_some();
+                    if auto_path_row(ui, "FreeCAD", &self.draft.geometry.exe, geo_ok, pal) {
+                        self.start_pick(ctx, picker::Target::GeometryExe);
+                    }
+                    if auto_path_row(ui, "Gmsh", &self.draft.mesh.exe, mesh_ok, pal) {
+                        self.start_pick(ctx, picker::Target::MeshExe);
+                    }
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut self.draft.geometry.visualize, "显示建模窗口");
+                        ui.checkbox(&mut self.draft.mesh.visualize, "显示网格窗口");
+                    });
+                    // 两个分组都有「高级」：CollapsingHeader 默认用标题作文本作 Id，
+                    // 同名会共享展开状态（同一帧被切换两次，表现为点了没反应），
+                    // 因此必须显式指定不同的 id_salt。
+                    egui::CollapsingHeader::new("高级")
+                        .id_salt("geometry-advanced")
+                        .show(ui, |ui| {
+                        if self.draft.geometry.visualize
+                            && path_row(
+                                ui,
+                                "FreeCAD GUI",
+                                &mut self.draft.geometry.gui_exe,
+                                PickMode::File,
+                                pal,
+                            )
+                        {
+                            self.start_pick(ctx, picker::Target::GeometryGui);
+                        }
+                        if self.draft.mesh.visualize
+                            && path_row(
+                                ui,
+                                "网格预览 Python",
+                                &mut self.draft.mesh.gui_python,
+                                PickMode::File,
+                                pal,
+                            )
+                        {
+                            self.start_pick(ctx, picker::Target::MeshGuiPython);
+                        }
                         if path_row(
                             ui,
-                            "安装路径",
-                            &mut self.draft.geometry.exe,
+                            "几何校验器",
+                            &mut self.draft.geometry.check_exe,
                             PickMode::File,
                             pal,
                         ) {
-                            self.link_geometry();
+                            self.start_pick(ctx, picker::Target::GeometryCheck);
                         }
-
-                        ui.checkbox(&mut self.draft.geometry.visualize, "建模时显示 FreeCAD 窗口");
-                        if self.draft.geometry.visualize {
-                            path_row(ui,"FreeCAD GUI",&mut self.draft.geometry.gui_exe,PickMode::File,pal);
-                            ui.label("GUI 路径留空则从 FreeCADCmd 同目录定位；脚本结束后窗口保留，产物另行校验。");
-                        }
-                        section(ui, "网格软件", pal);
-                        if path_row(
+                        labeled(
                             ui,
-                            "安装路径",
-                            &mut self.draft.mesh.exe,
-                            PickMode::File,
+                            "几何校验参数",
+                            &mut self.draft.geometry.check_args_template,
+                            "留空使用默认校验",
                             pal,
-                        ) {
-                            self.link_mesh();
-                        }
-                        ui.checkbox(&mut self.draft.mesh.visualize, "划分时显示 Gmsh 窗口");
-                        if self.draft.mesh.visualize {
-                            path_row(ui,"网格预览 Python",&mut self.draft.mesh.gui_python,PickMode::File,pal);
-                            ui.label("需要该 Python 的 gmsh 模块支持 FLTK。可视化使用此 API，日志显示实际版本；默认 python。");
-                        }
-                        ui.collapsing("产物校验设置",|ui| {
-                            path_row(ui,"几何校验器",&mut self.draft.geometry.check_exe,PickMode::File,pal);
-                            labeled(ui,"几何校验参数",&mut self.draft.geometry.check_args_template,"留空使用默认校验",pal);
-                            path_row(ui,"网格校验器",&mut self.draft.mesh.check_exe,PickMode::File,pal);
-                            labeled(ui,"网格校验参数",&mut self.draft.mesh.check_args_template,"留空使用默认校验",pal);
-                            ui.label("默认由 FreeCAD 独立回读几何，由 python+gmsh 回读网格；缺少依赖时会明确提示未通过校验。");
-                        });
-
-                        section(ui, "QFLUX", pal);
-                        path_row(ui,"结果校验 Python",&mut self.draft.qflux.check_exe,PickMode::File,pal);
-                        if path_row(
-                            ui,
-                            "安装根目录",
-                            &mut self.draft.qflux.root,
-                            PickMode::Folder,
-                            pal,
-                        ) {
-                            self.link_qflux();
-                        }
-                        ui.label(
-                            RichText::new("选定安装目录后自动识别所需可执行文件，无需逐项填写")
-                                .size(9.0)
-                                .color(pal.muted),
                         );
-                        ui.checkbox(&mut self.draft.qflux.auto_host, "控制 QFLUX 前自动启动并核验监听宿主");
-                        ui.checkbox(&mut self.draft.qflux.live_gui, "实时操作 QFLUX 窗口（导入、设置与后处理）");
-                        ui.add(egui::Label::new(RichText::new("实时模式通过 MCP 绑定 GUI，连接失败不会切换到独立 pyQFlux。命令行求解与内部独立验收仍在后台运行；离线脚本需明确关闭实时模式。")
-                            .size(9.5).color(pal.muted)).wrap());
-                        ui.add(egui::Label::new(RichText::new("MCP 通道连接成功不代表宿主已就绪；无宿主时拦截控制操作，多个宿主须明确选择。")
-                            .size(9.5).color(pal.muted)).wrap());
+                        if path_row(
+                            ui,
+                            "网格校验器",
+                            &mut self.draft.mesh.check_exe,
+                            PickMode::File,
+                            pal,
+                        ) {
+                            self.start_pick(ctx, picker::Target::MeshCheck);
+                        }
+                        labeled(
+                            ui,
+                            "网格校验参数",
+                            &mut self.draft.mesh.check_args_template,
+                            "留空使用默认校验",
+                            pal,
+                        );
+                        if chrome_button(ui, "重新检测本机工具", pal).clicked() {
+                            crate::adapters::autodetect_config(&mut self.draft);
+                        }
+                    });
+                });
+
+                card_group(ui, pal, "QFLUX", c_qflux, GroupIcon::Qflux, |ui| {
+                    let root_ok =
+                        crate::adapters::detect_qflux(&self.draft.qflux.root).any();
+                    if auto_path_row(ui, "安装目录", &self.draft.qflux.root, root_ok, pal) {
+                        self.start_pick(ctx, picker::Target::QfluxRoot);
+                    }
+                    ui.checkbox(&mut self.draft.qflux.auto_host, "自动启动并核验监听宿主");
+                    ui.checkbox(&mut self.draft.qflux.live_gui, "实时操作 QFLUX 窗口");
+                    egui::CollapsingHeader::new("高级")
+                        .id_salt("qflux-advanced")
+                        .show(ui, |ui| {
+                        if path_row(
+                            ui,
+                            "结果校验 Python",
+                            &mut self.draft.qflux.check_exe,
+                            PickMode::File,
+                            pal,
+                        ) {
+                            self.start_pick(ctx, picker::Target::QfluxCheck);
+                        }
                         // 超时配置：命令与求解分开，0 表示不限时
                         ui.horizontal(|ui| {
                             ui.label(
@@ -460,7 +503,7 @@ impl App {
                         });
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new("求解超时（分钟，0=不限）")
+                                RichText::new("求解/实时脚本超时（分钟，0=不限）")
                                     .size(10.0)
                                     .color(pal.muted),
                             );
@@ -470,19 +513,34 @@ impl App {
                                     .speed(1.0),
                             );
                         });
-
-                        section(ui, "工作目录", pal);
-                        path_row(
-                            ui,
-                            "案例根目录",
-                            &mut self.draft.workspace,
-                            PickMode::Folder,
-                            pal,
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(
+                                    "实时模式通过 MCP 绑定 GUI，连接失败不会切换到独立 pyQFlux；离线脚本需关闭实时模式。",
+                                )
+                                .size(9.5)
+                                .color(pal.muted),
+                            )
+                            .wrap(),
                         );
+                    });
+                });
 
-                        // ---------------- 技能 & MCP 扩展 ----------------
-                        section(ui, "技能与 MCP", pal);
-                        ui.horizontal(|ui| {
+                card_group(ui, pal, "工作目录", c_work, GroupIcon::Folder, |ui| {
+                    if auto_path_row(
+                        ui,
+                        "案例根目录",
+                        &self.draft.workspace,
+                        !self.draft.workspace.trim().is_empty(),
+                        pal,
+                    ) {
+                        self.start_pick(ctx, picker::Target::Workspace);
+                    }
+                });
+
+                // ---------------- 技能 & MCP 扩展 ----------------
+                card_group(ui, pal, "技能与 MCP", c_ext, GroupIcon::Extend, |ui| {
+                    ui.horizontal(|ui| {
                             if tab_label(ui, "技能", self.ext_tab == ExtTab::Skills, pal) {
                                 self.ext_tab = ExtTab::Skills;
                             }
@@ -715,9 +773,7 @@ impl App {
                                 self.draft.mcp_servers[i].enabled = on;
                             }
                         }
-
-                        ui.add_space(8.0);
-                    });
+                });
             });
 
         if self.config_recovery_confirm {

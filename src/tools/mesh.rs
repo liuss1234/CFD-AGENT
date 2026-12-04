@@ -1,30 +1,15 @@
 //! 网格工具调度与原有产物核验。
 
 use crate::workflow::{Stage};
-use anyhow::{bail, Result};
+use anyhow::Result;
 use serde_json::{Value};
-use crate::tools::{DIR_GEOMETRY, DIR_MESH, ToolCtx};
-use crate::tools::common::{check_artifact, artifact_failure, run_and_report_with_outcome as run_and_report, find_first_in_dirs, get_str};
+use crate::tools::{DIR_MESH, ToolCtx};
+use crate::tools::common::{check_artifact, artifact_failure, run_and_report_with_outcome as run_and_report, get_str};
 use crate::tools::common::paths::{case_root, resolve_path};
 
 pub(super) fn tool_run_mesh(args: &Value, ctx: &mut ToolCtx, outcome: &mut super::outcome::ToolOutcome) -> Result<String> {
     let root = case_root(ctx);
-    let input = match get_str(args, "input") {
-        Some(p) => resolve_path(ctx, &p)?,
-        None => find_first_in_dirs(
-            &root,
-            &[DIR_GEOMETRY, DIR_MESH],
-            &["geo", "step", "stp", "brep", "iges", "igs", "msh"],
-        )
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "未找到网格输入文件（{DIR_GEOMETRY}/ 下无 .step/.iges，且无 .geo），请先完成几何或指定 input"
-            )
-        })?,
-    };
-    if !input.is_file() {
-        bail!("网格输入文件不存在：{}", input.display());
-    }
+    let input=crate::workflow_config::input(outcome)?;
     let output = match get_str(args, "output") {
         Some(p) => resolve_path(ctx, &p)?,
         None => root.join(DIR_MESH).join("mesh.msh"),
@@ -49,14 +34,12 @@ pub(super) fn tool_run_mesh(args: &Value, ctx: &mut ToolCtx, outcome: &mut super
             }
         }
     }
-    ctx.wf.mesh_done = false;
-    ctx.wf.solve_done = false;
-    ctx.wf.post_done = false;
+    let stage=crate::workflow_config::start(ctx.wf,outcome)?;
     let mut rep = run_and_report(
         ctx,
         &spec,
         "网格划分",
-        Stage::Mesh,
+        stage,
         ctx.cfg.command_timeout_mins,
         Some(outcome),
     )?;
@@ -85,10 +68,6 @@ pub(super) fn tool_run_mesh(args: &Value, ctx: &mut ToolCtx, outcome: &mut super
             Err(error) => {
                 return artifact_failure(ctx, &rep, &format!("网格产物校验未通过：{error:#}"))
             }
-        }
-        ctx.wf.mesh_done = true;
-        if ctx.wf.stage == Stage::Failed {
-            ctx.wf.stage = Stage::Mesh;
         }
         rep.content.push_str(&format!(
             "\n网格输出：{}",

@@ -1,6 +1,6 @@
 [package]
 name = "qflux-agent"
-version = "0.1.21"
+version = "0.1.29"
 edition = "2021"
 description = "QFLUX CFD 全流程 AI 智能体（桌面悬浮窗）"
 

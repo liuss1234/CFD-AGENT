@@ -42,6 +42,7 @@ pub(crate) struct ToolOutcome {
     pub artifacts: Vec<Artifact>,
     pub message: String,
     pub error: Option<String>,
+    pub workflow: Option<crate::workflow_config::WorkflowRun>,
 }
 
 impl ToolOutcome {
@@ -53,6 +54,7 @@ impl ToolOutcome {
             artifacts: Vec::new(),
             message: String::new(),
             error: None,
+            workflow: None,
         }
     }
 

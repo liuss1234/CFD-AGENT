@@ -18,8 +18,16 @@ use std::time::Duration;
 
 /// 单次请求等待上限（秒）；求解型工具可能较慢
 const REQUEST_TIMEOUT_SECS: u64 = 60;
+/// 不限时请求在用户取消后的宽限期（秒）：发出取消通知后仍需收尾，不能无限占住通道
+const CANCEL_GRACE_SECS: u64 = 30;
 /// MCP 协议版本（客户端声明）
 const PROTOCOL_VERSION: &str = "2024-11-05";
+
+/// 判断错误是否属于「等待响应超时」。
+/// 宿主长时间计算或排队时会出现该错误，调用方据此改为继续等待，而不是判定失败。
+pub fn is_timeout_error(error: &anyhow::Error) -> bool {
+    format!("{error:#}").contains("响应超时")
+}
 
 #[cfg(test)]
 #[path = "mcp_control_tests.rs"]
@@ -220,7 +228,14 @@ impl McpClient {
             "params": params,
         }))?;
 
-        let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs.max(1));
+        // timeout_secs == 0 表示不限时（求解可能持续很久），仅由用户取消结束；
+        // 取消后仍给出宽限期收尾，避免通道被永久占住。
+        let deadline = if timeout_secs == 0 {
+            None
+        } else {
+            Some(std::time::Instant::now() + Duration::from_secs(timeout_secs))
+        };
+        let mut cancel_deadline: Option<std::time::Instant> = None;
         let rx = self
             .rx
             .lock()
@@ -230,12 +245,21 @@ impl McpClient {
                 self.send(&json!({"jsonrpc":"2.0","method":"notifications/cancelled",
                     "params":{"requestId":id,"reason":"用户要求中断并插入新指令"}}))?;
                 cancellation_sent = true;
+                if deadline.is_none() {
+                    cancel_deadline =
+                        Some(std::time::Instant::now() + Duration::from_secs(CANCEL_GRACE_SECS));
+                }
             }
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            if left.is_zero() {
+            let now = std::time::Instant::now();
+            let effective_deadline = deadline.or(cancel_deadline);
+            if effective_deadline.is_some_and(|deadline| now >= deadline) {
                 bail!("MCP 服务器 {} 响应超时（{method}）", self.name);
             }
-            match rx.recv_timeout(left.min(Duration::from_millis(100))) {
+            // 不限时等待时以 100 毫秒为步长空转，便于及时响应取消标记
+            let wait = effective_deadline
+                .map(|deadline| deadline.saturating_duration_since(now))
+                .unwrap_or(Duration::from_secs(3600));
+            match rx.recv_timeout(wait.min(Duration::from_millis(100))) {
                 Ok(v) => {
                     if v.get("id").and_then(|x| x.as_u64()) != Some(id) {
                         continue; // 通知或其他请求的响应，忽略

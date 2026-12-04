@@ -30,15 +30,17 @@ pub struct MdStyle {
 
 mod assets;
 pub use assets::Viewer;
+pub(crate) use assets::open_path;
 use std::path::PathBuf;
 
 /// 表格宽度参数：小窗口内横向滚动，单元格自动换行，不把聊天页面整体撑宽。
-const TABLE_MIN_COLUMN: f32 = 96.0;
-const TABLE_ROW_MIN: f32 = 40.0;
-const TABLE_PAD_X: f32 = 12.0;
-const TABLE_PAD_Y: f32 = 8.0;
+const TABLE_MIN_COLUMN: f32 = 66.0;
+const TABLE_ROW_MIN: f32 = 34.0;
+const TABLE_PAD_X: f32 = 9.0;
+const TABLE_PAD_Y: f32 = 6.0;
 const BODY_LINE_HEIGHT: f32 = 1.45;
-const TABLE_MAX_COLUMN: f32 = 280.0;
+/// 上限适度放宽：宽窗口下把多余宽度交给内容列，减少长文本被压成多行。
+const TABLE_MAX_COLUMN: f32 = 420.0;
 
 #[derive(Debug, PartialEq)]
 enum Block {
@@ -307,6 +309,8 @@ fn table(
         })
         .collect();
     ui.horizontal(|ui| {
+        // 工具栏与表格同宽，窄表时右侧「复制表格」仍贴着表格边缘。
+        ui.set_max_width(widths.iter().sum::<f32>().min(ui.available_width()));
         ui.label(
             RichText::new(format!("{} 项结果", rows.len()))
                 .size(12.0)
@@ -406,24 +410,21 @@ fn table_widths(ui: &Ui, st: &MdStyle, header: &[String], rows: &[Vec<String>]) 
             (width + TABLE_PAD_X * 2.0).clamp(TABLE_MIN_COLUMN, TABLE_MAX_COLUMN)
         })
         .collect();
+    // 内容自适应：内容总宽未占满可用宽度时按实际内容显示，避免单列数字表被拉宽；
+    // 超出可用宽度时等比收缩（保留最小可读列宽），由外层横向滚动承接。
+    let total = desired.iter().sum::<f32>();
     let available = ui
         .available_width()
         .max(TABLE_MIN_COLUMN * header.len() as f32);
-    let minimum = TABLE_MIN_COLUMN * header.len() as f32;
-    let flexibility = desired
-        .iter()
-        .map(|width| width - TABLE_MIN_COLUMN)
-        .sum::<f32>();
-    desired
-        .iter()
-        .map(|width| {
-            if flexibility > 0.0 {
-                TABLE_MIN_COLUMN + (available - minimum) * (width - TABLE_MIN_COLUMN) / flexibility
-            } else {
-                available / header.len() as f32
-            }
-        })
-        .collect()
+    if total <= available {
+        desired
+    } else {
+        let scale = available / total;
+        desired
+            .iter()
+            .map(|width| (width * scale).max(TABLE_MIN_COLUMN * 0.7))
+            .collect()
+    }
 }
 
 fn is_numeric_cell(text: &str) -> bool {
@@ -496,7 +497,7 @@ fn table_row(
             let mut job = inline_job(
                 &body,
                 st,
-                14.0,
+                st.size,
                 if link.is_some() { st.accent } else { st.text },
                 width - TABLE_PAD_X * 2.0,
                 0.0,
@@ -529,7 +530,15 @@ fn table_row(
     ui.painter().rect_filled(rect, 0, fill);
     let mut left = rect.left();
     for (i, (job, galley, link)) in jobs.into_iter().enumerate() {
-        let x = match align[i] {
+        // 表头整行居中；数据行第一列左对齐，其余列保留数值右对齐/文本左对齐。
+        let cell_align = if header {
+            egui::Align::Center
+        } else if i == 0 {
+            egui::Align::Min
+        } else {
+            align[i]
+        };
+        let x = match cell_align {
             egui::Align::Min => left + TABLE_PAD_X,
             egui::Align::Center => left + (widths[i] - galley.size().x) / 2.0,
             egui::Align::Max => left + widths[i] - TABLE_PAD_X - galley.size().x,
@@ -593,9 +602,16 @@ fn code_block(ui: &mut Ui, st: &MdStyle, language: &str, code: &str) {
                     .size(st.size - 1.0)
                     .color(st.muted),
                 );
-                if ui.small_button("复制代码").clicked() {
-                    ui.ctx().copy_text(code.to_owned());
-                }
+                // 复制按钮靠右上角对齐
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .small_button("复制代码")
+                        .on_hover_text("复制整段代码")
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(code.to_owned());
+                    }
+                });
             });
             egui::ScrollArea::horizontal()
                 .id_salt("code-scroll")

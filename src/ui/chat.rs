@@ -10,7 +10,6 @@ impl App {
         let pal = self.pal;
         let mut example: Option<String> = None;
         let busy = self.busy;
-        let show_all = self.cfg.show_process;
         let logo = self.logo.clone();
         let user_icon = self.user_icon.clone();
         let experience_skills=self.skills.clone();
@@ -101,16 +100,15 @@ impl App {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
-                            egui::Frame::default()
-                                .fill(pal.accent_soft)
-                                .corner_radius(4)
-                                .inner_margin(Margin::symmetric(6, 2))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new(tag).size(9.0).strong().color(pal.accent),
-                                    );
-                                });
-                            ui.add_space(6.0);
+                            // 左侧分类色条（几何青/网格琥珀/求解紫/完整流程绿）
+                            let cat = pal.category(tag);
+                            let (bar, _) =
+                                ui.allocate_exact_size(Vec2::new(4.0, 34.0), egui::Sense::hover());
+                            ui.painter()
+                                .rect_filled(bar, egui::CornerRadius::same(2), cat);
+                            ui.add_space(8.0);
+                            ui.label(RichText::new(tag).size(12.5).strong().color(cat));
+                            ui.add_space(8.0);
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(match tag {
@@ -150,12 +148,12 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
                     draw_avatar_user(ui, pal, &user_icon);
                     ui.add_space(7.0);
-                    let max_w = (ui.available_width() - 8.0) * 0.82;
+                    let max_w = (ui.available_width() - 8.0) * 0.75;
                     egui::Frame::default()
                         .fill(pal.user_bg)
                         .stroke(Stroke::new(1.0_f32, pal.accent.gamma_multiply(0.20)))
                         .corner_radius(8)
-                        .inner_margin(Margin::symmetric(12, 8))
+                        .inner_margin(Margin::symmetric(12, 16))
                         .show(ui, |ui| {
                             ui.set_max_width(max_w);
                             // 气泡内改为自上而下、左对齐排版，长文本才会按左对齐换行
@@ -170,15 +168,11 @@ impl App {
                                     );
                                 }
                                 if !files.is_empty() {
-                                    ui.add_space(2.0);
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(format!("附件：{}", files.join("、 ")))
-                                                .size(9.5)
-                                                .color(pal.muted),
-                                        )
-                                        .wrap(),
-                                    );
+                                    ui.add_space(6.0);
+                                    // 逐个附件渲染为卡片：类型徽标 + 文件名 + 大小，点击用系统程序打开。
+                                    for path in files {
+                                        attachment_card(ui, path, pal);
+                                    }
                                 }
                             });
                         });
@@ -192,41 +186,59 @@ impl App {
                 .position(|b| matches!(*b, Bubble::User { .. }))
                 .map_or(len, |p| i + p);
 
-            let proc_n = self.bubbles[i..seg_end]
-                .iter()
-                .filter(|b| match *b {
-                    Bubble::Assistant { process, .. } => *process,
-                    Bubble::Tool(_) => true,
-                    _ => false,
-                })
-                .count();
-
-            if proc_n > 0 && !show_all {
-                let open = self.process_open.contains(&i);
+            // 当前轮的执行计划：常显在用户消息下方，随时能看到在做第几步、还剩几步
+            if !self.plan.is_empty() {
                 ui.add_space(6.0);
-                let label = if open {
-                    format!("收起中间过程 · {proc_n} 步")
-                } else {
-                    format!("展开中间过程 · {proc_n} 步")
-                };
-                if ui
-                    .add(
-                        egui::Button::new(RichText::new(label).size(10.0).color(pal.muted))
-                            .fill(if open { pal.accent_soft } else { pal.card })
-                            .stroke(Stroke::new(1.0_f32, pal.stroke))
-                            .corner_radius(20),
-                    )
-                    .clicked()
-                {
-                    if open {
-                        self.process_open.retain(|k| *k != i);
-                    } else {
-                        self.process_open.push(i);
-                    }
+                let done = self
+                    .plan
+                    .iter()
+                    .filter(|step| step.status == PlanStatus::Done)
+                    .count();
+                let failed = self
+                    .plan
+                    .iter()
+                    .filter(|step| step.status == PlanStatus::Failed)
+                    .count();
+                let mut head = format!("执行计划 · {done}/{}", self.plan.len());
+                if failed > 0 {
+                    head.push_str(&format!(" · {failed} 项失败"));
                 }
+                egui::Frame::default()
+                    .fill(pal.card)
+                    .stroke(Stroke::new(1.0_f32, pal.stroke))
+                    .corner_radius(8)
+                    .inner_margin(Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new(head).size(10.5).strong().color(pal.text));
+                        ui.add_space(3.0);
+                        for step in &self.plan {
+                            let (color, title_color, suffix) = match step.status {
+                                PlanStatus::Pending => (pal.muted, pal.muted, ""),
+                                PlanStatus::Active => (pal.accent, pal.text, "（进行中）"),
+                                PlanStatus::Done => (pal.ok, pal.muted, ""),
+                                PlanStatus::Failed => (pal.err, pal.err, "（失败）"),
+                            };
+                            ui.horizontal(|ui| {
+                                // 用绘制圆点表示状态，避免字体缺字显示成方框
+                                let (rect, _) = ui.allocate_exact_size(
+                                    Vec2::splat(10.0),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().circle_filled(rect.center(), 3.0, color);
+                                ui.label(
+                                    RichText::new(format!("{}{suffix}", step.title))
+                                        .size(10.5)
+                                        .strong()
+                                        .color(title_color),
+                                );
+                            });
+                        }
+                    });
             }
 
-            let open = show_all || self.process_open.contains(&i);
+            // 过程内容默认直接展示；工序很长时可在用户消息下方手动收起整轮过程，
+            // 收起后仅保留最终回答、产物与提示。
             // 同一轮里可能有多次工具调用。把它们收拢成一个摘要入口，
             // 失败与运行中的组仍显示摘要，详细命令和日志点开后再看。
             let tool_indices: Vec<usize> = (i..seg_end)
@@ -253,19 +265,79 @@ impl App {
                     }
                 }
             }
-            let show_tool_group = open
-                || tool_group_open
-                || tool_running > 0
-                || tool_failed > 0
-                || tool_interrupted > 0;
             self.output_viewer
                 .begin_document(ui.id().with(("conversation-turn", i)));
+            // 本轮可收起的过程项数：助手过渡文本 + 工具卡片
+            let process_steps = (i..seg_end)
+                .filter(|k| match self.bubbles.get(*k) {
+                    Some(Bubble::Tool(_)) => true,
+                    Some(Bubble::Assistant {
+                        text,
+                        process: true,
+                    }) => !text.trim().is_empty(),
+                    _ => false,
+                })
+                .count();
+            let mut folded = self.process_closed.contains(&i);
+            if process_steps > 0 {
+                ui.add_space(6.0);
+                let label = if folded {
+                    format!("展开过程 · {process_steps} 项")
+                } else {
+                    format!("收起过程 · {process_steps} 项")
+                };
+                let response = ui
+                    .push_id(("process-toggle", i), |ui| {
+                        ui.horizontal(|ui| {
+                            // 用绘制三角代替字形，避免字体缺字显示成方框
+                            let (rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
+                            let c = rect.center();
+                            let caret = if folded {
+                                vec![
+                                    c + Vec2::new(-3.0, -4.5),
+                                    c + Vec2::new(4.0, 0.0),
+                                    c + Vec2::new(-3.0, 4.5),
+                                ]
+                            } else {
+                                vec![
+                                    c + Vec2::new(-4.5, -3.0),
+                                    c + Vec2::new(4.5, -3.0),
+                                    c + Vec2::new(0.0, 4.0),
+                                ]
+                            };
+                            ui.painter()
+                                .add(egui::Shape::convex_polygon(caret, pal.muted, Stroke::NONE));
+                            ui.add(
+                                egui::Label::new(RichText::new(label).size(10.0).color(pal.muted))
+                                    .selectable(false),
+                            );
+                        })
+                        .response
+                    })
+                    .inner
+                    .interact(egui::Sense::click());
+                if response.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if response.clicked() {
+                    folded = !folded;
+                    if folded {
+                        self.process_closed.push(i);
+                    } else {
+                        self.process_closed.retain(|key| *key != i);
+                    }
+                }
+            }
             for k in i..seg_end {
                 if grouped_tools && matches!(self.bubbles.get(k), Some(Bubble::Tool(_))) {
+                    if folded {
+                        continue;
+                    }
                     let Some(first) = tool_group_first else {
                         continue;
                     };
-                    if k != first || !show_tool_group {
+                    if k != first {
                         continue;
                     }
                     let (title, status, status_color) = if let Some(active) = active_tool.as_deref()
@@ -348,7 +420,7 @@ impl App {
                             accent: pal.accent,
                             code_bg: pal.input_bg,
                             stroke: pal.stroke,
-                            size: 14.0,
+                            size: 13.0,
                         };
                         ui.push_id(("artifact", k), |ui| {
                             self.output_viewer.picture(
@@ -362,12 +434,13 @@ impl App {
                     }
                     Bubble::User { .. } => {}
                     Bubble::Assistant { text, process } => {
+                        // 已收起整轮过程时，只跳过过渡语，最终回答仍完整展示
+                        if folded && *process {
+                            continue;
+                        }
                         // 流式请求先创建占位消息；尚无正文时不绘制头像和纵向间距。
                         // 顶部进度栏已经表达等待状态，工具轮询无需留下多行空白头像。
                         if text.trim().is_empty() {
-                            continue;
-                        }
-                        if *process && !open {
                             continue;
                         }
                         ui.add_space(7.0);
@@ -387,7 +460,7 @@ impl App {
                                         accent: pal.accent,
                                         code_bg: pal.input_bg,
                                         stroke: pal.stroke,
-                                        size: 14.0,
+                                        size: 13.0,
                                     };
                                     // 必须改用纵向布局：外层是 horizontal_top，
                                     // 若沿用横向布局，后续段落会并排挤在右侧并被压成竖排单字。
@@ -415,10 +488,7 @@ impl App {
                         });
                     }
                     Bubble::Tool(card) => {
-                        // 失败入口始终可见，不能藏在默认折叠的中间过程中。
-                        if !open
-                            && !matches!(card.status, ToolStatus::Err | ToolStatus::Interrupted)
-                        {
+                        if folded {
                             continue;
                         }
                         ui.add_space(6.0);
@@ -614,7 +684,7 @@ impl App {
                                     accent: pal.accent,
                                     code_bg: pal.input_bg,
                                     stroke: pal.stroke,
-                                    size: 14.0,
+                                    size: 13.0,
                                 };
                                 ui.horizontal_top(|ui| {
                                     ui.add_space(2.0);
@@ -946,6 +1016,7 @@ impl App {
                 }),
                 "tool" => Some(Bubble::Tool(ToolCard {
                     name: m.name.clone(),
+                    purpose: String::new(),
                     detail: String::new(),
                     logs: Vec::new(),
                     status: if m.ok {
@@ -959,13 +1030,17 @@ impl App {
                 _ => None,
             })
             .collect();
-        self.process_open.clear();
         self.tool_groups_open.clear();
+        self.process_closed.clear();
+        self.plan.clear();
         self.completed_stages = [false; 4];
         self.scroll_to_latest = true;
         self.focus_input = true;
         self.stage_notes.clear();
         self.live_log.clear();
+        self.turn_tools = 0;
+        self.turn_failures = 0;
+        self.last_event_at = None;
         self.stage = item.stage.clone();
         self.case_dir = Some(item.dir.clone());
         self.experience_dialog=None;
@@ -1154,7 +1229,7 @@ impl App {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 egui::Frame::NONE
-                    .inner_margin(Margin::symmetric(16, 4))
+                    .inner_margin(Margin::symmetric(10, 4))
                     .show(ui, |ui| {
                         example = self.chat_ui(ui);
                     });
@@ -1233,24 +1308,42 @@ impl App {
                             .truncate(),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(format!("{}:{:02}", elapsed / 60, elapsed % 60))
-                                .size(11.0)
-                                .color(pal.muted),
+                        // 同上：RTL 中 Label 必须左锚点，否则计时会从右边界向外绘制。
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("{}:{:02}", elapsed / 60, elapsed % 60))
+                                    .size(11.0)
+                                    .color(pal.muted),
+                            )
+                            .halign(Align::LEFT),
                         );
                     });
                 });
-                if current.is_some() && !self.live_log.is_empty() {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(&self.live_log)
-                                .monospace()
-                                .size(11.0)
-                                .color(pal.muted),
-                        )
-                        .truncate(),
-                    )
-                    .on_hover_text(&self.live_log);
+                // 第二行只展示最近输出或长时间静默提示；
+                // 步数与失败数已在对话区的工具执行记录中展示，这里不再重复。
+                if self.history_job.is_none() {
+                    let silent = self
+                        .last_event_at
+                        .map(|t| t.elapsed().as_secs())
+                        .unwrap_or(0);
+                    let line = if !self.stopping && silent >= 15 {
+                        // 静默超过 15 秒：明确告知仍在等待，而不是看起来卡死。
+                        format!("已 {silent} 秒无新输出，仍在等待")
+                    } else {
+                        self.live_log.clone()
+                    };
+                    if !line.is_empty() {
+                        let hover = self.live_log.clone();
+                        let label = ui.add(
+                            egui::Label::new(
+                                RichText::new(&line).monospace().size(11.0).color(pal.muted),
+                            )
+                            .truncate(),
+                        );
+                        if !hover.is_empty() {
+                            label.on_hover_text(&hover);
+                        }
+                    }
                 }
             });
     }
@@ -1263,35 +1356,77 @@ impl App {
 
         let mut model_changed = false;
         let mut scope_changed = false;
-        // 模型、过程窗口、执行目录三列并排；窄窗口优先保留操作控件，右侧提示允许截断。
-        let selector_width = (ui.available_width() * 0.25).clamp(110.0, 142.0);
+        // 模型、过程窗口、执行目录三列并排。宽度必须由外层显式分配：
+        // ComboBox 的 truncate 依赖当前 Ui 的可用宽度换行，直接放进横向布局时
+        // 长模型名会把整行乃至父面板一起撑宽，导致卡片与按钮越出窗口。
+        let full_w = ui.available_width();
+        let gap = ui.spacing().item_spacing.x;
+        // 「查看工具窗口」按钮与右侧用量提示预留宽度，剩余空间三等分。
+        let tool_btn_w = if self.preview_state.is_some() { 80.0 } else { 0.0 };
+        // 用量/快捷键文本按实际字号测量后分配宽度：固定 96px 会把 token 数截成省略号。
+        let (input, output, cached, _) = self.usage;
+        let usage = if input + output + cached > 0 {
+            format!("输入 {} · 输出 {}", input + cached, output)
+        } else {
+            "Enter 换行 · Ctrl+Enter 发送".into()
+        };
+        let usage_text_w = ui.fonts(|fonts| {
+            fonts
+                .layout_no_wrap(usage.clone(), egui::FontId::proportional(10.0), pal.muted)
+                .size()
+                .x
+        }) + 4.0;
+        // 上限 42% 面板宽，窗口很窄时仍保留三个下拉框的最小可用空间。
+        let usage_w = usage_text_w
+            .max(96.0)
+            .min((full_w * 0.42).max(96.0));
+        let items = 4.0 + if tool_btn_w > 0.0 { 1.0 } else { 0.0 };
+        let reserved = tool_btn_w + usage_w + gap * (items - 1.0);
+        // 下限取 60：预览窗口按钮出现时，440 宽下三列仍能完整落在一行内；
+        // 再留 1px 余量，避免浮点误差让整行刚好越界。
+        let selector_width = ((full_w - reserved - 1.0) / 3.0).clamp(60.0, 142.0);
+        let combo_h = ui.spacing().interact_size.y;
+        // 用固定宽度包裹下拉框：子 Ui 的 max_rect 宽度即 selector_width，
+        // selected_text 按该宽度截断，三列合计绝不会超过面板宽度。
+        macro_rules! fixed_combo {
+            ($ui:expr, $id:expr, $text:expr, $menu:expr) => {
+                $ui.allocate_ui_with_layout(
+                    Vec2::new(selector_width, combo_h),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.set_width(selector_width);
+                        egui::ComboBox::from_id_salt($id)
+                            .selected_text($text)
+                            .width(selector_width)
+                            .truncate()
+                            .show_ui(ui, $menu);
+                    },
+                );
+            };
+        }
         // 接口获取的模型 + 内置预设，供聊天页与设置页共用
         let model_options = self.model_options();
         ui.horizontal(|ui| {
             // 模型下拉始终可选：切换模型不影响正在运行的任务，
             // 避免 Agent 忙时被整体灰显、被误认为功能不可用。
             if self.cfg.llm.provider == Provider::OpenAi {
-                egui::ComboBox::from_id_salt("chat-model")
-                    .selected_text(self.cfg.llm.active_model())
-                    .width(selector_width)
-                    .truncate()
-                    .show_ui(ui, |ui| {
-                        for model in &model_options {
-                            if ui
-                                .selectable_value(
-                                    &mut self.cfg.llm.model,
-                                    model.clone(),
-                                    model.as_str(),
-                                )
-                                .changed()
-                            {
-                                model_changed = true;
-                            }
+                fixed_combo!(ui, "chat-model", self.cfg.llm.active_model(), |ui: &mut Ui| {
+                    for model in &model_options {
+                        if ui
+                            .selectable_value(
+                                &mut self.cfg.llm.model,
+                                model.clone(),
+                                model.as_str(),
+                            )
+                            .changed()
+                        {
+                            model_changed = true;
                         }
-                    });
+                    }
+                });
             } else {
                 ui.add_sized(
-                    [selector_width, ui.spacing().interact_size.y],
+                    [selector_width, combo_h],
                     egui::Label::new(
                         RichText::new(self.cfg.llm.active_model())
                             .size(11.0)
@@ -1300,22 +1435,20 @@ impl App {
                     .truncate(),
                 );
             }
-            // 与模型控件使用相同作用域层级，保持下拉框边框的纵向位置一致。
-            ui.scope(|ui| {
-                egui::ComboBox::from_id_salt("preview-next")
-                    .selected_text(match self.preview_next {
-                        None => "过程窗口：按设置",
-                        Some(true) => "过程窗口：本次打开",
-                        Some(false) => "过程窗口：本次关闭",
-                    })
-                    .width(selector_width)
-                    .truncate()
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.preview_next, None, "按各工具设置");
-                        ui.selectable_value(&mut self.preview_next, Some(true), "本次打开");
-                        ui.selectable_value(&mut self.preview_next, Some(false), "本次关闭");
-                    });
-            });
+            fixed_combo!(
+                ui,
+                "preview-next",
+                match self.preview_next {
+                    None => "过程窗口：按设置",
+                    Some(true) => "过程窗口：本次打开",
+                    Some(false) => "过程窗口：本次关闭",
+                },
+                |ui: &mut Ui| {
+                    ui.selectable_value(&mut self.preview_next, None, "按各工具设置");
+                    ui.selectable_value(&mut self.preview_next, Some(true), "本次打开");
+                    ui.selectable_value(&mut self.preview_next, Some(false), "本次关闭");
+                }
+            );
             // 执行目录范围：全局固定在案例根目录，工作目录跟随当前案例。
             // 悬停显示真实执行路径，避免只凭文字猜测。
             let scope_tip = match self.cfg.exec_scope {
@@ -1328,15 +1461,15 @@ impl App {
                         format!("尚未创建案例，将在案例根目录执行：{}", self.cfg.workspace)
                     }),
             };
-            ui.add_enabled_ui(!self.busy, |ui| {
-                egui::ComboBox::from_id_salt("exec-scope")
-                    .selected_text(match self.cfg.exec_scope {
+            let scope_resp = ui.add_enabled_ui(!self.busy, |ui| {
+                fixed_combo!(
+                    ui,
+                    "exec-scope",
+                    match self.cfg.exec_scope {
                         ExecScope::Global => "目录：全局",
                         ExecScope::Case => "目录：工作目录",
-                    })
-                    .width(selector_width)
-                    .truncate()
-                    .show_ui(ui, |ui| {
+                    },
+                    |ui: &mut Ui| {
                         if ui
                             .selectable_value(
                                 &mut self.cfg.exec_scope,
@@ -1357,29 +1490,38 @@ impl App {
                         {
                             scope_changed = true;
                         }
-                    })
-                    .response
-                    .on_hover_text(scope_tip);
+                    }
+                );
             });
+            scope_resp.response.on_hover_text(scope_tip);
             if let Some(state) = &self.preview_state {
-                if ui.small_button("查看工具窗口").clicked() {
+                if ui
+                    .add_sized(
+                        [tool_btn_w, combo_h],
+                        egui::Button::new(RichText::new("查看工具窗口").size(11.0)),
+                    )
+                    .on_hover_text("切换到外部工具窗口")
+                    .clicked()
+                {
                     if let Err(error) = crate::preview::focus(state) {
                         self.toast(error.to_string(), true);
                     }
                 }
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let (input, output, cached, _) = self.usage;
-                let usage = if input + output + cached > 0 {
-                    format!("输入 {} · 输出 {}", input + cached, output)
-                } else {
-                    "Enter 换行 · Ctrl+Enter 发送".into()
-                };
-                ui.add(
-                    egui::Label::new(RichText::new(&usage).size(10.0).color(pal.muted)).truncate(),
-                )
-                .on_hover_text(usage);
-            });
+            // 右侧用量/快捷键提示按实测文本宽度分配，必要时才截断。
+            ui.allocate_ui_with_layout(
+                Vec2::new(usage_w, combo_h),
+                Layout::right_to_left(Align::Center),
+                |ui| {
+                    ui.set_width(usage_w);
+                    ui.add(
+                        egui::Label::new(RichText::new(&usage).size(10.0).color(pal.muted))
+                            .halign(Align::LEFT)
+                            .truncate(),
+                    )
+                    .on_hover_text(&usage);
+                },
+            );
         });
         egui::Frame::NONE
             .fill(pal.card)
@@ -1387,7 +1529,9 @@ impl App {
             .corner_radius(10)
             .inner_margin(Margin::symmetric(12, 10))
             .show(ui, |ui| {
-                ui.set_width(ui.available_width());
+                // 卡片宽度直接按进入输入区时的面板宽度锁定（扣除左右各 12px 内边距），
+                // 即使上方某行意外变宽，也不会把卡片和底部按钮带出窗口。
+                ui.set_width((full_w - 24.0).max(0.0));
                 if !self.attachments.is_empty() {
                     let mut remove = None;
                     ScrollArea::horizontal()
@@ -1463,9 +1607,8 @@ impl App {
                         .on_hover_text("添加模型、网格、截图或其他文件；也可拖入窗口")
                         .clicked()
                     {
-                        if let Some(files) = rfd::FileDialog::new().pick_files() {
-                            self.attachments.extend(files);
-                        }
+                        // 对话框在后台线程打开：选择文件时悬浮窗仍可拖动
+                        self.start_pick(ui.ctx(), picker::Target::AttachFiles);
                     }
                     if shot_chip(ui, pal).on_hover_text("粘贴剪贴板截图").clicked() {
                         self.grab_clipboard();
@@ -1557,5 +1700,152 @@ impl App {
         if do_stop {
             self.stop();
         }
+    }
+}
+
+/// 用户附件卡片：类型徽标 + 文件名 + 大小，点击用系统默认程序打开。
+///
+/// 渲染在借用 `&self.bubbles` 的闭包内，只能调用自由函数 `crate::markdown::open_path`。
+fn attachment_card(ui: &mut Ui, path: &std::path::Path, pal: Palette) {
+    let exists = path.is_file();
+    let name = path
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+    // 类型徽标取扩展名，过长时截断到 4 个字符。
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_uppercase())
+        .filter(|e| !e.is_empty())
+        .unwrap_or_else(|| "文件".to_string());
+    let badge_text: String = ext.chars().take(4).collect();
+    let size = if exists {
+        std::fs::metadata(path)
+            .map(|m| human_size(m.len()))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+
+    // 图片附件直接在气泡内显示缩略图，其余类型仍用文件名卡片。
+    // 纹理按路径缓存在 egui 临时数据里，避免每帧重复解码。
+    if exists && crate::media::is_image(path) {
+        if let Some(tex) = attachment_texture(ui, path) {
+            let natural = tex.size_vec2();
+            let max_w = ui.available_width().min(300.0).max(80.0);
+            let scale = (max_w / natural.x).min(180.0 / natural.y).min(1.0);
+            let draw = (natural * scale).max(Vec2::splat(1.0));
+            let resp = ui
+                .add(egui::Image::new(&tex).fit_to_exact_size(draw))
+                .interact(egui::Sense::click());
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if resp
+                .on_hover_text(format!("点击用系统默认程序打开\n{}", path.display()))
+                .clicked()
+            {
+                let _ = crate::markdown::open_path(path);
+            }
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::Label::new(RichText::new(&name).size(10.5).color(pal.muted)).truncate(),
+                )
+                .on_hover_text(&name);
+                if !size.is_empty() {
+                    ui.label(RichText::new(&size).size(9.5).color(pal.muted));
+                }
+            });
+            ui.add_space(4.0);
+            return;
+        }
+    }
+
+    let width = ui.available_width().min(260.0).max(140.0);
+    let resp = egui::Frame::NONE
+        .fill(pal.card)
+        .stroke(Stroke::new(1.0_f32, pal.stroke))
+        .corner_radius(6)
+        .inner_margin(Margin::symmetric(8, 5))
+        .show(ui, |ui| {
+            ui.set_width(width - 16.0);
+            ui.horizontal(|ui| {
+                let (badge, _) =
+                    ui.allocate_exact_size(Vec2::new(30.0, 16.0), egui::Sense::hover());
+                let painter = ui.painter();
+                painter.rect_filled(badge, CornerRadius::same(3), pal.accent);
+                painter.text(
+                    badge.center(),
+                    Align2::CENTER_CENTER,
+                    &badge_text,
+                    FontId::monospace(9.0),
+                    pal.on_accent,
+                );
+                ui.add_space(6.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&name)
+                            .size(11.5)
+                            .color(if exists { pal.text } else { pal.muted }),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(&name);
+                if !size.is_empty() {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(RichText::new(&size).size(9.5).color(pal.muted));
+                    });
+                }
+            });
+        })
+        .response;
+    let resp = resp.interact(egui::Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let tip = if exists {
+        format!("点击用系统默认程序打开\n{}", path.display())
+    } else {
+        format!("文件不存在：{}", path.display())
+    };
+    if resp.on_hover_text(tip).clicked() && exists {
+        let _ = crate::markdown::open_path(path);
+    }
+    ui.add_space(4.0);
+}
+
+/// 读取图片附件并缓存缩略纹理（按路径缓存，避免每帧解码）。
+fn attachment_texture(ui: &mut Ui, path: &std::path::Path) -> Option<egui::TextureHandle> {
+    let ctx = ui.ctx().clone();
+    let key = egui::Id::new(("chat-attachment", path.to_string_lossy().into_owned()));
+    if let Some(texture) = ctx.data_mut(|data| data.get_temp::<egui::TextureHandle>(key)) {
+        return Some(texture);
+    }
+    let image = image::open(path).ok()?.thumbnail(720, 540).to_rgba8();
+    let (width, height) = image.dimensions();
+    let color =
+        egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], image.as_raw());
+    let texture = ctx.load_texture(
+        format!("chat-attachment-{}", path.to_string_lossy()),
+        color,
+        egui::TextureOptions::LINEAR,
+    );
+    ctx.data_mut(|data| data.insert_temp(key, texture.clone()));
+    Some(texture)
+}
+
+/// 人类可读文件大小：B / KB / MB / GB。
+fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut value = bytes as f64;
+    let mut unit = 0usize;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
     }
 }
