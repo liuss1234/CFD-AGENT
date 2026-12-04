@@ -10,7 +10,7 @@ use crate::mcp::McpRegistry;
 use crate::prompt;
 use crate::store;
 use crate::tools::{self, ToolCtx, ToolEv};
-use crate::workflow::Workflow;
+use crate::workflow::{Stage, Workflow};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -347,6 +347,11 @@ impl Agent {
         }
     }
 
+    /// 宿主控制工具是否放行：以求解前置证据为准，而不是模型的主观判断。
+    fn qflux_host_ready(&self) -> bool {
+        qflux_host_allowed(&self.wf, has_qflux_project(&qflux_case_root(&self.cfg, &self.wf)))
+    }
+
     /// 控制前核验宿主；只在真实注册后放行，进程启动成功不等于监听就绪。
     #[cfg(test)]
     fn ensure_qflux_host(&mut self, tool: &str) -> anyhow::Result<()> {
@@ -664,8 +669,19 @@ impl Agent {
             }
             // 每轮独立开一条助手气泡：UI 才能在工具介入时把该轮文本标记为「中间过程」
             let _ = self.ev.send(AgentEv::AssistantStart);
+            // 宿主控制工具按阶段白名单下发：未具备求解前置证据时既不告诉模型有这些工具，
+            // 也会在调用入口直接拒绝，避免会话一开始（几何建模、网格划分）就拉起 QFLUX。
+            let host_ready = self.qflux_host_ready();
             let mut tools = tools::defs();
-            tools.extend(self.mcp.defs());
+            if !host_ready {
+                tools.retain(|tool| !crate::workflow_config::is_host_control_tool(&tool.name));
+            }
+            tools.extend(
+                self.mcp
+                    .defs()
+                    .into_iter()
+                    .filter(|tool| host_ready || !crate::workflow_config::is_host_control_tool(&tool.name)),
+            );
             let ev_tx = self.ev.clone();
             let mut streamed = String::new();
 
@@ -817,6 +833,26 @@ impl Agent {
                 }
                 // purpose 只用于界面展示，执行前剥离，避免传给普通工具或外部 MCP 服务器
                 let exec_args = strip_purpose(&call.arguments);
+
+                // 宿主控制硬门禁（代码层白名单）：必须放在 advance_tool 之前，
+                // 否则这次调用会先把阶段推进到求解计算，门禁就被自己绕过了。
+                if crate::workflow_config::is_host_control_tool(&call.name) && !self.qflux_host_ready() {
+                    let content = format!(
+                        "未执行：当前尚未进入求解计算，不能调用宿主工具 {}。几何建模、网格划分阶段不拉起 QFLUX 宿主；请先完成网格并通过产物校验。若确需操作已有工程，请把 .qfx 工程放到 03_project 后重试。",
+                        call.name
+                    );
+                    last_tool_ok = Some(false);
+                    let _ = self.ev.send(AgentEv::ToolEnd {
+                        name: call.name.clone(),
+                        ok: false,
+                        summary: "未进入求解计算，宿主工具已拒绝".into(),
+                    });
+                    self.history.push(Msg::tool(call, content));
+                    // 同批后续调用一律不执行：模型若改走后台 python 等替代路径，
+                    // 就绕过了 GUI 求解约束，因此直接收紧到本批结束。
+                    abort_from = Some((idx + 1, "宿主工具未放行，本批后续操作未执行"));
+                    break;
+                }
 
                 // 原生 MCP 与普通绘图脚本共用后处理阶段，不再依赖命令名恰好匹配内置 CLI。
                 if crate::progress::post_tool(&call.name, &call.arguments) {
@@ -1546,6 +1582,60 @@ fn qflux_requires_host(name: &str) -> bool {
         | "mcp__qflux-mcp__run_qfx_python" | "mcp__qflux-mcp__reset_qfx_python_context")
 }
 
+/// 宿主控制工具的阶段白名单：满足任一条件才允许拉起/绑定 QFLUX。
+/// 1) 本会话网格已完成（下一步前处理必须用 GUI）；
+/// 2) 工作流已推进到前处理及之后；
+/// 3) 案例目录中已存在 QFLUX 工程（续算或打开已有工程）。
+///
+/// 新建任务在几何建模、网格划分阶段不满足以上任何一条，宿主工具因此既不
+/// 下发给模型，也会在调用入口被拒绝。
+fn qflux_host_allowed(wf: &Workflow, has_project: bool) -> bool {
+    wf.mesh_done
+        || matches!(wf.stage, Stage::Preprocess | Stage::Partition | Stage::Solve | Stage::Post | Stage::Done)
+        || has_project
+}
+
+/// 案例目录（未建立案例时回退到工作目录），用于探测已有工程。
+fn qflux_case_root(cfg: &Config, wf: &Workflow) -> PathBuf {
+    let case = wf.case_dir.trim();
+    if case.is_empty() {
+        PathBuf::from(&cfg.workspace)
+    } else {
+        PathBuf::from(case)
+    }
+}
+
+/// 案例目录中是否已有 QFLUX 工程：03_project 下的 .qfx，或 core/case/*.memory。
+/// 只扫描 03_project 且限制 4 层，避免大案例目录拖慢每轮工具下发。
+fn has_qflux_project(root: &Path) -> bool {
+    fn scan(dir: &Path, depth: u8) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if scan(&path, depth - 1) {
+                    return true;
+                }
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            let name = name.to_lowercase();
+            if name.ends_with(".qfx") || name.ends_with(".memory") {
+                return true;
+            }
+        }
+        false
+    }
+    scan(&root.join("03_project"), 4)
+}
+
 /// 从真实 JSON 对象取宿主 ID；拒绝说明文本里出现 host_id 就算注册成功。
 /// 按已验证的宿主 ID 查 PID，不按窗口标题猜测目标。
 fn qflux_host_pid(content: &str, target: &str) -> Option<u32> {
@@ -2261,6 +2351,38 @@ for line in sys.stdin:
 
         server.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 宿主门禁：空闲新建任务、几何建模、网格划分阶段一律不放行；
+    /// 网格完成、阶段推进到前处理、或已有工程时才允许控制宿主。
+    #[test]
+    fn host_control_requires_solve_evidence() {
+        let mut wf = Workflow::default();
+        assert!(!qflux_host_allowed(&wf, false), "空闲的新建任务不得拉起宿主");
+        wf.stage = Stage::Geometry;
+        assert!(!qflux_host_allowed(&wf, false), "几何建模阶段不得拉起宿主");
+        wf.stage = Stage::Mesh;
+        assert!(!qflux_host_allowed(&wf, false), "网格划分阶段不得拉起宿主");
+        wf.mesh_done = true;
+        assert!(qflux_host_allowed(&wf, false), "网格完成后前处理必须使用 GUI");
+        let mut wf = Workflow::default();
+        assert!(qflux_host_allowed(&wf, true), "已有 .qfx 工程时允许打开/续算");
+        wf.stage = Stage::Solve;
+        assert!(qflux_host_allowed(&wf, false), "已进入求解后保持放行");
+    }
+
+    /// 工程探测只看 03_project，工作目录里的同名文件不得误放行宿主工具。
+    #[test]
+    fn existing_project_probe_requires_03_project() {
+        let root = std::env::temp_dir().join(format!("qflux-project-probe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("03_project")).unwrap();
+        std::fs::write(root.join("03_project/readme.txt"), "no project").unwrap();
+        std::fs::write(root.join("root.qfx"), "synthetic").unwrap();
+        assert!(!has_qflux_project(&root), "缺少 03_project 内的工程文件时不得放行");
+        std::fs::write(root.join("03_project/case.qfx"), "synthetic").unwrap();
+        assert!(has_qflux_project(&root));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {

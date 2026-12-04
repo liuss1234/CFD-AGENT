@@ -539,12 +539,12 @@ pub(crate) fn advance_tool(wf: &mut Workflow, tool: &str, arguments: &str) -> bo
     let stage = match name.as_str() {
         "run_geometry" => Some(Stage::Geometry),
         "run_mesh" => Some(Stage::Mesh),
-        "qflux_run" | "qflux_execute" => Some(Stage::Solve),
         // 通用命令按命令行内容识别几何、网格、求解或结果目录
         "run_command" => infer_stage(&args, &[]),
-        _ if name.contains("run_qfx_python") || name.contains("qflux") || name.contains("qcore") => {
-            Some(Stage::Solve)
-        }
+        // 只有真正发起 QFLUX 计算的调用才代表进入求解环节。
+        // 宿主绑定、宿主查询、API 列表等只读/控制工具不得推进阶段，
+        // 否则宽泛的 contains("qflux") 会让门禁被自己的调用绕过。
+        _ if is_qflux_compute_tool(&name) => Some(Stage::Solve),
         _ => None,
     };
     match stage {
@@ -554,4 +554,32 @@ pub(crate) fn advance_tool(wf: &mut Workflow, tool: &str, arguments: &str) -> bo
         }
         _ => false,
     }
+}
+
+/// 会拉起、绑定或直接操作 QFLUX 宿主的工具白名单（精确匹配工具名或 `...__<名称>` 后缀）。
+///
+/// 该清单是代码层门禁的唯一判定依据：几何建模、网格划分阶段既不下发这些工具，
+/// 也会在调用入口直接拒绝。`list_qflux_hosts` 等只读查询不在其中，不会被拦截。
+pub(crate) const HOST_CONTROL_TOOLS: [&str; 5] = [
+    "select_qflux_host",
+    "get_qflux_host_info",
+    "run_qfx_python",
+    "reset_qfx_python_context",
+    "qflux_execute",
+];
+
+/// 判断工具是否属于宿主控制白名单；兼容 MCP 前缀（如 `mcp__qflux-mcp__select_qflux_host`）。
+pub(crate) fn is_host_control_tool(name: &str) -> bool {
+    let name = name.trim().to_lowercase();
+    HOST_CONTROL_TOOLS
+        .iter()
+        .any(|tool| name == *tool || name.ends_with(&format!("__{tool}")))
+}
+
+/// 判断工具是否真正发起 QFLUX 计算（决定是否把阶段推进到求解）。
+fn is_qflux_compute_tool(name: &str) -> bool {
+    ["qflux_execute", "qflux_run", "run_qfx_python"]
+        .iter()
+        .any(|tool| name == *tool || name.ends_with(&format!("__{tool}")))
+        || name.contains("qcore")
 }

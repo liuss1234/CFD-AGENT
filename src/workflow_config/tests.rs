@@ -339,9 +339,49 @@ fn advance_tool_moves_forward_without_going_back() {
     assert_eq!(wf.stage, Stage::Solve);
 }
 
+/// 宿主绑定、宿主查询与只读列表不代表进入求解计算；
+/// 让这些调用推进阶段会让宿主门禁被自己的调用绕过。
 #[test]
-fn advance_tool_recognizes_workspace_directories() {
+fn host_binding_and_listing_tools_do_not_advance_stage() {
     let mut wf = Workflow::default();
+    for tool in [
+        "mcp__qflux-mcp__list_qflux_hosts",
+        "mcp__qflux-mcp__select_qflux_host",
+        "mcp__qflux-mcp__get_qflux_host_info",
+        "mcp__qflux-mcp__reset_qfx_python_context",
+    ] {
+        assert!(!advance_tool(&mut wf, tool, "{}"), "{tool} 不得推进阶段");
+        assert_eq!(wf.stage, Stage::Idle, "{tool} 后阶段应保持空闲");
+    }
+    assert!(advance_tool(&mut wf, "mcp__qflux-mcp__run_qfx_python", "{}"));
+    assert_eq!(wf.stage, Stage::Solve);
+}
+
+/// 宿主控制白名单必须是精确匹配，不能因为名字里带 qflux 就误判。
+#[test]
+fn host_control_whitelist_matches_exact_names_only() {
+    for tool in [
+        "qflux_execute",
+        "mcp__qflux-mcp__select_qflux_host",
+        "mcp__qflux-mcp__get_qflux_host_info",
+        "mcp__qflux-mcp__run_qfx_python",
+        "mcp__qflux-mcp__reset_qfx_python_context",
+    ] {
+        assert!(is_host_control_tool(tool), "{tool} 应属于宿主控制工具");
+    }
+    for tool in [
+        "list_qflux_hosts",
+        "mcp__qflux-mcp__list_qflux_hosts",
+        "mcp__qflux-mcp__list_qfx_api_modules",
+        "run_qfx_python_extra",
+        "qflux_validate",
+    ] {
+        assert!(!is_host_control_tool(tool), "{tool} 不应被拦截");
+    }
+}
+
+#[test]
+fn advance_tool_recognizes_workspace_directories() {    let mut wf = Workflow::default();
     assert!(advance_tool(&mut wf, "run_command", r#"{"command":["python","01_geometry/wing.py"]}"#));
     assert_eq!(wf.stage, Stage::Geometry);
     assert!(advance_tool(&mut wf, "run_command", r#"{"command":["python","02_mesh/build.py"]}"#));
