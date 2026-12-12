@@ -6,6 +6,7 @@
 
 mod adapters;
 mod agent;
+mod team;
 mod builtin_skill;
 mod case_history;
 mod config;

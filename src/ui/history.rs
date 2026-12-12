@@ -117,6 +117,7 @@ impl App {
             self.preview_state = None;
             self.turn_started = None;
             self.usage = (0, 0, 0, 0);
+            self.turn_budget = None;
         }
     }
 

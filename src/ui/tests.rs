@@ -66,6 +66,7 @@ pub(super) fn fixture() -> (App, Receiver<AgentCmd>, Sender<AgentEv>) {
         history_open: None,
         history_msgs: Vec::new(),
         usage: (0, 0, 0, 0),
+        turn_budget: None,
     };
     (app, cmd_rx, ev_tx)
 }

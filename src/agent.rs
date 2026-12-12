@@ -74,6 +74,7 @@ pub enum AgentEv {
         output: u64,
         cached: u64,
         ctx_chars: usize,
+        budget: Option<String>,
     },
     /// 工具开始执行
     ToolStart {
@@ -568,6 +569,7 @@ impl Agent {
 
         let _ = self.ev.send(AgentEv::Busy(true));
 
+        let mut team = crate::team::Turn::new(&self.cfg.team);
         let mut rounds = 0usize;
         // 连续重复调用检测：同名同参出现 3 次即判定空转
         let mut last_sig = String::new();
@@ -580,14 +582,30 @@ impl Agent {
             let _ = self.ev.send(AgentEv::AssistantStart);
             let mut tools = tools::defs();
             tools.extend(self.mcp.defs());
+            if team.available() {
+                tools.push(crate::team::definition());
+            }
+            let before = team.used();
+            let limit = match team.reserve(&self.history, &tools, false) {
+                Ok(limit) => limit,
+                Err(reason) => {
+                    let text = format!("已暂停，{reason}。已保留工具执行记录，请检查成果或调整协作预算。");
+                    self.history.push(Msg::assistant(text.clone()));
+                    final_text = Some(text.clone());
+                    terminal_error = true;
+                    let _ = self.ev.send(AgentEv::Delta(text));
+                    break;
+                }
+            };
             let ev_tx = self.ev.clone();
             let mut streamed = String::new();
 
-            let out = llm::chat_with_cancel(
+            let out = llm::chat_limited(
                 &self.cfg.llm,
                 &self.history,
                 &tools,
                 &self.cancel,
+                limit,
                 &mut |delta| {
                     streamed.push_str(delta);
                     let _ = ev_tx.send(AgentEv::Delta(delta.to_string()));
@@ -617,6 +635,7 @@ impl Agent {
             };
 
             // 累计用量并通报界面（服务端不返回 usage 时保持原值）
+            team.settle(before, &out);
             self.usage_in += out.usage.input;
             self.usage_out += out.usage.output;
             self.usage_cached += out.usage.cached;
@@ -636,7 +655,17 @@ impl Agent {
                 output: self.usage_out,
                 cached: self.usage_cached,
                 ctx_chars,
+                budget: team.meter(),
             });
+
+            if limit.is_some() && out.truncated {
+                let message = "模型输出达到长度上限，已暂停，未执行本次响应中的工具。".to_string();
+                self.history.push(Msg::assistant(message.clone()));
+                terminal_error = true;
+                final_text = Some(message.clone());
+                let _ = self.ev.send(AgentEv::Error(message));
+                break;
+            }
 
             if out.tool_calls.is_empty() {
                 let content = if out.content.trim().is_empty() {
@@ -726,7 +755,22 @@ impl Agent {
                 // 单个工具 panic 隔离：转成错误结果继续跑，不能让整个 Agent 线程退出
                 let mut live_target_failed = false;
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    if call.name.starts_with("mcp__") || call.name == "qflux_execute" {
+                    if call.name == crate::team::TOOL {
+                        let mut usage = llm::Usage::default();
+                        let reply = team.delegate(&self.cfg.llm, &call.arguments, &self.cancel, &mut usage);
+                        self.usage_in += usage.input;
+                        self.usage_out += usage.output;
+                        self.usage_cached += usage.cached;
+                        let _ = self.ev.send(AgentEv::Usage {
+                            input: self.usage_in, output: self.usage_out,
+                            cached: self.usage_cached, ctx_chars,
+                            budget: team.meter(),
+                        });
+                        match reply {
+                            Ok(content) => tools::ToolOut { ok: true, content },
+                            Err(e) => tools::ToolOut { ok: false, content: format!("派单失败：{e}") },
+                        }
+                    } else if call.name.starts_with("mcp__") || call.name == "qflux_execute" {
                         let native_live = call.name == "qflux_execute";
                         let mcp_name = if native_live { "mcp__qflux-mcp__run_qfx_python" } else { &call.name };
                         let mcp_args = if native_live {
@@ -835,7 +879,9 @@ impl Agent {
                     content: sanitize_tool_output(&result.content),
                 };
 
-                last_tool_ok = Some(result.ok);
+                if call.name != crate::team::TOOL {
+                    last_tool_ok = Some(result.ok);
+                }
                 if experience::simulation_action(&call.name,&call.arguments) {
                     experience_records.push(experience::observation(&self.cfg,experience_records.len()+1,&call.name,result.ok,&result.content));
                 }
@@ -1213,14 +1259,14 @@ const HISTORY_KEEP_MIN: usize = 8;
 const HISTORY_TOOL_CHARS: usize = 1200;
 
 /// 粗略估算 token：ASCII 约 4 字节/token，中文约 1 字/token
-fn estimate_tokens(text: &str) -> usize {
+pub(crate) fn estimate_tokens(text: &str) -> usize {
     let ascii = text.bytes().filter(|b| *b < 0x80).count();
     let non_ascii = text.len() - ascii;
     ascii / 4 + non_ascii / 3 + 1
 }
 
 /// 单条消息的 token 估算；图片按 800 token/张计
-fn msg_tokens(m: &Msg) -> usize {
+pub(crate) fn msg_tokens(m: &Msg) -> usize {
     let content = m.content.as_deref().map(estimate_tokens).unwrap_or(0);
     let calls: usize = m
         .tool_calls
@@ -1464,6 +1510,7 @@ fn find_host_command(root: &str) -> Option<(PathBuf, Vec<String>)> {
 fn summarize_call(call: &llm::ToolCall) -> String {
     let args: serde_json::Value = serde_json::from_str(&call.arguments).unwrap_or_default();
     match call.name.as_str() {
+        crate::team::TOOL => format!("派单给 {} 专家", args["role"].as_str().unwrap_or("未知")),
         "configure" => {
             let keys: Vec<String> = args
                 .as_object()
@@ -1807,6 +1854,15 @@ for line in sys.stdin:
     /// 端到端：本地模拟 OpenAI 兼容 SSE 服务，验证流式解析、工具调用与文件落盘
     #[test]
     fn end_to_end_with_mock_llm() {
+        run_mock_case(false);
+    }
+
+    #[test]
+    fn isolated_expert_then_engineering_tools() {
+        run_mock_case(true);
+    }
+
+    fn run_mock_case(collaborate: bool) {
         use crate::config::{Config, Provider};
         use std::io::{Read, Write};
         use std::net::TcpListener;
@@ -1817,7 +1873,7 @@ for line in sys.stdin:
         listener.set_nonblocking(true).unwrap();
 
         let server = std::thread::spawn(move || {
-            for round in 0..2 {
+            for round in 0..if collaborate { 4 } else { 2 } {
                 // 模拟服务自身也要有截止时间，避免请求提前结束后 server.join 永久等待。
                 // 30 秒覆盖 reqwest Client 首次初始化（Windows TLS/证书加载）的延迟。
                 let accept_deadline = Instant::now() + Duration::from_secs(30);
@@ -1871,11 +1927,27 @@ for line in sys.stdin:
                 let request_json: serde_json::Value =
                     serde_json::from_slice(&buf[request_end + 4..]).expect("mock 请求 JSON 不完整");
                 assert_eq!(request_json["model"], "mock");
-                assert_eq!(
-                    request_json["messages"].as_array().unwrap().len(),
-                    if round == 0 { 2 } else { 5 }
-                );
-                let body = if round == 0 {
+                let messages = request_json["messages"].as_array().unwrap();
+                let can_delegate = request_json["tools"].as_array().is_some_and(|defs|
+                    defs.iter().any(|d| d["function"]["name"] == "delegate_task"));
+                assert_eq!(can_delegate, collaborate && round == 0);
+                assert_eq!(request_json["max_tokens"].is_number(), collaborate);
+                let body = if collaborate && round == 0 {
+                    let call = serde_json::json!({"index":0,"id":"d1","function":{
+                        "name":"delegate_task","arguments":r#"{"role":"geometry","task":"只写注释"}"#}});
+                    format!("data: {}\n\ndata: [DONE]\n\n", serde_json::json!({"choices":[{"delta":{"tool_calls":[call]}}]}))
+                } else if collaborate && round == 1 {
+                    assert_eq!(messages.len(), 2);
+                    assert_eq!(messages[1]["content"], "只写注释");
+                    assert!(request_json.get("tools").is_none());
+                    assert_eq!(request_json["max_tokens"], 1536);
+                    format!("data: {}\n\ndata: [DONE]\n\n", serde_json::json!({"choices":[{"delta":{"content":"# mock geometry"}}],
+                        "usage":{"prompt_tokens":50,"completion_tokens":5}}))
+                } else if round == if collaborate { 2 } else { 0 } {
+                    assert_eq!(messages.len(), if collaborate {4} else {2});
+                    if collaborate {
+                        assert!(messages[3]["content"].as_str().unwrap().contains("# mock geometry"));
+                    }
                     // 同一分片内的两个工具调用
                     concat!(
                         "data: {\"choices\":[{\"delta\":{\"tool_calls\":[",
@@ -1883,13 +1955,14 @@ for line in sys.stdin:
                         "{\"index\":1,\"id\":\"c2\",\"function\":{\"name\":\"write_file\",\"arguments\":\"{\\\"path\\\":\\\"geo.py\\\",\\\"content\\\":\\\"# mock geometry\\\"}\"}}",
                         "]}}]}\n\n",
                         "data: [DONE]\n\n"
-                    )
+                    ).to_string()
                 } else {
+                    assert_eq!(messages.len(), if collaborate {7} else {5});
                     concat!(
                         "data: {\"choices\":[{\"delta\":{\"content\":\"已创建案例\"}}]}\n\n",
                         "data: {\"choices\":[{\"delta\":{\"content\":\"并写入脚本。\"}}]}\n\n",
                         "data: [DONE]\n\n"
-                    )
+                    ).to_string()
                 };
                 // 模拟响应提供明确长度，避免 Windows 并发回归时依赖 socket 关闭判定正文结束。
                 stream.write_all(format!(
@@ -1907,6 +1980,9 @@ for line in sys.stdin:
             std::env::temp_dir().join(format!("qfa-e2e-{}-{port}-{nonce}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut cfg = Config::default();
+        cfg.team.enabled = collaborate;
+        cfg.team.tokens = 500_000;
+        cfg.team.calls = 4;
         cfg.llm.provider = Provider::OpenAi; // 测试用 mock 走 OpenAI 兼容协议
         cfg.workspace = dir.to_string_lossy().to_string();
         cfg.llm.base_url = format!("http://127.0.0.1:{port}/v1");

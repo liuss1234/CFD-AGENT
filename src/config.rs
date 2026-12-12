@@ -329,6 +329,7 @@ impl ExecScope {
 #[serde(default)]
 pub struct Config {
     pub llm: LlmConfig,
+    pub team: crate::team::Settings,
     pub geometry: ToolPaths,
     pub mesh: ToolPaths,
     pub qflux: QFluxConfig,
@@ -387,6 +388,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             llm: LlmConfig::default(),
+            team: Default::default(),
             geometry: ToolPaths::geometry_default(),
             mesh: ToolPaths::mesh_default(),
             qflux: QFluxConfig::default(),

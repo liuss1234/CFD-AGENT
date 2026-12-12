@@ -128,6 +128,7 @@ pub struct ChatOut {
     pub tool_calls: Vec<ToolCall>,
     /// 本轮用量
     pub usage: Usage,
+    pub truncated: bool,
 }
 
 /// 按配置分发到具体后端
@@ -148,9 +149,20 @@ pub fn chat_with_cancel(
     cancel: &AtomicBool,
     on_delta: &mut dyn FnMut(&str),
 ) -> Result<ChatOut> {
+    chat_limited(cfg, msgs, tools, cancel, None, on_delta)
+}
+
+pub fn chat_limited(
+    cfg: &LlmConfig,
+    msgs: &[Msg],
+    tools: &[ToolDef],
+    cancel: &AtomicBool,
+    output_limit: Option<u64>,
+    on_delta: &mut dyn FnMut(&str),
+) -> Result<ChatOut> {
     match cfg.provider {
-        Provider::OpenAi => openai::chat(cfg, msgs, tools, cancel, on_delta),
-        Provider::Ollama => ollama::chat(cfg, msgs, tools, cancel, on_delta),
+        Provider::OpenAi => openai::chat(cfg, msgs, tools, cancel, output_limit, on_delta),
+        Provider::Ollama => ollama::chat(cfg, msgs, tools, cancel, output_limit, on_delta),
     }
 }
 

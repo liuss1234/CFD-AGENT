@@ -20,6 +20,7 @@ pub fn chat(
     msgs: &[Msg],
     tools: &[ToolDef],
     cancel: &AtomicBool,
+    output_limit: Option<u64>,
     on_delta: &mut dyn FnMut(&str),
 ) -> Result<ChatOut> {
     let base = cfg.ollama_base_url.trim().trim_end_matches('/');
@@ -37,6 +38,9 @@ pub fn chat(
         "stream": true,
         "options": { "temperature": cfg.temperature },
     });
+    if let Some(limit) = output_limit {
+        body["options"]["num_predict"] = json!(limit);
+    }
     if !tools.is_empty() {
         body["tools"] = Value::Array(tools.iter().map(tool_json).collect());
     }
@@ -48,6 +52,8 @@ pub fn chat(
         .context("创建 HTTP 客户端失败")?;
 
     let request = client.post(&url).json(&body);
+    let mut truncated = false;
+    let mut usage = super::Usage::default();
     let mut content = String::new();
     let mut calls: Vec<ToolCall> = Vec::new();
 
@@ -96,6 +102,9 @@ pub fn chat(
                 }
             }
             if v.get("done").and_then(|d| d.as_bool()).unwrap_or(false) {
+                truncated = v["done_reason"] == "length";
+                usage.input = v["prompt_eval_count"].as_u64().unwrap_or_default();
+                usage.output = v["eval_count"].as_u64().unwrap_or_default();
                 return Ok(false);
             }
             Ok(true)
@@ -105,7 +114,8 @@ pub fn chat(
     Ok(ChatOut {
         content,
         tool_calls: calls,
-        usage: Default::default(),
+        truncated,
+        usage,
     })
 }
 

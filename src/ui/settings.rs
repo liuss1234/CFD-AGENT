@@ -134,6 +134,19 @@ impl App {
                             RichText::new("对话区展示中间过程").size(11.0),
                         );
 
+                        section(ui, "多智能体 · V0.2", pal);
+                        let team = &mut self.draft.team;
+                        ui.checkbox(&mut team.enabled, "按需派单，每轮最多一位专家");
+                        if team.enabled {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("每轮模型调用上限");
+                                ui.add(egui::DragValue::new(&mut team.calls).range(3..=300));
+                                ui.label("Token 预算");
+                                ui.add(egui::DragValue::new(&mut team.tokens).range(1000..=2_000_000).speed(500));
+                            });
+                            ui.small("主控与专家共享预算，含缓存输入。请求前估算，实际用量可能超出。专家只交付草稿。");
+                        }
+
                         section(ui, "AI 引擎", pal);
                         ui.horizontal(|ui| {
                             ui.radio_value(

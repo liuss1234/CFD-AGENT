@@ -26,6 +26,7 @@ pub fn chat(
     msgs: &[Msg],
     tools: &[ToolDef],
     cancel: &AtomicBool,
+    output_limit: Option<u64>,
     on_delta: &mut dyn FnMut(&str),
 ) -> Result<ChatOut> {
     let base = cfg.base_url.trim().trim_end_matches('/');
@@ -45,6 +46,9 @@ pub fn chat(
         // 要求服务端在流末尾附带 usage；不支持的实现会自动忽略
         "stream_options": { "include_usage": true },
     });
+    if let Some(limit) = output_limit {
+        body["max_tokens"] = json!(limit);
+    }
     if !tools.is_empty() {
         body["tools"] = Value::Array(tools.iter().map(tool_json).collect());
     }
@@ -70,7 +74,7 @@ pub fn chat(
             Ok(out) => return Ok(out),
             Err(e) => {
                 // 非瞬时错误、或已流出文本时不重试
-                if attempt == 1 || emitted > 0 || !is_transient(&e) {
+                if output_limit.is_some() || attempt == 1 || emitted > 0 || !is_transient(&e) {
                     return Err(e);
                 }
                 last_err = Some(e);
@@ -170,6 +174,7 @@ fn request_once(
     }
     let mut content = String::new();
     let mut calls: Vec<ToolCall> = Vec::new();
+    let mut truncated = false;
     let mut usage = Usage::default();
 
     super::transport::lines(
@@ -205,6 +210,7 @@ fn request_once(
                 return Ok(true);
             };
 
+            truncated |= choice["finish_reason"] == "length";
             if let Some(delta) = choice.get("delta") {
                 if let Some(t) = delta.get("content").and_then(|x| x.as_str()) {
                     if !t.is_empty() {
@@ -255,6 +261,7 @@ fn request_once(
     Ok(ChatOut {
         content,
         tool_calls: final_calls,
+        truncated,
         usage,
     })
 }

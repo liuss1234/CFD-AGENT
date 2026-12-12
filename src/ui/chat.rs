@@ -1376,9 +1376,12 @@ impl App {
                     "Enter 换行 · Ctrl+Enter 发送".into()
                 };
                 ui.add(
-                    egui::Label::new(RichText::new(&usage).size(10.0).color(pal.muted)).truncate(),
+                    egui::Label::new(RichText::new(self.turn_budget.as_ref().unwrap_or(&usage)).size(10.0).color(pal.muted)).truncate(),
                 )
-                .on_hover_text(usage);
+                .on_hover_text(match &self.turn_budget {
+                    Some(budget) => format!("本轮 {budget}（含估算）\n会话统计 · {usage}"),
+                    None => usage,
+                });
             });
         });
         egui::Frame::NONE
