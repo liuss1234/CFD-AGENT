@@ -584,6 +584,7 @@ impl Agent {
             tools.extend(self.mcp.defs());
             if team.available() {
                 tools.push(crate::team::definition(self.cfg.team.run_scripts));
+                tools.extend(team.batch_definition());
             }
             let before = team.used();
             let limit = match team.reserve(&self.history, &tools, false) {
@@ -755,7 +756,7 @@ impl Agent {
                 // 单个工具 panic 隔离：转成错误结果继续跑，不能让整个 Agent 线程退出
                 let mut live_target_failed = false;
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    if call.name == crate::team::TOOL {
+                    if matches!(call.name.as_str(), crate::team::TOOL | crate::team::BATCH) {
                         let mut usage = llm::Usage::default();
                         let mut cfg = self.cfg.clone();
                         if let Some(visible) = preview {
@@ -768,7 +769,7 @@ impl Agent {
                             cancel: &self.cancel,
                             emit: &mut emit,
                         };
-                        let reply = team.delegate(&mut ctx, &call.arguments, &mut usage);
+                        let reply = team.delegate(&mut ctx, &call.name, &call.arguments, &mut usage);
                         self.usage_in += usage.input;
                         self.usage_out += usage.output;
                         self.usage_cached += usage.cached;
@@ -890,7 +891,7 @@ impl Agent {
                     content: sanitize_tool_output(&result.content),
                 };
 
-                let receipt = if call.name == crate::team::TOOL {
+                let receipt = if matches!(call.name.as_str(), crate::team::TOOL | crate::team::BATCH) {
                     serde_json::from_str(&result.content).unwrap_or(serde_json::Value::Null)
                 } else {
                     serde_json::Value::Null
@@ -898,6 +899,14 @@ impl Agent {
                 let executed = receipt["tool"].as_str().unwrap_or(&call.name);
                 if executed != crate::team::TOOL || !result.ok {
                     last_tool_ok = Some(result.ok);
+                }
+                if let Some(items) = receipt["results"].as_array() {
+                    for item in items {
+                        if let Some(tool) = item["tool"].as_str() {
+                            experience_records.push(experience::observation(&self.cfg, experience_records.len()+1, tool,
+                                item["verified"] == true, &item.to_string()));
+                        }
+                    }
                 }
                 if experience::simulation_action(executed,&call.arguments) {
                     experience_records.push(experience::observation(&self.cfg,experience_records.len()+1,executed,result.ok,&result.content));
@@ -1528,6 +1537,7 @@ fn find_host_command(root: &str) -> Option<(PathBuf, Vec<String>)> {
 fn summarize_call(call: &llm::ToolCall) -> String {
     let args: serde_json::Value = serde_json::from_str(&call.arguments).unwrap_or_default();
     match call.name.as_str() {
+        crate::team::BATCH => format!("批量派单 · {} 项", args["tasks"].as_array().map_or(0, Vec::len)),
         crate::team::TOOL => format!("派单给 {} 专家", args["role"].as_str().unwrap_or("未知")),
         "configure" => {
             let keys: Vec<String> = args
@@ -1872,20 +1882,30 @@ for line in sys.stdin:
     /// 端到端：本地模拟 OpenAI 兼容 SSE 服务，验证流式解析、工具调用与文件落盘
     #[test]
     fn end_to_end_with_mock_llm() {
-        run_mock_case(false, false);
+        run_mock_case(MockMode::Single);
     }
 
     #[test]
     fn isolated_expert_then_engineering_tools() {
-        run_mock_case(true, false);
+        run_mock_case(MockMode::Advice);
     }
 
     #[test]
     fn direct_delivery_never_echoes_script_to_main_model() {
-        run_mock_case(true, true);
+        run_mock_case(MockMode::Save);
     }
 
-    fn run_mock_case(collaborate: bool, direct: bool) {
+    #[test]
+    fn batch_through_main_agent_and_mock_http() {
+        run_mock_case(MockMode::Batch);
+    }
+
+    enum MockMode { Single, Advice, Save, Batch }
+
+    fn run_mock_case(mode: MockMode) {
+        let collaborate = !matches!(mode, MockMode::Single);
+        let direct = matches!(mode, MockMode::Save | MockMode::Batch);
+        let batch = matches!(mode, MockMode::Batch);
         use crate::config::{Config, Provider};
         use std::io::{Read, Write};
         use std::net::TcpListener;
@@ -1896,7 +1916,7 @@ for line in sys.stdin:
         listener.set_nonblocking(true).unwrap();
 
         let server = std::thread::spawn(move || {
-            for round in 0..if direct { 3 } else if collaborate { 4 } else { 2 } {
+            for round in 0..if direct && !batch { 3 } else if collaborate { 4 } else { 2 } {
                 // 模拟服务自身也要有截止时间，避免请求提前结束后 server.join 永久等待。
                 // 30 秒覆盖 reqwest Client 首次初始化（Windows TLS/证书加载）的延迟。
                 let accept_deadline = Instant::now() + Duration::from_secs(30);
@@ -1955,8 +1975,20 @@ for line in sys.stdin:
                     defs.iter().any(|d| d["function"]["name"] == "delegate_task"));
                 assert_eq!(can_delegate, collaborate && round == 0);
                 assert_eq!(request_json["max_tokens"].is_number(), collaborate);
-                let body = if direct && round < 2 {
-                    let calls = if round == 0 {
+                let can_batch = request_json["tools"].as_array().is_some_and(|defs|
+                    defs.iter().any(|d| d["function"]["name"] == "delegate_batch"));
+                assert_eq!(can_batch, batch && round == 0);
+                let body = if direct && round < (if batch {3} else {2}) {
+                    let calls = if round == 0 && batch {
+                        let args = serde_json::json!({"tasks":[
+                            {"role":"geometry","action":"save","task":"几何"},
+                            {"role":"post","action":"save","task":"后处理"}
+                        ]});
+                        serde_json::json!([
+                            {"index":0,"id":"c1","function":{"name":"create_case","arguments":r#"{"name":"demo"}"#}},
+                            {"index":1,"id":"c2","function":{"name":"delegate_batch","arguments":args.to_string()}}
+                        ])
+                    } else if round == 0 {
                         serde_json::json!([
                             {"index":0,"id":"c1","function":{"name":"create_case","arguments":r#"{"name":"demo"}"#}},
                             {"index":1,"id":"c2","function":{"name":"delegate_task","arguments":r#"{"role":"geometry","action":"save","task":"只写注释"}"#}}
@@ -1964,8 +1996,9 @@ for line in sys.stdin:
                     } else {
                         assert_eq!(messages.len(), 2);
                         assert_eq!(request_json["tools"].as_array().unwrap().len(), 1);
-                        assert_eq!(request_json["tools"][0]["function"]["name"], "deliver_geometry");
-                        serde_json::json!([{"index":0,"id":"expert","function":{"name":"deliver_geometry","arguments":r##"{"content":"# mock geometry"}"##}}])
+                        let expert = request_json["tools"][0]["function"]["name"].as_str().unwrap();
+                        assert!(expert == "deliver_geometry" || (batch && expert == "deliver_post"));
+                        serde_json::json!([{"index":0,"id":"expert","function":{"name":expert,"arguments":r##"{"content":"# mock geometry"}"##}}])
                     };
                     format!("data: {}\n\ndata: [DONE]\n\n", serde_json::json!({"choices":[{"delta":{"tool_calls":calls}}]}))
                 } else if !direct && collaborate && round == 0 {
@@ -1997,6 +2030,11 @@ for line in sys.stdin:
                     if direct {
                         assert!(!request_json.to_string().contains("# mock geometry"));
                         let receipt: serde_json::Value = serde_json::from_str(messages[4]["content"].as_str().unwrap()).unwrap();
+                        if batch {
+                            assert_eq!(receipt["results"][1]["role"], "post");
+                            assert_eq!(receipt["results"][1]["status"], "saved");
+                        }
+                        let receipt = if batch { &receipt["results"][0] } else { &receipt };
                         assert_eq!(receipt["status"], "saved");
                         assert_eq!(receipt["verified"], false);
                     }
@@ -2023,6 +2061,7 @@ for line in sys.stdin:
         std::fs::create_dir_all(&dir).unwrap();
         let mut cfg = Config::default();
         cfg.team.enabled = collaborate;
+        cfg.team.parallel = if batch { 2 } else { 1 };
         cfg.team.tokens = 500_000;
         cfg.team.calls = 4;
         cfg.llm.provider = Provider::OpenAi; // 测试用 mock 走 OpenAI 兼容协议
@@ -2104,7 +2143,7 @@ for line in sys.stdin:
         assert!(msgs.iter().any(|m| m.role == "user"));
         assert!(msgs
             .iter()
-            .any(|m| m.role == "tool" && m.name == (if direct { "delegate_task" } else { "write_file" }) && m.ok));
+            .any(|m| m.role == "tool" && m.name == (if batch { "delegate_batch" } else if direct { "delegate_task" } else { "write_file" }) && m.ok));
 
         server.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);

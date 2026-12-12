@@ -206,6 +206,14 @@ pub fn defs() -> Vec<ToolDef> {
 }
 
 pub fn execute(name: &str, raw_args: &str, ctx: &mut ToolCtx) -> ToolOut {
+    // 专家走 execute_traced，整个批次持有同一把锁，不在内部重复加锁。
+    let _guard = if !ctx.wf.case_dir.trim().is_empty()
+        && matches!(name, "write_file" | "run_geometry" | "run_mesh" | "qflux_validate" | "qflux_run" | "run_command") {
+        match crate::team::case_lock(&ctx.wf.case_dir) {
+            Ok(lock) => Some(lock),
+            Err(e) => return ToolOut {ok:false, content:e.to_string()},
+        }
+    } else { None };
     execute_traced(name, raw_args, ctx).0
 }
 

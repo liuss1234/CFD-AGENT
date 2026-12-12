@@ -231,8 +231,11 @@ impl Target {
 
 /// 操作系统级锁随文件句柄关闭而释放，进程异常退出不会留下永久锁死的标记。
 fn catalog_lock(root: &Path) -> Result<File> {
-    let path = root.join(LOCK_FILE);
-    normal_index(&path)?;
+    exclusive_lock(&root.join(LOCK_FILE))
+}
+
+pub(crate) fn exclusive_lock(path: &Path) -> Result<File> {
+    normal_index(path)?;
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(windows)]

@@ -136,7 +136,7 @@ impl App {
 
                         section(ui, "多智能体 · V0.2", pal);
                         let team = &mut self.draft.team;
-                        ui.checkbox(&mut team.enabled, "按需派单，每轮最多一位专家");
+                        ui.checkbox(&mut team.enabled, "按需派单，每轮最多一批");
                         if team.enabled {
                             ui.horizontal_wrapped(|ui| {
                                 ui.label("每轮模型调用上限");
@@ -144,6 +144,12 @@ impl App {
                                 ui.label("Token 预算");
                                 ui.add(egui::DragValue::new(&mut team.tokens).range(1000..=2_000_000).speed(500));
                             });
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("并发专家上限");
+                                ui.add(egui::DragValue::new(&mut team.parallel).range(1..=3));
+                                ui.small("1 仅单项，2–3 开启批量派单");
+                            });
+                            ui.small("一批最多 3 项。独立请求可并行，写入和运行按顺序执行。");
                             ui.checkbox(&mut team.run_scripts, "允许专家直接运行新建的建模和网格脚本");
                             ui.small("脚本使用本机程序权限运行，无进程沙箱。关闭时专家仍可保存文件、核验求解输入。");
                             ui.small("主控与专家共享预算，含缓存输入。请求前估算，实际用量可能超出。");

@@ -1,5 +1,17 @@
-//! 每轮最多一次独立派单。主控指定交付方式，专家只能提交对应角色的产物。
+//! 每轮一次单项或批量派单。主控指定交付方式，专家只能提交对应角色的产物。
+mod batch;
 pub(crate) mod delivery;
+pub const BATCH: &str = "delegate_batch";
+
+pub(crate) fn case_lock(case: &str) -> Result<std::fs::File> {
+    let root = std::path::Path::new(case.trim());
+    ensure!(
+        !case.trim().is_empty() && root.is_dir(),
+        "请先创建或打开案例"
+    );
+    crate::case_history::exclusive_lock(&root.join(".qagent-engineering.lock"))
+        .map_err(|e| anyhow::anyhow!("案例正在执行任务或无法加锁，未执行本次操作：{e}"))
+}
 use crate::llm::{self, Msg, ToolDef, Usage};
 use crate::tools::{ToolCtx, ToolOut};
 use anyhow::{ensure, Result};
@@ -12,6 +24,7 @@ use std::sync::atomic::Ordering;
 pub struct Settings {
     pub enabled: bool,
     pub run_scripts: bool,
+    pub parallel: u8,
     pub calls: u32,
     pub tokens: u64,
 }
@@ -21,6 +34,7 @@ impl Default for Settings {
         Self {
             enabled: false,
             run_scripts: false,
+            parallel: 1,
             calls: 15,
             tokens: 50000,
         }
@@ -119,6 +133,14 @@ impl Turn {
         }
     }
 
+    pub fn batch_definition(&self) -> Option<ToolDef> {
+        if !self.available() || self.settings.parallel < 2 {
+            return None;
+        }
+        let count = self.settings.calls.saturating_sub(self.calls + 2).min(3);
+        (count >= 2).then(|| batch::definition(self.settings.run_scripts, count))
+    }
+
     pub fn available(&self) -> bool {
         self.settings.enabled
             && !self.delegated
@@ -209,6 +231,7 @@ impl Turn {
     pub fn delegate(
         &mut self,
         ctx: &mut ToolCtx,
+        name: &str,
         args: &str,
         usage: &mut Usage,
     ) -> Result<ToolOut> {
@@ -220,7 +243,13 @@ impl Turn {
             self.calls.saturating_add(2) <= self.settings.calls,
             "调用余量不足，保留主控收尾机会"
         );
+        if name == BATCH {
+            return self.run_batch(ctx, args, usage);
+        }
         let (job, messages) = request(args)?;
+        let _lock = (job.action != Action::Advice)
+            .then(|| case_lock(&ctx.wf.case_dir))
+            .transpose()?;
         let plan = delivery::Plan::prepare(&job, ctx, self.settings.run_scripts)?;
         let tools: Vec<_> = plan.iter().map(delivery::Plan::tool).collect();
         self.delegated = true;
@@ -261,6 +290,7 @@ mod tests {
         Turn::new(&Settings {
             enabled: true,
             run_scripts: false,
+            parallel: 1,
             calls: 3,
             tokens: 1000,
         })

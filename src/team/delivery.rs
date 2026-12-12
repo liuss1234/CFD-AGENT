@@ -268,6 +268,25 @@ impl Plan {
 
 /// 聊天气泡突出执行状态与路径，完整回执保留在本轮工具消息中。
 pub(crate) fn summary(receipt: &Value) -> Option<String> {
+    if let Some(items) = receipt["results"].as_array() {
+        return Some(
+            items
+                .iter()
+                .map(|item| {
+                    let status = match item["status"].as_str() {
+                        Some("verified") => "回读通过",
+                        Some("saved") => "已保存",
+                        Some("blocked") => "依赖未满足",
+                        Some("cancelled" | "cancelled_before_run") => "已取消",
+                        Some("budget") => "预算不足",
+                        _ => "未通过",
+                    };
+                    format!("{} {status}", item["role"].as_str().unwrap_or("?"))
+                })
+                .collect::<Vec<_>>()
+                .join(" · "),
+        );
+    }
     let source = receipt["source"].as_str()?;
     let text = match receipt["status"].as_str()? {
         "saved" => format!("已保存，未执行 · {source}"),
