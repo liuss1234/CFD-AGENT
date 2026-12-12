@@ -53,6 +53,7 @@ pub(super) fn fixture() -> (App, Receiver<AgentCmd>, Sender<AgentEv>) {
         case_dir: None,
         output_viewer: crate::markdown::Viewer::default(),
         result_files: Vec::new(),
+        audit: Default::default(),
         connection_result: None,
         models_rx: None,
         model_options: Vec::new(),

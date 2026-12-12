@@ -14,6 +14,7 @@ mod theme;
 use theme::{apply_style, setup_fonts};
 
 mod chat;
+mod review_ui;
 mod history;
 mod experience_ui;
 use experience_ui::ExperienceDialog;
@@ -271,6 +272,7 @@ pub struct App {
     case_dir: Option<PathBuf>,
     output_viewer: crate::markdown::Viewer,
     result_files: Vec<PathBuf>,
+    audit: review_ui::Panel,
     /// 连接结果常驻设置页，避免浮层消失后找不到失败原因。
     connection_result: Option<Result<String, String>>,
     /// 正在获取模型列表的后台结果
@@ -362,6 +364,7 @@ impl App {
             case_dir: None,
             output_viewer: crate::markdown::Viewer::default(),
             result_files: Vec::new(),
+            audit: Default::default(),
             connection_result: None,
             models_rx: None,
             model_options: cached_models,
@@ -469,6 +472,12 @@ impl App {
 
     fn on_event(&mut self, ev: AgentEv) {
         match ev {
+            AgentEv::Review {case, result} => {
+                if self.case_dir.as_ref() == Some(&case) && self.audit.case.as_ref() == Some(&case) {
+                    self.audit.loading = false;
+                    self.audit.result = Some(result);
+                }
+            }
             AgentEv::ExperienceReady(mut prompt) => {
                 self.skills=skill::list();
                 prompt.target=self.cfg.enabled_skills.iter().find(|name|self.skills.iter().any(|meta|&meta.name==*name))
@@ -495,6 +504,7 @@ impl App {
             AgentEv::Artifact(path) => self.bubbles.push(Bubble::Artifact(path)),
             AgentEv::Busy(b) => {
                 if b && !self.busy {
+                    self.audit = Default::default();
                     // 新一轮开始：清空上一轮的环节状态
                     self.stage_notes.clear();
                     self.live_log.clear();
@@ -532,6 +542,7 @@ impl App {
                             }
                         }
                     }
+                    self.audit = Default::default();
                     self.case_dir = next;
                     self.result_files.clear();
                     if self.view == View::Results {

@@ -314,3 +314,63 @@ fn expert_saved_files_are_distinct_and_not_verified_outputs() {
     }
     assert!(!f.wf.solve_done && !f.wf.post_done);
 }
+
+#[test]
+fn review_approval_reuse_and_rework_preserve_only_valid_stages() {
+    use crate::review::{review, reuse, Decision, State};
+    let mut f=Fixture::new("review-flow");
+    assert!(f.call("run_geometry", r#"{"script":"geometry.py"}"#).ok);
+    assert!(f.call("run_mesh", r#"{"input":"01_geometry/part.step","output":"02_mesh/fixture.msh"}"#).ok);
+    let book=review(&mut f.wf,&f.cfg,None).unwrap();
+    assert_eq!(book.entries.len(),2);
+    assert!(reuse(&mut f.wf,&f.cfg,"geometry").is_err());
+    for e in &book.entries {
+        let decision=Decision{id:e.id.clone(),approve:true,note:"ok".into()};
+        review(&mut f.wf,&f.cfg,Some(decision)).unwrap();
+    }
+    let mut restored=Workflow::default();
+    restored.reset(f.wf.case_dir.clone());
+    crate::store::load_state_into(&mut restored,&f.root);
+    assert_eq!(reuse(&mut restored,&f.cfg,"mesh").unwrap()["status"],"reused");
+    restored.solve_done=true;
+    restored.post_done=true;
+    let reject=Decision{id:book.entries[1].id.clone(),approve:false,note:"加密叶尖".into()};
+    let b=review(&mut restored,&f.cfg,Some(reject)).unwrap();
+    assert_eq!(b.entries[1].state,State::Rework);
+    assert!(!restored.mesh_done && !restored.solve_done && !restored.post_done);
+    assert!(crate::review::hint(&restored).contains("加密叶尖"));
+    assert!(reuse(&mut restored,&f.cfg,"geometry").is_ok());
+    assert!(reuse(&mut restored,&f.cfg,"mesh").is_err());
+    assert!(f.root.join("02_mesh/fixture.msh").is_file());
+    assert_eq!(f.results().len(),2);
+}
+
+#[test]
+fn review_does_not_reuse_changed_source_output_record_or_config() {
+    use crate::review::{review, reuse, Decision, State};
+    for target in ["geometry.py","01_geometry/part.step","report","config"] {
+        let mut f=Fixture::new("review-invalidate");
+        assert!(f.call("run_geometry", r#"{"script":"geometry.py"}"#).ok);
+        let id=review(&mut f.wf,&f.cfg,None).unwrap().entries[0].id.clone();
+        review(&mut f.wf,&f.cfg,Some(Decision{id:id.clone(),approve:true,note:String::new()})).unwrap();
+        assert!(reuse(&mut f.wf,&f.cfg,"geometry").is_ok());
+        if target=="config" {f.cfg.geometry.check_exe="other".into();}
+        else {std::fs::write(f.root.join(if target=="report"{&id}else{target}),"modified").unwrap();}
+        assert!(reuse(&mut f.wf,&f.cfg,"geometry").is_err());
+        assert!(!f.wf.geometry_done);
+        assert_eq!(review(&mut f.wf,&f.cfg,None).unwrap().entries[0].state,State::Stale);
+    }
+}
+
+#[test]
+fn review_rejects_outdated_click_and_failed_replacement() {
+    use crate::review::{review, Decision};
+    let mut f=Fixture::new("review-replacement");
+    assert!(f.call("run_geometry", r#"{"script":"geometry.py"}"#).ok);
+    let old=review(&mut f.wf,&f.cfg,None).unwrap().entries[0].id.clone();
+    std::fs::remove_file(f.root.join("01_geometry/part.step")).unwrap();
+    assert!(f.call("run_geometry", r#"{"script":"geometry.py"}"#).ok);
+    assert!(review(&mut f.wf,&f.cfg,Some(Decision{id:old,approve:true,note:String::new()})).is_err());
+    assert!(!f.call("run_geometry",r#"{"script":"noop.py"}"#).ok);
+    assert!(review(&mut f.wf,&f.cfg,None).unwrap().entries.is_empty());
+}

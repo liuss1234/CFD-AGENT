@@ -140,6 +140,7 @@ pub(super) fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx, outcome: &mut supe
         if !qfx.is_file() || qfx.metadata()?.len() == 0 {
             bail!("QFX 不存在或为空：{}", qfx.display());
         }
+        crate::review::begin(&root, 2, qfx, outcome)?;
         ctx.wf.solve_done = false;
         ctx.wf.post_done = false;
         crate::run_store::prepare(&project, qfx)?
@@ -151,6 +152,10 @@ pub(super) fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx, outcome: &mut supe
     } else {
         qfx
     };
+    if matches!(stage, QStage::Solve | QStage::Recombine | QStage::Partition) {
+        let input = crate::run_store::input_for_run(&cwd).unwrap_or_else(|_| cwd.join("input.qfx"));
+        crate::review::begin(&root, 2, &input, outcome)?;
+    }
     if adapters::qflux_is_serial(ctx.cfg) {
         match stage {
             QStage::Partition => {

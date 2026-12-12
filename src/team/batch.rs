@@ -1,17 +1,18 @@
 //! 并行只发生在独立模型请求。工具调用和 Workflow 更新始终由原 Agent 线程串行提交。
 use super::*;
 use crate::tools::ToolEv;
+use anyhow::Context;
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::atomic::AtomicBool};
 
 pub(super) fn definition(run: bool, count: u32) -> ToolDef {
     let single = super::definition(run);
     let mut item = single.parameters;
-    item["properties"]["action"]["enum"] = json!(["save", "run"]);
+    item["properties"]["action"]["enum"] = json!(["save", "run", "reuse"]);
     item["properties"]["depends_on"] = json!({"type":"array","uniqueItems":true,"items":{"type":"string","enum":ROLES},"description":"前置角色名。成功后仅传递产物回执。"});
     item["properties"]["input"]["description"] =
         json!("solver/run 输入相对路径，或 @mesh 表示本批依赖的已验收网格");
-    ToolDef{name:BATCH.into(),description:format!("与 delegate_task 二选一，仅多个明确交付物使用，每个角色最多一项。几何和网格都运行时必须先几何，solver/run 用 @mesh 时必须依赖 mesh/run。{}",single.description),
+    ToolDef{name:BATCH.into(),description:format!("与 delegate_task 二选一，仅多个明确交付物使用，每个角色最多一项。几何和网格都运行时必须先几何，solver/run 用 @mesh 时必须依赖 mesh/run 或 mesh/reuse。{}",single.description),
         parameters:json!({"type":"object","properties":{"tasks":{"type":"array","minItems":2,"maxItems":count,"items":item}},"required":["tasks"],"additionalProperties":false})}
 }
 
@@ -46,7 +47,10 @@ fn parse(raw: &str) -> Result<Vec<Node>> {
         ensure!(task.action != Action::Advice, "批量派单只支持文件交付");
         ensure!(
             roles
-                .insert(task.role.clone(), task.action == Action::Run)
+                .insert(
+                    task.role.clone(),
+                    matches!(task.action, Action::Run | Action::Reuse)
+                )
                 .is_none(),
             "同一批不能重复角色"
         );
@@ -90,7 +94,20 @@ fn parse(raw: &str) -> Result<Vec<Node>> {
                     && node.task.action == Action::Run
                     && roles.get("mesh") == Some(&true)
                     && deps.iter().any(|r| r == "mesh"),
-                "@mesh 需要直接依赖本批 mesh/run"
+                "@mesh 需要直接依赖本批 mesh/run 或 mesh/reuse"
+            );
+        }
+    }
+    for n in &nodes {
+        if n.task.action == Action::Reuse {
+            let i = crate::review::ROLES
+                .iter()
+                .position(|r| *r == n.task.role)
+                .context("此角色没有可复用成果")?;
+            ensure!(
+                !nodes.iter().any(|other| other.task.action == Action::Run
+                    && crate::review::ROLES[..i].contains(&other.task.role.as_str())),
+                "本批正在重建上游，不能同时复用旧的下游成果"
             );
         }
     }
@@ -128,7 +145,10 @@ struct Work {
 }
 
 fn success(item: &Value) -> bool {
-    matches!(item["status"].as_str(), Some("saved" | "verified"))
+    matches!(
+        item["status"].as_str(),
+        Some("saved" | "verified" | "reused")
+    )
 }
 
 fn failed(role: &str, status: &str, reason: impl ToString) -> Value {
@@ -164,7 +184,13 @@ impl Turn {
         );
         let nodes = parse(raw)?;
         ensure!(
-            self.calls.saturating_add(nodes.len() as u32 + 1) <= self.settings.calls,
+            self.calls.saturating_add(
+                nodes
+                    .iter()
+                    .filter(|n| n.task.action != Action::Reuse)
+                    .count() as u32
+                    + 1
+            ) <= self.settings.calls,
             "调用预算不足，整批未启动"
         );
         let order: Vec<_> = nodes.iter().map(|n| n.task.role.clone()).collect();
@@ -172,6 +198,15 @@ impl Turn {
         let _guard = case_lock(&ctx.wf.case_dir)?;
         let allow = self.settings.run_scripts;
         for n in groups.iter().flatten() {
+            if n.task.action == Action::Reuse {
+                ensure!(
+                    n.task.input.is_none()
+                        && n.task.dimension.is_none()
+                        && crate::review::ROLES.contains(&n.task.role.as_str()),
+                    "无效的复用任务"
+                );
+                continue;
+            }
             if n.task.input.as_deref() != Some("@mesh") {
                 delivery::Plan::prepare(&n.task, ctx, allow)?;
             } else {
@@ -194,6 +229,12 @@ impl Turn {
                         role.clone(),
                         failed(&role, "blocked", "上游失败，未调用模型"),
                     );
+                    continue;
+                }
+                if n.task.action == Action::Reuse {
+                    let item = crate::review::reuse(ctx.wf, ctx.cfg, &role)
+                        .unwrap_or_else(|e| failed(&role, "blocked", e));
+                    results.insert(role, item);
                     continue;
                 }
                 if !deps.is_empty() {

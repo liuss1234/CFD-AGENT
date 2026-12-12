@@ -52,6 +52,7 @@ pub(super) fn tool_run_mesh(args: &Value, ctx: &mut ToolCtx, outcome: &mut super
             }
         }
     }
+    crate::review::begin(&root, 1, &input, outcome)?;
     ctx.wf.mesh_done = false;
     ctx.wf.solve_done = false;
     ctx.wf.post_done = false;

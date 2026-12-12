@@ -107,67 +107,110 @@ fn toolbar_previews(directory: &std::path::Path) {
             app.cfg.llm.ollama_model = "local-cfd-model-with-a-long-name:latest".into();
             app.preview_next = Some(true);
         }
-        let context = super::tests::context();
-        let mut textures = HashMap::new();
-        let mut output = None;
-        for _ in 0..3 {
-            let frame = context.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        Vec2::new(width as f32, 250.0),
-                    )),
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default()
-                        .frame(
-                            egui::Frame::NONE
-                                .fill(app.pal.bg)
-                                .inner_margin(Margin::same(12)),
-                        )
-                        .show(ctx, |ui| {
-                            ui.label(
-                                RichText::new(format!("输入区预览 · {width}px"))
-                                    .size(10.0)
-                                    .color(app.pal.muted),
-                            );
-                            ui.add_space(8.0);
-                            app.input_ui(ui, ctx);
-                        });
-                },
-            );
-            for (id, delta) in &frame.textures_delta.set {
-                let patch = match &delta.image {
-                    ImageData::Color(image) => (**image).clone(),
-                    ImageData::Font(font) => egui::ColorImage {
-                        size: font.size,
-                        pixels: font.srgba_pixels(None).collect(),
-                    },
-                };
-                if let Some([left, top]) = delta.pos {
-                    let target: &mut egui::ColorImage = textures.get_mut(id).unwrap();
-                    for y in 0..patch.size[1] {
-                        for x in 0..patch.size[0] {
-                            target.pixels[(top + y) * target.size[0] + left + x] =
-                                patch.pixels[y * patch.size[0] + x];
-                        }
-                    }
-                } else {
-                    textures.insert(*id, patch);
-                }
-            }
-            output = Some(frame);
-        }
-        save_frame(
-            &context,
-            output.unwrap(),
-            &textures,
-            [width, 250],
-            app.pal.bg,
+        panel_snapshot(
+            &mut app,
+            width,
+            250,
             &directory.join(format!("toolbar-{name}.png")),
+            false,
         );
     }
+}
+
+#[test]
+#[ignore = "需要指定真实案例审核数据和截图目录"]
+fn review_visual_snapshots() {
+    let case = PathBuf::from(std::env::var_os("QAGENT_REVIEW_CASE").unwrap());
+    let directory = PathBuf::from(std::env::var_os("QFLUX_UI_SNAPSHOT_DIR").unwrap());
+    std::fs::create_dir_all(&directory).unwrap();
+    let data = std::fs::read(case.join("00_agent/engineering_review.json")).unwrap();
+    for width in [440, 560] {
+        let (mut app, _, _) = super::tests::fixture();
+        app.case_dir = Some(case.clone());
+        app.audit.case = Some(case.clone());
+        app.audit.result = Some(Ok(serde_json::from_slice(&data).unwrap()));
+        app.view = View::Results;
+        panel_snapshot(
+            &mut app,
+            width,
+            600,
+            &directory.join(format!("review-{width}.png")),
+            true,
+        );
+    }
+}
+
+fn panel_snapshot(
+    app: &mut App,
+    width: usize,
+    height: usize,
+    path: &std::path::Path,
+    review: bool,
+) {
+    let context = super::tests::context();
+    let mut textures = HashMap::new();
+    let mut output = None;
+    for _ in 0..3 {
+        let frame = context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(width as f32, height as f32),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default()
+                    .frame(
+                        egui::Frame::NONE
+                            .fill(app.pal.bg)
+                            .inner_margin(Margin::same(12)),
+                    )
+                    .show(ctx, |ui| {
+                        if review {
+                            app.results_ui(ui);
+                            return;
+                        }
+                        ui.label(
+                            RichText::new(format!("输入区预览 · {width}px"))
+                                .size(10.0)
+                                .color(app.pal.muted),
+                        );
+                        ui.add_space(8.0);
+                        app.input_ui(ui, ctx);
+                    });
+            },
+        );
+        for (id, delta) in &frame.textures_delta.set {
+            let patch = match &delta.image {
+                ImageData::Color(image) => (**image).clone(),
+                ImageData::Font(font) => egui::ColorImage {
+                    size: font.size,
+                    pixels: font.srgba_pixels(None).collect(),
+                },
+            };
+            if let Some([left, top]) = delta.pos {
+                let target: &mut egui::ColorImage = textures.get_mut(id).unwrap();
+                for y in 0..patch.size[1] {
+                    for x in 0..patch.size[0] {
+                        target.pixels[(top + y) * target.size[0] + left + x] =
+                            patch.pixels[y * patch.size[0] + x];
+                    }
+                }
+            } else {
+                textures.insert(*id, patch);
+            }
+        }
+        output = Some(frame);
+    }
+    save_frame(
+        &context,
+        output.unwrap(),
+        &textures,
+        [width, height],
+        app.pal.bg,
+        path,
+    );
 }
 
 pub(super) fn save_frame(

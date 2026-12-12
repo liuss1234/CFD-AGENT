@@ -142,6 +142,7 @@ impl App {
                     self.focus_input = true;
                 }
                 if target == View::Results {
+                    self.audit = Default::default();
                     self.refresh_results();
                 }
                 self.view = target;

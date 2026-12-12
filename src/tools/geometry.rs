@@ -108,6 +108,7 @@ pub(super) fn tool_run_geometry(args: &Value, ctx: &mut ToolCtx, outcome: &mut s
         &[root.clone(), root.join(DIR_GEOMETRY)],
         &["step", "stp", "iges", "igs", "brep", "stl", "x_t", "x_b"],
     );
+    crate::review::begin(&root, 0, &script, outcome)?;
     ctx.wf.geometry_done = false;
     ctx.wf.mesh_done = false;
     ctx.wf.solve_done = false;

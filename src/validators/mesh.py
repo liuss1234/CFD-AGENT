@@ -56,6 +56,9 @@ try:
     qualities=gmsh.model.mesh.getElementQualities([int(tag) for values in tags for tag in values],'minSICN')
     if len(qualities)!=cells or any(not math.isfinite(value) or value<=0 for value in qualities):
         raise ValueError('存在非正质量/退化/倒置单元或质量无法读取；需要检查网格')
+    # 均匀采样供本地审核界面切换投影；不发送给模型。
+    stride=max(1,(len(node_ids)+899)//900)
+    result['preview_points']=[coords[3*i:3*i+3] for i in range(0,len(node_ids),stride)]
     result.update(valid=True,dimension=dimension,cells=cells,nodes=len(node_ids),bbox=bbox,min_sicn=float(min(qualities)),
         physical_groups=[{'dimension':dim,'name':name} for dim,name in sorted(groups)],gmsh_version=gmsh.__version__)
 except Exception as error:

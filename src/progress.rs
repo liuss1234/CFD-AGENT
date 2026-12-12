@@ -221,6 +221,7 @@ pub fn finish(
 
 /// 旧版本可能已经完成绘图，但把状态存成 solve。仅有成功后处理记录及真实产物才修复。
 pub fn repair_saved(wf: &mut Workflow, root: &Path) {
+    if !wf.solve_done && crate::review::returned_solve(root) { return; }
     if !matches!(
         wf.stage,
         Stage::Solve | Stage::Preprocess | Stage::Partition

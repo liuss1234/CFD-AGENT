@@ -23,6 +23,7 @@ const QFLUX_TOOL_TIMEOUT_SECS: u64 = 300;
 
 /// 发送给 Agent 的命令
 pub enum AgentCmd {
+    Review { case: PathBuf, decision: Option<crate::review::Decision> },
     /// 用户明确点击整理后才请求模型生成草稿；不执行其中任何工具调用。
     DraftExperience { source:PathBuf, skill:String },
     /// 用户消息：文本 + 图片（截图）路径 + 其它附件路径
@@ -48,6 +49,7 @@ pub enum AgentCmd {
 /// Agent 回传 UI 的事件
 #[derive(Clone, Debug)]
 pub enum AgentEv {
+    Review { case: PathBuf, result: Result<crate::review::Book, String> },
     ExperienceReady(experience::TaskPrompt),
     ExperienceDraft { source:PathBuf, result:Result<experience::Review,String> },
     Busy(bool),
@@ -165,6 +167,16 @@ impl Agent {
     fn run(&mut self) {
         while let Ok(cmd) = self.cmd_rx.recv() {
             match cmd {
+                AgentCmd::Review { case, decision } => {
+                    let result = if Path::new(&self.wf.case_dir) == case {
+                        crate::review::review(&mut self.wf, &self.cfg, decision).map_err(|e| format!("{e:#}"))
+                    } else {
+                        Err("案例已切换，请刷新后重试".into())
+                    };
+                    self.publish_progress();
+                    let _ = self.ev.send(AgentEv::Stage(self.wf.stage.label().into()));
+                    let _ = self.ev.send(AgentEv::Review { case, result });
+                }
                 AgentCmd::DraftExperience {source,skill} => {
                     let _=self.ev.send(AgentEv::Busy(true));
                     let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
@@ -559,7 +571,7 @@ impl Agent {
         if !learned.is_empty(){let _=self.ev.send(AgentEv::Toast("已检索本次相关的已审阅 Skill 经验".into()));}
         let body = format!(
             "{}\n\n{}\n\n# 用户请求\n{}",
-            prompt::context(&self.cfg, &self.wf),
+            prompt::context(&self.cfg, &self.wf) + &if self.cfg.team.enabled { crate::review::hint(&self.wf) } else { String::new() },
             learned,
             body
         );

@@ -240,6 +240,13 @@ pub(crate) fn execute_traced(name: &str, raw_args: &str, ctx: &mut ToolCtx)
         (ctx.emit)(ToolEv::Log(warning.clone()));
         outcome.message.push_str(&format!("\n{warning}"));
     }
+    if let Ok(path) = &record {
+        if let Err(e) = crate::review::remember(&root, ctx.cfg, &outcome, path) {
+            let warning = format!("审核索引未保存，不可复用：{e}");
+            (ctx.emit)(ToolEv::Log(warning.clone()));
+            outcome.message.push_str(&format!("\n{warning}"));
+        }
+    }
     let output = outcome.render();
     (output, Some((outcome, record.ok())))
 }

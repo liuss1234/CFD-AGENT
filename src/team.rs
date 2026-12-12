@@ -52,10 +52,10 @@ pub fn definition(run_scripts: bool) -> ToolDef {
     };
     ToolDef {
         name: TOOL.into(),
-        description: format!("每轮最多派单一次。先建立案例。优先 save 直接生成几何 py、网格 geo、求解验收清单 JSON、后处理 py 或优化方案 JSON。仅明确要求执行时用 run。{permission} advice 仅限简短建议。按回执汇报，不复述代码、不重复执行。"),
+        description: format!("每轮最多派单一次。先建立案例。优先 save 直接生成几何 py、网格 geo、求解验收清单 JSON、后处理 py 或优化方案 JSON。复用已批准的 geometry、mesh、solver 用 reuse，不重跑，不传 input 或 dimension。仅明确要求执行时用 run。{permission} advice 仅限简短建议。按回执汇报，不复述代码、不重复执行。"),
         parameters: json!({"type":"object","additionalProperties":false,
             "properties":{"role":{"type":"string","enum":ROLES},
-            "action":{"type":"string","enum":["advice","save","run"]},
+            "action":{"type":"string","enum":["advice","save","run","reuse"]},
             "input":{"type":"string","description":"仅 solver/run 需要，案例内已有工程或网格相对路径"},
             "dimension":{"type":"integer","enum":[2,3],"description":"仅 mesh/run，默认 3"},
             "task":{"type":"string","maxLength":2000,"description":"具体交付物、必要参数和约束，不含凭据或完整日志"}},
@@ -79,6 +79,7 @@ struct Task {
 enum Action {
     #[default]
     Advice,
+    Reuse,
     Save,
     Run,
 }
@@ -250,6 +251,18 @@ impl Turn {
         let _lock = (job.action != Action::Advice)
             .then(|| case_lock(&ctx.wf.case_dir))
             .transpose()?;
+        if job.action == Action::Reuse {
+            ensure!(
+                job.input.is_none() && job.dimension.is_none(),
+                "复用不接受参数修改"
+            );
+            let receipt = crate::review::reuse(ctx.wf, ctx.cfg, &job.role)?;
+            self.delegated = true;
+            return Ok(ToolOut {
+                ok: true,
+                content: receipt.to_string(),
+            });
+        }
         let plan = delivery::Plan::prepare(&job, ctx, self.settings.run_scripts)?;
         let tools: Vec<_> = plan.iter().map(delivery::Plan::tool).collect();
         self.delegated = true;

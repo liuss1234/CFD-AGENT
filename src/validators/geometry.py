@@ -32,6 +32,10 @@ try:
     bounds=[box.XMin,box.YMin,box.ZMin,box.XMax,box.YMax,box.ZMax]
     if not all(math.isfinite(value) for value in bounds):
         raise ValueError('几何尺寸包含非有限值')
+    if source.suffix.lower()!='.stl':
+        vertices=shape.Vertexes
+        stride=max(1,(len(vertices)+899)//900)
+        result['preview_points']=[[v.Point.x,v.Point.y,v.Point.z] for v in vertices[::stride]]
     result.update(valid=True,bbox=bounds)
 except Exception as error:
     result['error']=str(error)

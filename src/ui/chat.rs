@@ -967,6 +967,7 @@ impl App {
         self.stage_notes.clear();
         self.live_log.clear();
         self.stage = item.stage.clone();
+        self.audit = Default::default();
         self.case_dir = Some(item.dir.clone());
         self.experience_dialog=None;
         self.restore_experience_prompts();
@@ -1043,8 +1044,11 @@ impl App {
     pub(super) fn results_ui(&mut self, ui: &mut Ui) {
         let pal = self.pal;
         ui.horizontal(|ui| {
-            ui.heading("结果文件");
-            if ui.button("刷新").clicked() {
+            ui.heading("结果与审核");
+            if ui.add_enabled(!self.busy && !self.audit.loading,egui::Button::new("刷新")).clicked() {
+                let files = self.audit.files;
+                self.audit = Default::default();
+                self.audit.files = files;
                 self.refresh_results();
             }
         });
@@ -1052,6 +1056,14 @@ impl App {
             ui.label("请先创建案例或从历史案例继续对话，之后可在这里查看结果。");
             return;
         };
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.audit.files, false, "工程审核");
+            ui.selectable_value(&mut self.audit.files, true, "结果文件");
+        });
+        if !self.audit.files {
+            self.audit_ui(ui,case);
+            return;
+        }
         ui.add(
             egui::Label::new(
                 RichText::new(case.join("04_results").display().to_string())

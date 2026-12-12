@@ -240,5 +240,35 @@ Mesh.MeshSizeMax = 0.25;"#,
             .join(data["results"][1]["artifacts"][0].as_str().unwrap())
             .is_file());
         assert!(ctx.wf.mesh_done && !ctx.wf.solve_done);
+        let book = crate::review::review(ctx.wf, ctx.cfg, None).unwrap();
+        let mesh = &book.entries[0];
+        assert!(mesh.metrics["preview_points"].as_array().unwrap().len() > 10);
+        let decision = crate::review::Decision {
+            id: mesh.id.clone(),
+            approve: true,
+            note: "可用于后处理".into(),
+        };
+        crate::review::review(ctx.wf, ctx.cfg, Some(decision)).unwrap();
+        let mut again = Turn::new(&turn.settings);
+        let tasks = json!({"tasks":[
+            {"role":"mesh","action":"reuse","task":"保留原网格"},
+            {"role":"post","action":"save","task":"只修改脚本","depends_on":["mesh"]}
+        ]});
+        let update = again
+            .schedule(
+                ctx,
+                &tasks.to_string(),
+                &mut Usage::default(),
+                |messages, tools, _, _| {
+                    assert_eq!(tools[0].name, "deliver_post");
+                    let text = messages[1].content.as_deref().unwrap();
+                    assert!(text.contains("reused") && !text.contains("preview_points"));
+                    reply(&tools[0], "# post revision")
+                },
+            )
+            .unwrap();
+        assert!(update.ok, "{}", update.content);
+        assert_eq!(again.calls, 1);
+        assert_eq!(fs::read_dir(root.join("00_agent/runs")).unwrap().count(), 1);
     })
 }

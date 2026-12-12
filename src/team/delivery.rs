@@ -275,6 +275,7 @@ pub(crate) fn summary(receipt: &Value) -> Option<String> {
                 .map(|item| {
                     let status = match item["status"].as_str() {
                         Some("verified") => "回读通过",
+                        Some("reused") => "已复用",
                         Some("saved") => "已保存",
                         Some("blocked") => "依赖未满足",
                         Some("cancelled" | "cancelled_before_run") => "已取消",
@@ -286,6 +287,9 @@ pub(crate) fn summary(receipt: &Value) -> Option<String> {
                 .collect::<Vec<_>>()
                 .join(" · "),
         );
+    }
+    if receipt["status"] == "reused" {
+        return Some(format!("已复用 · {}", receipt["artifacts"][0].as_str()?));
     }
     let source = receipt["source"].as_str()?;
     let text = match receipt["status"].as_str()? {
