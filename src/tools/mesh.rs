@@ -38,6 +38,9 @@ pub(super) fn tool_run_mesh(args: &Value, ctx: &mut ToolCtx, outcome: &mut super
         before.insert(output.clone(), stamp);
     }
     let mut spec = crate::preview::mesh(ctx.cfg, &root, &input, &output, dimension)?;
+    if let Some(home) = &ctx.cfg.mesh.gmsh_home {
+        spec.env.push(("GMSH_HOME".into(), home.clone()));
+    }
     // 默认 Gmsh 模板与请求维度保持一致，自定义模板仍由用户显式控制。
     if dimension == 2
         && (ctx.cfg.mesh.args_template.is_empty()

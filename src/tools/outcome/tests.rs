@@ -194,3 +194,123 @@ fn persistence_failure_is_visible_without_replaying_or_losing_the_tool_result() 
     assert!(output.content.contains("结构化结果保存失败"));
     assert!(fixture.wf.last_output.iter().any(|line| line.contains("结构化结果保存失败")));
 }
+
+impl Fixture {
+    fn expert(&mut self, role: &str, action: &str, content: &str) -> anyhow::Result<crate::tools::ToolOut> {
+        let call = crate::llm::ToolCall {
+            name: format!("deliver_{role}"),
+            arguments: json!({"content":content}).to_string(),
+            ..Default::default()
+        };
+        self.submit(role, action, &[call], true)
+    }
+
+    fn submit(&mut self, role: &str, action: &str, calls: &[crate::llm::ToolCall], allow: bool) -> anyhow::Result<crate::tools::ToolOut> {
+        crate::team::delivery::exercise(&mut ToolCtx {
+            cfg: &mut self.cfg, wf: &mut self.wf, cancel: &self.cancel, emit: &mut |_| {},
+        }, role, action, calls, allow)
+    }
+}
+
+#[test]
+fn expert_geometry_and_mesh_execute_once_and_report_current_evidence() {
+    let mut f = Fixture::new("expert");
+    let script = std::fs::read_to_string(f.root.join("geometry.py")).unwrap();
+    for (role, text) in [("geometry", script.as_str()), ("mesh", "// synthetic mesh input")] {
+        let result = f.expert(role, "run", text).unwrap();
+        assert!(result.ok, "{}", result.content);
+        assert!(!result.content.contains(text));
+        let data: Value = serde_json::from_str(&result.content).unwrap();
+        assert_eq!(data["verified"], true);
+        assert!(f.root.join(data["record"].as_str().unwrap()).is_file());
+        assert!(f.root.join(data["artifacts"][0].as_str().unwrap()).is_file());
+        let source = f.root.join(data["source"].as_str().unwrap());
+        assert_eq!(data["sha256"], crate::validation::sha256(&source).unwrap());
+        if role == "mesh" { assert_eq!(data["cells"], 1); }
+    }
+    assert_eq!(f.results().len(), 2);
+    assert!(f.wf.geometry_done && f.wf.mesh_done);
+}
+
+#[test]
+fn expert_rejects_injected_tools_paths_extra_calls_and_cancellation() {
+    let mut f = Fixture::new("expert-deny");
+    let mut call = crate::llm::ToolCall {
+        name: "deliver_mesh".into(), arguments: r#"{"content":"// fixture"}"#.into(), ..Default::default()
+    };
+    assert!(f.submit("mesh","run",&[call.clone()],false).is_err());
+    assert!(f.submit("mesh","save",&[call.clone(),call.clone()],true).is_err());
+    assert!(f.submit("geometry","save",&[call.clone()],true).is_err());
+    call.arguments = r#"{"content":"// bad","path":"../outside"}"#.into();
+    assert!(f.submit("mesh","save",&[call.clone()],true).is_err());
+    call.name = "run_command".into();
+    call.arguments = r#"{"content":"no"}"#.into();
+    assert!(f.submit("mesh","save",&[call],true).is_err());
+    assert!(f.expert("post","run","print(1)").is_err());
+    assert!(f.expert("optimization","save","not json").is_err());
+    f.cancel.store(true,Ordering::SeqCst);
+    assert!(f.expert("mesh","save","// cancelled").is_err());
+    assert_eq!(std::fs::read_dir(f.root.join("02_mesh")).unwrap().count(),0);
+}
+
+#[test]
+fn expert_failure_preserves_source_and_never_claims_old_geometry() {
+    let mut f = Fixture::new("expert-failure");
+    let old = f.root.join("01_geometry/old.step");
+    std::fs::write(&old, "old").unwrap();
+    let result = f.expert("geometry","run","print('no geometry')").unwrap();
+    assert!(!result.ok);
+    let data: Value = serde_json::from_str(&result.content).unwrap();
+    assert_eq!(data["verified"],false);
+    assert!(f.root.join(data["source"].as_str().unwrap()).is_file());
+    assert_eq!(std::fs::read_to_string(old).unwrap(), "old");
+    assert_eq!(f.results().len(),1);
+}
+
+#[test]
+#[ignore = "需要 QAGENT_GMSH 和 QAGENT_GMSH_PYTHON，以真实 Gmsh 划分并独立回读单位立方体"]
+fn expert_real_gmsh_roundtrip() {
+    let mut f = Fixture::new("expert-real-gmsh");
+    f.cfg.mesh = crate::config::ToolPaths::mesh_default();
+    f.cfg.mesh.exe = std::env::var("QAGENT_GMSH").unwrap();
+    f.cfg.mesh.check_exe = std::env::var("QAGENT_GMSH_PYTHON").unwrap();
+    f.cfg.mesh.visualize = false;
+    let result = f.expert("mesh", "run", r#"
+SetFactory("OpenCASCADE");
+Box(1) = {0,0,0,1,1,1};
+Physical Volume("fluid") = {1};
+Mesh.MeshSizeMin = 0.25;
+Mesh.MeshSizeMax = 0.25;
+"#).unwrap();
+    println!("{} {}", f.root.display(), result.content);
+    assert!(result.ok, "{}", result.content);
+    let data: Value = serde_json::from_str(&result.content).unwrap();
+    assert_eq!(data["dimension"], 3);
+    assert!(data["cells"].as_u64().unwrap() > 0);
+    assert!(data["min_sicn"].as_f64().unwrap() > 0.0);
+    assert!(f.wf.mesh_done && !f.wf.solve_done);
+}
+
+#[test]
+fn expert_saved_files_are_distinct_and_not_verified_outputs() {
+    let mut f = Fixture::new("expert-save");
+    for (role, dir, extension, text) in [
+        ("solver", "03_project", "json", r#"{"zones":["fluid"]}"#),
+        ("optimization", "03_project", "json", r#"{"rpm":[100,200]}"#),
+        ("post", "04_results", "py", "# post"),
+    ] {
+        let mut previous = String::new();
+        for _ in 0..2 {
+            let output = f.expert(role, "save", text).unwrap();
+            let data: Value = serde_json::from_str(&output.content).unwrap();
+            let source = data["source"].as_str().unwrap();
+            assert!(source.starts_with(dir) && source.ends_with(extension));
+            assert_ne!(source, previous);
+            previous = source.to_owned();
+            assert_eq!(std::fs::read_to_string(f.root.join(source)).unwrap(), text);
+            assert_eq!(data["verified"], false);
+            assert!(crate::team::delivery::summary(&data).unwrap().contains("未执行"));
+        }
+    }
+    assert!(!f.wf.solve_done && !f.wf.post_done);
+}

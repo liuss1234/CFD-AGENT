@@ -185,8 +185,8 @@ impl ToolOutcome {
         Ok(result)
     }
 
-    pub fn render(self) -> ToolOut {
-        ToolOut { ok:self.status == ToolStatus::Succeeded, content:self.message }
+    pub fn render(&mut self) -> ToolOut {
+        ToolOut { ok:self.status == ToolStatus::Succeeded, content:std::mem::take(&mut self.message) }
     }
 }
 

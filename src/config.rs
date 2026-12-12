@@ -164,6 +164,9 @@ impl LlmConfig {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ToolPaths {
+    /// 仅本次专家任务的子进程使用，避免不同 Gmsh 版本共享不兼容的界面选项。
+    #[serde(skip)]
+    pub(crate) gmsh_home: Option<String>,
     /// 显示原生执行窗口；关闭时继续走已有后台链路。
     pub visualize: bool,
     /// FreeCAD GUI 可执行文件，留空从 FreeCADCmd 同目录查找。

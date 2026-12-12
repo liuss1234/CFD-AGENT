@@ -144,7 +144,9 @@ impl App {
                                 ui.label("Token 预算");
                                 ui.add(egui::DragValue::new(&mut team.tokens).range(1000..=2_000_000).speed(500));
                             });
-                            ui.small("主控与专家共享预算，含缓存输入。请求前估算，实际用量可能超出。专家只交付草稿。");
+                            ui.checkbox(&mut team.run_scripts, "允许专家直接运行新建的建模和网格脚本");
+                            ui.small("脚本使用本机程序权限运行，无进程沙箱。关闭时专家仍可保存文件、核验求解输入。");
+                            ui.small("主控与专家共享预算，含缓存输入。请求前估算，实际用量可能超出。");
                         }
 
                         section(ui, "AI 引擎", pal);

@@ -190,6 +190,11 @@ pub(crate) fn run_observed(
         spec = adapters::spec_from_template(exe, template, &vars, Some(case.to_path_buf()));
     }
     spec.env.push(("PYTHONIOENCODING".into(), "utf-8".into()));
+    if kind == "mesh" {
+        if let Some(home) = &cfg.mesh.gmsh_home {
+            spec.env.push(("GMSH_HOME".into(), home.clone()));
+        }
+    }
     // 与求解器共用许可证/运行时环境，避免自定义环境只对求解生效、回读失败。
     if kind == "field" {
         spec = adapters::wrap_env_script(spec, cfg.qflux.env_script.trim());

@@ -1,15 +1,17 @@
-//! 单轮协作调度。只允许主控使用工程工具，专家通过独立、无工具的请求交付草稿。
-use crate::config::LlmConfig;
+//! 每轮最多一次独立派单。主控指定交付方式，专家只能提交对应角色的产物。
+pub(crate) mod delivery;
 use crate::llm::{self, Msg, ToolDef, Usage};
+use crate::tools::{ToolCtx, ToolOut};
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub enabled: bool,
+    pub run_scripts: bool,
     pub calls: u32,
     pub tokens: u64,
 }
@@ -18,6 +20,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             enabled: false,
+            run_scripts: false,
             calls: 15,
             tokens: 50000,
         }
@@ -27,25 +30,46 @@ impl Default for Settings {
 pub const TOOL: &str = "delegate_task";
 const ROLES: [&str; 5] = ["geometry", "mesh", "solver", "post", "optimization"];
 
-pub fn definition() -> ToolDef {
+pub fn definition(run_scripts: bool) -> ToolDef {
+    let permission = if run_scripts {
+        "run 可执行几何和网格脚本、核验求解输入。"
+    } else {
+        "run 仅可核验求解输入，禁止运行专家脚本。"
+    };
     ToolDef {
         name: TOOL.into(),
-        description: "仅复杂子任务需要独立专业判断时派单。每轮最多一次。优先直接执行，禁止讨论。专家无工具和历史，仅返回草稿或参数，由你使用现有工具实施并验证。".into(),
+        description: format!("每轮最多派单一次。先建立案例。优先 save 直接生成几何 py、网格 geo、求解验收清单 JSON、后处理 py 或优化方案 JSON。仅明确要求执行时用 run。{permission} advice 仅限简短建议。按回执汇报，不复述代码、不重复执行。"),
         parameters: json!({"type":"object","additionalProperties":false,
             "properties":{"role":{"type":"string","enum":ROLES},
+            "action":{"type":"string","enum":["advice","save","run"]},
+            "input":{"type":"string","description":"仅 solver/run 需要，案例内已有工程或网格相对路径"},
+            "dimension":{"type":"integer","enum":[2,3],"description":"仅 mesh/run，默认 3"},
             "task":{"type":"string","maxLength":2000,"description":"具体交付物、必要参数和约束，不含凭据或完整日志"}},
-            "required":["role","task"]}),
+            "required":["role","task","action"]}),
     }
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Task {
+    #[serde(default)]
+    action: Action,
+    input: Option<String>,
+    dimension: Option<u8>,
     role: String,
     task: String,
 }
 
-fn request(args: &str) -> Result<[Msg; 2]> {
+#[derive(Default, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Action {
+    #[default]
+    Advice,
+    Save,
+    Run,
+}
+
+fn request(args: &str) -> Result<(Task, [Msg; 2])> {
     let job: Task = serde_json::from_str(args)?;
     let names = [
         "FreeCAD 参数化建模",
@@ -63,7 +87,19 @@ fn request(args: &str) -> Result<[Msg; 2]> {
         !text.is_empty() && text.chars().count() <= 2000,
         "子任务应为 1 至 2000 字符"
     );
-    Ok([Msg::system(format!("你是{}专家。只返回所需的可用脚本、参数或修复建议。标明必要假设，不讨论、不派单。无工具权限，不得声称已执行或验收。",names[index])),Msg::user(text)])
+    let goal = if job.action == Action::Advice {
+        "无工具，仅简短建议，不输出完整代码。"
+    } else {
+        "只调用一次所提供的交付工具，提交完整文件正文，不加 Markdown 围栏。不得自行启动外部命令或修改案例外文件。"
+    };
+    let messages = [
+        Msg::system(format!(
+            "你是{}专家。{goal} 不讨论、不派单、不声称已验收。",
+            names[index]
+        )),
+        Msg::user(text),
+    ];
+    Ok((job, messages))
 }
 
 pub struct Turn {
@@ -172,11 +208,10 @@ impl Turn {
 
     pub fn delegate(
         &mut self,
-        cfg: &LlmConfig,
+        ctx: &mut ToolCtx,
         args: &str,
-        cancel: &AtomicBool,
         usage: &mut Usage,
-    ) -> Result<String> {
+    ) -> Result<ToolOut> {
         ensure!(
             self.settings.enabled && !self.delegated,
             "本轮未启用协作或已派过单，请直接完成任务"
@@ -185,23 +220,36 @@ impl Turn {
             self.calls.saturating_add(2) <= self.settings.calls,
             "调用余量不足，保留主控收尾机会"
         );
-        let messages = request(args)?;
+        let (job, messages) = request(args)?;
+        let plan = delivery::Plan::prepare(&job, ctx, self.settings.run_scripts)?;
+        let tools: Vec<_> = plan.iter().map(delivery::Plan::tool).collect();
         self.delegated = true;
         let before = self.tokens;
-        let limit = self.reserve(&messages, &[], true)?;
-        let out = llm::chat_limited(cfg, &messages, &[], cancel, limit, &mut |_| {})?;
+        let limit = self.reserve(&messages, &tools, true)?;
+        let out = llm::chat_limited(
+            &ctx.cfg.llm,
+            &messages,
+            &tools,
+            ctx.cancel,
+            limit,
+            &mut |_| {},
+        )?;
         *usage = out.usage;
         self.settle(before, &out);
-        ensure!(!out.truncated, "专家草稿达到输出上限，已拒绝使用");
+        ensure!(!ctx.cancel.load(Ordering::SeqCst), "派单已取消");
+        ensure!(!out.truncated, "专家输出被截断，未写入文件");
+        if let Some(plan) = plan {
+            return plan.commit(ctx, &out.tool_calls);
+        }
         ensure!(
             out.tool_calls.is_empty() && !out.content.trim().is_empty(),
             "专家未返回有效草稿，禁止嵌套调用"
         );
         ensure!(out.content.len() <= 7500, "专家草稿过长，已拒绝截断执行");
-        Ok(format!(
-            "专家草稿（未经执行和验证）\n{}",
-            out.content.trim()
-        ))
+        Ok(ToolOut {
+            ok: true,
+            content: format!("专家建议（未经执行和验证）\n{}", out.content.trim()),
+        })
     }
 }
 
@@ -212,6 +260,7 @@ mod tests {
     fn enabled() -> Turn {
         Turn::new(&Settings {
             enabled: true,
+            run_scripts: false,
             calls: 3,
             tokens: 1000,
         })

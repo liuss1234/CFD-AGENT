@@ -583,7 +583,7 @@ impl Agent {
             let mut tools = tools::defs();
             tools.extend(self.mcp.defs());
             if team.available() {
-                tools.push(crate::team::definition());
+                tools.push(crate::team::definition(self.cfg.team.run_scripts));
             }
             let before = team.used();
             let limit = match team.reserve(&self.history, &tools, false) {
@@ -757,7 +757,18 @@ impl Agent {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     if call.name == crate::team::TOOL {
                         let mut usage = llm::Usage::default();
-                        let reply = team.delegate(&self.cfg.llm, &call.arguments, &self.cancel, &mut usage);
+                        let mut cfg = self.cfg.clone();
+                        if let Some(visible) = preview {
+                            cfg.geometry.visualize = visible;
+                            cfg.mesh.visualize = visible;
+                        }
+                        let mut ctx = ToolCtx {
+                            cfg: &mut cfg,
+                            wf: &mut self.wf,
+                            cancel: &self.cancel,
+                            emit: &mut emit,
+                        };
+                        let reply = team.delegate(&mut ctx, &call.arguments, &mut usage);
                         self.usage_in += usage.input;
                         self.usage_out += usage.output;
                         self.usage_cached += usage.cached;
@@ -767,7 +778,7 @@ impl Agent {
                             budget: team.meter(),
                         });
                         match reply {
-                            Ok(content) => tools::ToolOut { ok: true, content },
+                            Ok(output) => output,
                             Err(e) => tools::ToolOut { ok: false, content: format!("派单失败：{e}") },
                         }
                     } else if call.name.starts_with("mcp__") || call.name == "qflux_execute" {
@@ -879,11 +890,17 @@ impl Agent {
                     content: sanitize_tool_output(&result.content),
                 };
 
-                if call.name != crate::team::TOOL {
+                let receipt = if call.name == crate::team::TOOL {
+                    serde_json::from_str(&result.content).unwrap_or(serde_json::Value::Null)
+                } else {
+                    serde_json::Value::Null
+                };
+                let executed = receipt["tool"].as_str().unwrap_or(&call.name);
+                if executed != crate::team::TOOL || !result.ok {
                     last_tool_ok = Some(result.ok);
                 }
-                if experience::simulation_action(&call.name,&call.arguments) {
-                    experience_records.push(experience::observation(&self.cfg,experience_records.len()+1,&call.name,result.ok,&result.content));
+                if experience::simulation_action(executed,&call.arguments) {
+                    experience_records.push(experience::observation(&self.cfg,experience_records.len()+1,executed,result.ok,&result.content));
                 }
                 crate::progress::finish(
                     &mut self.wf,
@@ -896,7 +913,8 @@ impl Agent {
                 let _ = self.ev.send(AgentEv::Stage(self.wf.stage.label().into()));
                 self.publish_progress();
 
-                let summary = first_line(&result.content, 160);
+                let summary = crate::team::delivery::summary(&receipt)
+                    .unwrap_or_else(|| first_line(&result.content, 160));
                 let _ = self.ev.send(AgentEv::ToolEnd {
                     name: call.name.clone(),
                     ok: result.ok,
@@ -1854,15 +1872,20 @@ for line in sys.stdin:
     /// 端到端：本地模拟 OpenAI 兼容 SSE 服务，验证流式解析、工具调用与文件落盘
     #[test]
     fn end_to_end_with_mock_llm() {
-        run_mock_case(false);
+        run_mock_case(false, false);
     }
 
     #[test]
     fn isolated_expert_then_engineering_tools() {
-        run_mock_case(true);
+        run_mock_case(true, false);
     }
 
-    fn run_mock_case(collaborate: bool) {
+    #[test]
+    fn direct_delivery_never_echoes_script_to_main_model() {
+        run_mock_case(true, true);
+    }
+
+    fn run_mock_case(collaborate: bool, direct: bool) {
         use crate::config::{Config, Provider};
         use std::io::{Read, Write};
         use std::net::TcpListener;
@@ -1873,7 +1896,7 @@ for line in sys.stdin:
         listener.set_nonblocking(true).unwrap();
 
         let server = std::thread::spawn(move || {
-            for round in 0..if collaborate { 4 } else { 2 } {
+            for round in 0..if direct { 3 } else if collaborate { 4 } else { 2 } {
                 // 模拟服务自身也要有截止时间，避免请求提前结束后 server.join 永久等待。
                 // 30 秒覆盖 reqwest Client 首次初始化（Windows TLS/证书加载）的延迟。
                 let accept_deadline = Instant::now() + Duration::from_secs(30);
@@ -1932,7 +1955,20 @@ for line in sys.stdin:
                     defs.iter().any(|d| d["function"]["name"] == "delegate_task"));
                 assert_eq!(can_delegate, collaborate && round == 0);
                 assert_eq!(request_json["max_tokens"].is_number(), collaborate);
-                let body = if collaborate && round == 0 {
+                let body = if direct && round < 2 {
+                    let calls = if round == 0 {
+                        serde_json::json!([
+                            {"index":0,"id":"c1","function":{"name":"create_case","arguments":r#"{"name":"demo"}"#}},
+                            {"index":1,"id":"c2","function":{"name":"delegate_task","arguments":r#"{"role":"geometry","action":"save","task":"只写注释"}"#}}
+                        ])
+                    } else {
+                        assert_eq!(messages.len(), 2);
+                        assert_eq!(request_json["tools"].as_array().unwrap().len(), 1);
+                        assert_eq!(request_json["tools"][0]["function"]["name"], "deliver_geometry");
+                        serde_json::json!([{"index":0,"id":"expert","function":{"name":"deliver_geometry","arguments":r##"{"content":"# mock geometry"}"##}}])
+                    };
+                    format!("data: {}\n\ndata: [DONE]\n\n", serde_json::json!({"choices":[{"delta":{"tool_calls":calls}}]}))
+                } else if !direct && collaborate && round == 0 {
                     let call = serde_json::json!({"index":0,"id":"d1","function":{
                         "name":"delegate_task","arguments":r#"{"role":"geometry","task":"只写注释"}"#}});
                     format!("data: {}\n\ndata: [DONE]\n\n", serde_json::json!({"choices":[{"delta":{"tool_calls":[call]}}]}))
@@ -1943,7 +1979,7 @@ for line in sys.stdin:
                     assert_eq!(request_json["max_tokens"], 1536);
                     format!("data: {}\n\ndata: [DONE]\n\n", serde_json::json!({"choices":[{"delta":{"content":"# mock geometry"}}],
                         "usage":{"prompt_tokens":50,"completion_tokens":5}}))
-                } else if round == if collaborate { 2 } else { 0 } {
+                } else if !direct && round == if collaborate { 2 } else { 0 } {
                     assert_eq!(messages.len(), if collaborate {4} else {2});
                     if collaborate {
                         assert!(messages[3]["content"].as_str().unwrap().contains("# mock geometry"));
@@ -1957,7 +1993,13 @@ for line in sys.stdin:
                         "data: [DONE]\n\n"
                     ).to_string()
                 } else {
-                    assert_eq!(messages.len(), if collaborate {7} else {5});
+                    assert_eq!(messages.len(), if collaborate && !direct {7} else {5});
+                    if direct {
+                        assert!(!request_json.to_string().contains("# mock geometry"));
+                        let receipt: serde_json::Value = serde_json::from_str(messages[4]["content"].as_str().unwrap()).unwrap();
+                        assert_eq!(receipt["status"], "saved");
+                        assert_eq!(receipt["verified"], false);
+                    }
                     concat!(
                         "data: {\"choices\":[{\"delta\":{\"content\":\"已创建案例\"}}]}\n\n",
                         "data: {\"choices\":[{\"delta\":{\"content\":\"并写入脚本。\"}}]}\n\n",
@@ -2044,7 +2086,13 @@ for line in sys.stdin:
                         .unwrap_or(false)
             })
             .expect("未找到 demo 案例目录");
-        let file = case.join("geo.py");
+        let file = if direct {
+            let files = std::fs::read_dir(case.join("01_geometry")).unwrap().collect::<Vec<_>>();
+            assert_eq!(files.len(), 1);
+            files[0].as_ref().unwrap().path()
+        } else {
+            case.join("geo.py")
+        };
         assert!(file.is_file(), "工具未写入文件：{}", file.display());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "# mock geometry");
         // 会话与状态应落在 00_agent/
@@ -2056,7 +2104,7 @@ for line in sys.stdin:
         assert!(msgs.iter().any(|m| m.role == "user"));
         assert!(msgs
             .iter()
-            .any(|m| m.role == "tool" && m.name == "write_file" && m.ok));
+            .any(|m| m.role == "tool" && m.name == (if direct { "delegate_task" } else { "write_file" }) && m.ok));
 
         server.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);

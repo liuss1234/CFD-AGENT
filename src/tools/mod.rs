@@ -206,6 +206,12 @@ pub fn defs() -> Vec<ToolDef> {
 }
 
 pub fn execute(name: &str, raw_args: &str, ctx: &mut ToolCtx) -> ToolOut {
+    execute_traced(name, raw_args, ctx).0
+}
+
+/// 一次执行同时返回传统文本和本次调用的结构化证据。禁止为获取证据重跑工具。
+pub(crate) fn execute_traced(name: &str, raw_args: &str, ctx: &mut ToolCtx)
+    -> (ToolOut, Option<(ToolOutcome, Option<std::path::PathBuf>)>) {
     let stage = match name {
         "run_geometry" => Some(Stage::Geometry),
         "run_mesh" => Some(Stage::Mesh),
@@ -214,18 +220,20 @@ pub fn execute(name: &str, raw_args: &str, ctx: &mut ToolCtx) -> ToolOut {
     let mut outcome = ToolOutcome::new(stage);
     let output = dispatch(name, raw_args, ctx, &mut outcome);
     if !RECORDED_TOOLS.contains(&name) {
-        return output;
+        return (output, None);
     }
     outcome.finish(output);
     let root = common::paths::case_root(ctx);
-    if let Err(error) = outcome.persist(&root, &crate::run_store::unique_id()) {
+    let record = outcome.persist(&root, &crate::run_store::unique_id());
+    if let Err(error) = &record {
         // 存储故障明确显示；已完成的外部操作不会因此被重放或改写工作流。
         let warning = format!("结构化结果保存失败：{error:#}");
         ctx.wf.push_log(&warning);
         (ctx.emit)(ToolEv::Log(warning.clone()));
         outcome.message.push_str(&format!("\n{warning}"));
     }
-    outcome.render()
+    let output = outcome.render();
+    (output, Some((outcome, record.ok())))
 }
 
 /// 旧模型边界与失败阶段传播保持原样；结构化数据沿同步调用显式传入。
