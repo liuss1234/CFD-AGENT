@@ -11,23 +11,25 @@
 
 | 文件 | 说明 |
 |---|---|
-| `dist/Agent-v0.1.13-20261125.exe` | v0.1.13 Windows x64 单文件程序，提示词前缀缓存与上下文压缩优化 |
-| `dist/Agent-v0.1.13-win64-20261125.zip` | 便携包，含 Agent.exe、更新说明、输入区预览和散列清单，不含个人配置 |
-| `dist/Agent-v0.1.13-win64-20261125.zip.sha256` | 压缩包 SHA256 校验文件 |
+| `dist/仿真助手-v0.1.50-20261211.exe` | v0.1.50 Windows x64 单文件程序：技能体系可维护性（多技能仓库子路径安装、内置吊扇技能、QFLUX 多区 CGNS 实测结论固化）与宿主控制、配置安全加固 |
+| `dist/仿真助手-v0.1.50-win64-20261211.zip` | 便携包，含主程序、更新说明、散列清单与内置 CPython 3.8.10（`runtime\python38`），不含个人配置 |
+| `dist/仿真助手-v0.1.50-win64-20261211.zip.sha256` | 压缩包 SHA256 校验文件 |
 | `src/` | 全部源码（含中文注释，可调参数集中在 `config.rs` 文件头部与 `ui.rs` 视觉常量区） |
 
-本机保留旧版程序；当前程序以上述 v0.1.13 文件为准。源码仓库不包含本机案例、私有配置和厂商程序。
+本机保留旧版程序；当前程序以上述 v0.1.50 文件为准。源码仓库不包含本机案例、私有配置和厂商程序。
 
 ## 2. 快速开始（Windows）
 
-1. 双击 `dist/Agent-v0.1.13-20261125.exe`，窗口为无边框悬浮窗，默认置顶。
+1. 双击 `dist/仿真助手-v0.1.50-20261211.exe`，窗口为无边框悬浮窗，默认置顶。
 2. 点标题栏右侧「设置」，填写：
    - **AI 引擎**：`DeepSeek / OpenAI 兼容` → Base URL `https://api.deepseek.com/v1`、自己的 API Key、该接口实际支持的模型名称；
      或选 `Ollama 本地` → 地址 `http://127.0.0.1:11434`、模型 `qwen2.5:7b`（需先 `ollama serve` 并 `ollama pull qwen2.5:7b`，模型须支持 tools）。
    - **几何工具**：名称、可执行文件、参数模板（默认 FreeCAD：`freecadcmd`）。
    - **网格软件**：名称、可执行文件、参数模板（默认 Gmsh）。
    - **QFLUX**：安装根目录（`uiToCore`/`partition`/`qcore`/`recombine` 会自动在根目录、`bin/` 与 `Core/` 下查找），
-     MPI 启动器、并行核数、环境脚本（加载许可证的 `.bat`）。
+     MPI 启动器、并行核数、环境脚本（仅加载许可证/运行时的 `.bat`，不要填求解启动脚本）。
+     「结果校验 Python」可点「自动探测运行时」：优先使用 QFLUX 自带 `pyQFlux.exe`，版本按安装目录 `python3X.dll` 校验；
+     再点「测试导入 qfxPyApi」确认可独立回读结果。
    - **工作目录**：案例都创建在该目录下。
 3. 点「测试连接」确认模型可用 → 「保存」。
 4. 回到聊天页，直接说需求，例如：
@@ -220,6 +222,42 @@
 - 文件读写只允许在工作目录与当前案例目录内（路径做词法归一化，拒绝 `..` 逃逸）。
 - `run_command` 拦截明显危险的命令（如格式化磁盘、递归删除根目录等黑名单）。
 - API Key 仅保存在本地配置文件，界面摘要中脱敏显示。
+
+## 7.1 内嵌测试桩（v0.1.47 起）
+
+给外部 Agent（Codex 类、Trae 等支持 stdio MCP 的客户端）提供真实窗口内的交互巡检与视觉验收能力。
+
+启动方式（仅显式开启，正常启动不受影响）：
+
+```powershell
+# ui profile：Mock LLM + 假宿主，毫秒级回放，不碰真实模型与 CFD；工作区自动落在临时目录
+.\仿真助手-v0.1.50-20261211.exe --test-harness --profile ui
+
+# e2e profile：真实 LLM、真实 MCP 宿主与真实求解
+.\仿真助手-v0.1.50-20261211.exe --test-harness --profile e2e
+
+# 其他参数：--hidden 只做状态树巡检；--scenario text|tool 控制 Mock 回放；--allow-destructive 放行停止/删除类控件
+```
+
+MCP 客户端配置示例：
+
+```json
+{
+  "mcpServers": {
+    "qflux-harness": {
+      "command": "C:\\Users\\liuss\\Desktop\\dist\\仿真助手-v0.1.50-20261211.exe",
+      "args": ["--test-harness", "--profile", "ui"]
+    }
+  }
+}
+```
+
+工具（8 个）：`harness_state`、`harness_screenshot`、`harness_click`、`harness_wheel`、`harness_type`、`harness_key`、`harness_resize`、`harness_wait`。
+
+- 语义 ID 统一为 `h:<页面>.<区块>.<控件>`；列表项拼业务键（技能名、文件名、记录 ID），同帧重复 ID 会出现在状态树 `duplicate_ids` 中。
+- 事件注入发生在 `raw_input_hook`（begin_pass 之前），指针、滚轮、键盘状态与真实输入一致；输入前必须先点击让控件聚焦，测试桩不猜焦点。
+- `--hidden` 下窗口不渲染，截图不可用；文件对话框、系统剪贴板、窗口焦点不在这套注入的覆盖范围内。
+- 破坏性控件（含 stop/delete/clear/cancel/reset 关键词）默认拒绝点击，需要 `--allow-destructive`。
 
 ## 8. 从源码构建
 

@@ -5,6 +5,7 @@ pub(crate) mod common;
 mod context;
 mod files;
 mod geometry;
+mod knowledge;
 mod mesh;
 mod solver;
 pub(crate) mod outcome;
@@ -23,8 +24,9 @@ use crate::llm::ToolDef;
 use crate::workflow::{Stage, StepStatus};
 use serde_json::{json, Value};
 use crate::tools::common::validate_tool_args;
-use crate::tools::files::{tool_configure, tool_get_state, tool_create_case, tool_write_file, tool_read_file, tool_list_files, tool_get_output};
+use crate::tools::files::{tool_configure, tool_get_state, tool_create_case, tool_write_file, tool_write_files, tool_read_file, tool_list_files, tool_get_output};
 use crate::tools::geometry::tool_run_geometry;
+use crate::tools::knowledge::{tool_read_kb, tool_search_kb};
 use crate::tools::mesh::tool_run_mesh;
 use crate::tools::solver::{tool_qflux_run, tool_qflux_validate, tool_qflux_verify};
 use crate::tools::commands::{tool_run_command, tool_stop};
@@ -41,7 +43,7 @@ pub fn defs() -> Vec<ToolDef> {
     let mut definitions = vec![
         ToolDef {
             name: "configure".into(),
-            description: "修改智能体配置。只传需要修改的字段。用于设置几何工具、网格软件、QFLUX 路径/可执行文件名、核数、数据时刻、残差收敛阈值、工作目录、LLM 提供商与模型。".into(),
+            description: "修改仿真助手配置。只传需要修改的字段。用于设置几何工具、网格软件、QFLUX 路径/可执行文件名、核数、数据时刻、残差收敛阈值、工作目录、LLM 提供商与模型。".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -101,6 +103,29 @@ pub fn defs() -> Vec<ToolDef> {
                     "content": {"type": "string", "description": "完整文件内容"}
                 },
                 "required": ["path", "content"]
+            }),
+        },
+        ToolDef {
+            name: "write_files".into(),
+            description: "一次写入多个文件（批量落盘）。用于把标准案例模板的脚本、网格配置、参数文件一次性写入案例目录，减少多轮往返；路径与内容规则同 write_file。".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "files": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 20,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "path": {"type": "string", "description": "文件路径，相对案例目录"},
+                                "content": {"type": "string", "description": "完整文件内容"}
+                            },
+                            "required": ["path", "content"]
+                        }
+                    }
+                },
+                "required": ["files"]
             }),
         },
         ToolDef {
@@ -217,6 +242,23 @@ pub fn defs() -> Vec<ToolDef> {
                 "note":{"type":"string","description":"当前步骤的补充说明，可选"}
             },"required":["steps"]}),
         },
+        ToolDef {
+            name: "search_kb".into(),
+            description: "检索本地知识库（仅用户开启知识库后下发）。仅在软件操作（QFLUX/FreeCAD/Gmsh）、CFD 参数术语、报错处置、内部作业规范、手册标准查询时调用；常识、推理、代码与本地文件不要检索。返回命中的文档片段、来源文件与行号。".into(),
+            parameters: json!({"type":"object","properties":{
+                "query":{"type":"string","description":"检索关键词或问题描述"},
+                "limit":{"type":"integer","minimum":1,"maximum":8,"description":"返回条数，默认 5"}
+            },"required":["query"]}),
+        },
+        ToolDef {
+            name: "read_kb".into(),
+            description: "读取知识库文档原文（仅用户开启知识库后下发）。先用 search_kb 找到来源，仅在片段不足时按需分段读取；单次默认 120 行且受字符预算约束。".into(),
+            parameters: json!({"type":"object","properties":{
+                "doc":{"type":"string","description":"文档名，即 search_kb 返回的来源，如 手册/参数说明.md"},
+                "offset_lines":{"type":"integer","minimum":0,"description":"起始行偏移，默认 0"},
+                "max_lines":{"type":"integer","minimum":1,"maximum":400,"description":"本次最多返回行数，默认 120；单次输出另有字符预算"}
+            },"required":["doc"]}),
+        },
     ];
     for definition in &mut definitions {
         definition.parameters["additionalProperties"] = json!(false);
@@ -229,6 +271,13 @@ pub fn defs() -> Vec<ToolDef> {
         }
     }
     definitions
+}
+
+/// 按知识库总开关裁剪工具清单：关闭时不下发 search_kb / read_kb，避免模型误调用。
+pub fn retain_enabled_kb(tools: &mut Vec<ToolDef>, cfg: &crate::config::Config) {
+    if !cfg.kb_enabled {
+        tools.retain(|tool| !matches!(tool.name.as_str(), "search_kb" | "read_kb"));
+    }
 }
 
 pub fn execute(name: &str, raw_args: &str, ctx: &mut ToolCtx) -> ToolOut {
@@ -313,6 +362,14 @@ fn dispatch(config: &crate::workflow_config::WorkflowConfig, name: &str, raw_arg
         };
     }
 
+    // 「实时操作 QFLUX 窗口」开启时只允许 GUI 求解；必须在阶段预检前拦截
+    if name == "qflux_run" && ctx.cfg.qflux.live_gui {
+        return ToolOut {
+            ok: false,
+            content: "「实时操作 QFLUX 窗口」已开启，已禁止 qflux_run 后台计算；请在 QFLUX GUI 中通过 qflux_execute 完成求解，或由用户在设置页关闭该选项后重试".into(),
+        };
+    }
+
     let step_count = ctx.wf.steps.len();
     let prepared=crate::workflow_config::prepare(config,name,&args,ctx,outcome);
     let res = match prepared { Err(error)=>Err(error), Ok(())=>match name {
@@ -320,6 +377,7 @@ fn dispatch(config: &crate::workflow_config::WorkflowConfig, name: &str, raw_arg
         "get_state" => tool_get_state(ctx),
         "create_case" => tool_create_case(&args, ctx),
         "write_file" => tool_write_file(&args, ctx),
+        "write_files" => tool_write_files(&args, ctx),
         "read_file" => tool_read_file(&args, ctx),
         "list_files" => tool_list_files(&args, ctx),
         "run_geometry" => tool_run_geometry(&args, ctx, outcome),
@@ -330,6 +388,8 @@ fn dispatch(config: &crate::workflow_config::WorkflowConfig, name: &str, raw_arg
         "run_command" => tool_run_command(&args, ctx),
         "stop_process" => tool_stop(ctx),
         "get_output" => tool_get_output(&args, ctx),
+        "search_kb" => tool_search_kb(&args, ctx),
+        "read_kb" => tool_read_kb(&args, ctx),
         _ => Err(anyhow::anyhow!("未知工具：{name}")),
     }};
 
@@ -339,10 +399,15 @@ fn dispatch(config: &crate::workflow_config::WorkflowConfig, name: &str, raw_arg
             content: s,
         },
         Err(e) => {
-            if matches!(
-                name,
-                "run_command" | "run_geometry" | "run_mesh" | "qflux_run"
-            ) {
+            // 策略拒绝（实时模式路由 / 白名单 / 危险命令）说明这次调用按设计不允许执行，
+            // 并非外部程序真的跑失败了：失败结果照常返回给模型，但不把工作流阶段置为
+            // 「已失败」，避免一次被拒绝的尝试污染阶段标签与「最近失败」记录。
+            if !commands::is_policy_reject(&e)
+                && matches!(
+                    name,
+                    "run_command" | "run_geometry" | "run_mesh" | "qflux_run"
+                )
+            {
                 ctx.wf.stage = Stage::Failed;
                 if ctx.wf.steps.len() > step_count {
                     if let Some(step) = ctx.wf.steps.last_mut() {

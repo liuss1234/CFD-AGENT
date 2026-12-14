@@ -24,9 +24,11 @@ pub(super) fn fixture() -> (App, Receiver<AgentCmd>, Sender<AgentEv>) {
         preview_state: None,
         stage: "待开始".into(),
         collapsed: false,
+        about_open: false,
         notice: None,
+        notice_queue: Vec::new(),
         test_rx: None,
-        startup_warning: None,
+        startup_notes: Vec::new(),
         config_recovery_confirm: false,
         pal: Palette::QFLUX,
         tool_groups_open: Vec::new(),
@@ -37,8 +39,10 @@ pub(super) fn fixture() -> (App, Receiver<AgentCmd>, Sender<AgentEv>) {
         attachments: Vec::new(),
         pick: None,
         skills: Vec::new(),
+        kb_docs: Vec::new(),
         skill_install_input: String::new(),
         skill_job: None,
+        polish_job: None,
         skill_delete_confirm: None,
         prev_view: View::Chat,
         logo: None,
@@ -50,12 +54,15 @@ pub(super) fn fixture() -> (App, Receiver<AgentCmd>, Sender<AgentEv>) {
         focus_input: false,
         scroll_to_latest: false,
         turn_started: None,
+        last_timing: None,
         stopping: false,
         completed_stages: [false; 4],
         case_dir: None,
         output_viewer: crate::markdown::Viewer::default(),
         result_files: Vec::new(),
         connection_result: None,
+        runtime_test_rx: None,
+        runtime_test_result: None,
         models_rx: None,
         model_options: Vec::new(),
         stage_notes: Vec::new(),
@@ -133,13 +140,13 @@ pub(super) fn context() -> egui::Context {
     ctx
 }
 
-/// 与主窗口相同的页面顺序，收集真正绘制的文字矩形，检查按钮是否越界。
-fn render(
+/// 与主窗口相同的页面顺序，返回本帧实际绘制的形状（文字与控件矩形都在内）。
+fn frame_shapes(
     app: &mut App,
     ctx: &egui::Context,
     size: Vec2,
     events: Vec<egui::Event>,
-) -> Vec<(String, egui::Rect)> {
+) -> Vec<egui::Shape> {
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
         events,
@@ -173,6 +180,21 @@ fn render(
     if let Some(text) = example {
         app.insert_example(text);
     }
+    output
+        .shapes
+        .into_iter()
+        .map(|shape| shape.shape)
+        .collect()
+}
+
+/// 收集真正绘制的文字矩形，检查按钮是否越界。
+fn render(
+    app: &mut App,
+    ctx: &egui::Context,
+    size: Vec2,
+    events: Vec<egui::Event>,
+) -> Vec<(String, egui::Rect)> {
+    let shapes = frame_shapes(app, ctx, size, events);
     fn collect(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
         match shape {
             egui::Shape::Text(text) => out.push((
@@ -188,10 +210,30 @@ fn render(
         }
     }
     let mut text = Vec::new();
-    for shape in output.shapes {
-        collect(&shape.shape, &mut text);
+    for shape in &shapes {
+        collect(shape, &mut text);
     }
     text
+}
+
+/// 模拟一次完整点击：先按下再抬起，两帧之间保持指针位置。
+fn click(app: &mut App, ctx: &egui::Context, size: Vec2, point: egui::Pos2) {
+    for pressed in [true, false] {
+        frame_shapes(
+            app,
+            ctx,
+            size,
+            vec![
+                egui::Event::PointerMoved(point),
+                egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ],
+        );
+    }
 }
 
 #[test]
@@ -341,8 +383,9 @@ fn insert_prioritizes_edited_message_preserving_other_queued_work() {
     assert_eq!(app.pending[0].text, "普通排队");
 }
 
+/// 用户主动停止仍暂停队列；普通轮次失败不再暂停，队列继续派发下一条
 #[test]
-fn stop_and_failure_pause_queue_without_dropping_messages() {
+fn stop_pauses_queue_but_turn_failure_keeps_dispatching() {
     let (mut app, rx, events) = fixture();
     app.send_text("开始".into(), vec![]);
     rx.recv().unwrap();
@@ -352,6 +395,8 @@ fn stop_and_failure_pause_queue_without_dropping_messages() {
     app.pump();
     assert!(app.queue_paused && !app.busy && app.pending.len() == 1);
     assert!(rx.try_recv().is_err());
+
+    // 手动继续后，上一轮以失败结束不应再次暂停队列
     app.queue_paused = false;
     app.dispatch_pending();
     rx.recv().unwrap();
@@ -364,7 +409,9 @@ fn stop_and_failure_pause_queue_without_dropping_messages() {
         .unwrap();
     events.send(AgentEv::Busy(false)).unwrap();
     app.pump();
-    assert!(app.queue_paused && app.pending.len() == 1 && rx.try_recv().is_err());
+    assert!(!app.queue_paused, "普通失败不再自动暂停队列");
+    assert_eq!(app.pending.len(), 0);
+    assert!(matches!(rx.recv().unwrap(),AgentCmd::User{text,..} if text=="后续"));
 }
 
 #[test]
@@ -941,6 +988,80 @@ fn table_cells_are_vertically_centered_and_numeric_columns_align_right() {
     );
     assert!((rect("1.2").right() - rect("125.30").right()).abs() < 1.0);
     assert!((rect("数值").right() - rect("125.30").right()).abs() < 1.0);
+}
+
+/// 设置页「知识库」总开关必须能被真实点击切换，且只改草稿、不偷偷写入已保存配置。
+#[test]
+fn kb_master_switch_toggles_draft_state_on_click() {
+    let (mut app, _, _) = fixture();
+    app.view = View::Settings;
+    let ctx = context();
+    // 设置页内容较长，用足够高的窗口保证页签与开关都落在可点击区域。
+    let size = Vec2::new(520.0, 2400.0);
+
+    // 1) 点击「知识库」页签
+    let labels = render(&mut app, &ctx, size, Vec::new());
+    let tab = labels
+        .iter()
+        .find(|(text, _)| text == "知识库")
+        .expect("未绘制知识库页签")
+        .1
+        .center();
+    click(&mut app, &ctx, size, tab);
+    assert!(
+        app.ext_tab == ExtTab::Kb,
+        "点击后应切到知识库页签"
+    );
+
+    // 2) 定位「启用本地知识库」同一行的自绘开关（固定 34×18）
+    let shapes = frame_shapes(&mut app, &ctx, size, Vec::new());
+    fn collect(
+        shape: &egui::Shape,
+        texts: &mut Vec<(String, egui::Rect)>,
+        rects: &mut Vec<egui::Rect>,
+    ) {
+        match shape {
+            egui::Shape::Text(text) => texts.push((
+                text.galley.job.text.clone(),
+                egui::Rect::from_min_size(text.pos, text.galley.size()),
+            )),
+            egui::Shape::Rect(rect) => rects.push(rect.rect),
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect(shape, texts, rects);
+                }
+            }
+            _ => {}
+        }
+    }
+    let (mut texts, mut rects) = (Vec::new(), Vec::new());
+    for shape in &shapes {
+        collect(shape, &mut texts, &mut rects);
+    }
+    let row = texts
+        .iter()
+        .find(|(text, _)| text == "启用本地知识库")
+        .expect("未绘制总开关标题")
+        .1;
+    let switch = rects
+        .iter()
+        .find(|rect| {
+            (rect.width() - 34.0).abs() < 1.0
+                && (rect.height() - 18.0).abs() < 1.0
+                && (rect.center().y - row.center().y).abs() < 14.0
+        })
+        .expect("未找到总开关控件");
+
+    // 3) 点击开启，再点击关闭
+    assert!(!app.draft.kb_enabled, "默认应为关闭");
+    click(&mut app, &ctx, size, switch.center());
+    assert!(app.draft.kb_enabled, "第一次点击应开启知识库");
+    click(&mut app, &ctx, size, switch.center());
+    assert!(!app.draft.kb_enabled, "第二次点击应关闭知识库");
+    assert!(
+        !app.cfg.kb_enabled,
+        "未保存时不能改变已保存配置，避免点击即生效"
+    );
 }
 
 

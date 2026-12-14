@@ -28,6 +28,16 @@ mm → m 要对节点坐标乘 0.001。面积乘 1e-6，体积乘 1e-9。仅改�
 - 本机已验证 `cg_units_write(2,2,2,2,3)` 表示 kg、m、s、K、rad。长度坐标也实际缩放。按 CGNS 名称长度限制保持名称不超过 32 字节。
 - 手工用 h5py 拼 HDF5 节点曾得到目标软件无法读取的文件。h5py 可用于独立回读，但不以“HDF5 可打开”证明 CGNS 合规。标准写入后还需 Gmsh 和 QFlux 回读。
 
+### 本机 2026-12 实测：MSH 的 physical groups 必然丢失
+
+- `qfxPyApi/qxcmd.pyi` 的 `fileTypeEnum` 只有 `msh`，没有独立的 `gmsh` 类型；界面「fluent file (*.msh …)」与「Gmsh file (*.msh)」只是文件过滤器，背后是同一个解析器，选哪个结果相同。
+- 探针实验：两个相距 1 m、零连通的 1×1×1 立方体（289 节点，zoneA 414 tet + zoneB 378 tet，wallA 264 tri + wallB 258 tri）。`ICmdImportMesh` 导入后得到 1 个 `zone-0`（792 单元合并）、1 个 `bc-1`（522 面合并），`$PhysicalNames` 四条名称全部丢弃。两个体不连通仍被压成一区，说明导入器不按连通性分组，而是整体合并。
+- 真实双区网格（3.59M 单元）同样只得到 `zone-0` 与 `bc-1`（25,016 面），与探针结论一致。
+- 结论：MSH 路径只能做单区单面组的拓扑最小验证；双区 MRF 与命名边界**必须**用多区 CGNS，没有等价的 MSH 路径。
+- 写 CGNS 用安装目录自带的 `qxcgns340.dll`（本机实测 `cgsize_t` 为 8 字节），不要换其他 CGNS 库，也不要手工用 h5py 拼节点。换库前必须重新确认 ABI 与单位表。
+- 转换要点：只读打开 MSH，按 Physical Volume 拆 Zone；由正体积四面体统计三角面出现次数提取外表面（1 次=外表面，2 次=内部面，>2 次=非流形直接报错）；接口节点在两个 Zone 各存一份；每个 Physical Surface 只归入其实际作为外表面的那一区；写完后用 h5py 独立回读核对节点数、单元数、面数、包围盒与有向体积。
+- 本机实测结果：33 万单元双区网格转换为 14.6 MB CGNS，导入回读得到 `rotating_zone`（264,090 面）与 `static_zone`（447,858 面），以及 6 个命名边界（`interface_1`/`rotor`/`rod_1`、`interface_2`/`inlet`/`outlet`/`walls`/`rod_2`）；独立 h5py 回读 31 项检查 0 失败，界面几何位置核对 inlet 在 z=3.0 顶面、outlet 在 z=0 地面、walls 在 x/y=±2.0。
+
 ## QFlux 组织规则
 
 同一流路的三个网格区在本例中放在一个流体求解计算域 `fluid` 下。旋转运动应分配给 `fluid_rotating`；不必为了显示三个网格区而创建三个独立求解计算域。
@@ -103,3 +113,48 @@ $handoffScript = 'skills/freecad-gmsh-qflux/scripts/qflux_handoff.py'
 7. **退出码不可单独采信**：同一脚本首次 1、第二次 0 时，保留两次完整输出做差异对比，并对落盘结果独立验收。
 8. **结论限定执行环境**：实时 GUI 结论绑定宿主标识（如 `gui-20268`）；后台只读的 `checked=true` 只覆盖文件回读，不证明 GUI 状态、接口耦合或求解收敛。
 9. **对象创建后回读身份**：切片等对象创建返回 `ok` 后，回读 `names` 与范围元数据，以回读值作为创建证据。
+
+## 宿主内设置与后处理实测经验（2026-12，AxialFan-4 / 1800 RPM / 60 CFM）
+
+以下结论来自本机 TF-QFLUX 上完整跑通的记录，优先于对 `qfxPyApi/*.pyi` 的静态推断；`.pyi` 只声明部分反射成员，查不到不等于运行期没有。
+
+1. **带单位的量不要直接写 `.value`**：`.value` 读写的是标准单位原始值（角速度 rad/s、体积流量 m³/s），写 1800 会变成 17189 RPM。优先用 `variant.setValue(值, "单位名")`，如 `rot.velocity.setValue(1800, "RPM")`、`pri.volumeRate.setValue(60, "CFM")`；本机 `.pyi` 未声明该方法（属反射动态成员），若运行期报 `AttributeError` 再回退 `.value = 换算值`（RPM→rad/s 乘 π/30，CFM→m³/s 乘 0.0004719474432）。写入后用 `par.getUnitTypeCategory` / `getUnitNameList` 反查单位并换算回读，不以 `ok` 代替回读。
+2. **导出云图前先置 `attribute.highlight = False`**，否则叶片型线与切面边缘会带红橙描边。
+3. **取景必须手设 `ParallelScale`**：软件自动适配按整模型包围盒计算，单个切面会缩到看不清；按切面半径比例给值，不要保留兜底最小值。
+4. **曲线窗口每次导出前先删再建**：对同一窗口重复 `Update`，数据还在但曲线会变空白。
+5. **后处理对象不随工程保存**：切面、曲线窗口都由脚本重建，重开工程不要指望它们还在。
+
+6. **旋转区转速与轴必须成对写入**：`axis` 直接传 `list[float]`，`velocity` 只能走 `setValue(值, "单位名")`，两者改完后同一次提交：
+
+   ```python
+   rigid = pick(motion.rigidSystem.rigids, "rotor_Rotation")
+   rot = rigid.rotate
+   rot.axis = [0.0, 0.0, -1.0]          # 传 list，不要传 DoubleVector 等引用类型
+   rot.velocity.setValue(1800.0, "RPM")  # 不要给 velocity 直接赋 float
+   qxcmd.ICmdSetRigidBody(region_name, rigid_name, rigid)
+   ```
+
+   - `axis` 传 `DoubleVector`、`velocity` 直接赋 float，都会报 `TypeError: 运行时反射对象参数类型不匹配`；同一错误累计 3 次会触发工具冻结，整轮中断。
+   - 提交后从 `model` 重新取刚体回读 `axis` 与 `velocity.value`，不复用提交前的旧引用。
+   - 找不到运动块或刚体时，先回读 `motion.rigidSystem.rigids` 的名字再按名匹配，不要按下标猜。
+
+换算自检值：60 CFM = 0.028316846592 m³/s；1800 RPM = 188.495559 rad/s。
+
+7. **空（`None`）的函数型数值字段不能直接赋值**：新导入工程里 `rotate.velocity`、`pri.volumeRate` 读出来是 `None`。传 `float`、`variant(0)`、`doubleUnitValue()`、`txRotationVardefine()`、字典全部报 `TypeError: 运行时反射对象参数类型不匹配`；新建的 `txDefineAxisAngleVelocity()` / `bd.CBCFlowRate()` 内部字段同样是 `None`，`body.setRotate()` 返回的 `txDefineVelocity` 也一样。不要把这种失败归因为参数拼接错误或接口不存在，改用第 8 条。
+
+8. **用 case JSON 回灌写空字段（本机实测可行）**：绕过反射层的唯一稳定路径，三步：
+
+   ```python
+   qxcmd.ICmdExportCaseJson(r"case_01.json")     # 1) 导出当前工程
+   # 2) 本地改 JSON（这些键名已在导出文件里确认）
+   #    转速：region[0].motion[0].rigidBodySystem.rigidBody[0]
+   #          .custom.rotate.axisAngleVelocity.velocity
+   #          .const = [1800.0]，initValue = 1800.0（unitType 1025 = RPM，直接填 RPM）
+   #    流量：publicData.momentum.volumeRate.const = [0.028316846]（unitType 2816 = m³/s）
+   qxcmd.ICmdImportCaseJson(r"case_02.json")     # 3) 导回
+   qxcmd.ICmdExportCaseJson(r"case_03.json")     # 4) 再导出回读，不靠返回值判成功
+   ```
+
+   - 流量这一步要先让宿主生成字段：用 `bd.CBCFlowRate()` + `outFlow=1`、`flowType=1`、`directionType=1`、`referenceFrame=0` 调 `ICmdSetBoundaryCondition` 提交**类型**（不填值），导出后 `publicData.momentum` 里就会出现 `volumeRate` / `massRate`，此时再改 `const`。
+   - `ICmdImportCaseJson` / `ICmdExportCaseJson` 只接受路径字符串；`ICmdOpenCase` 必须传 `ICmdOpenCaseParameter`（`caseFile` + `onlyLoadCase=True`），传字符串会报反射类型错误。
+   - 实测结果：1800 RPM（unitType 1025）+ 60 CFM（unitType 2816）+ 轴 [0,0,-1] 写入并保存 `.qfx`，独立进程重开回读一致。

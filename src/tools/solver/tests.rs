@@ -52,6 +52,7 @@ fn serial_qflux_skips_partition_and_recombine_commands() {
 
     let mut cfg = Config::default();
     cfg.workspace = root.to_string_lossy().to_string();
+    cfg.qflux.live_gui = false; // 命令行求解测试需关闭实时 GUI 门禁
     cfg.qflux.mpi.clear();
     cfg.qflux.cores = 4; // MPI 留空仍明确采用串行模式。
     let mut wf = Workflow::default();
@@ -93,7 +94,7 @@ fn qflux_live_offline_validation_requires_a_verified_interpreter() {
     let mut emit = |_e: ToolEv| {};
     let mut ctx = ToolCtx { cfg:&mut cfg,wf:&mut wf,cancel:&cancel,emit:&mut emit };
     let out = execute("qflux_validate", r#"{"input":"mesh.cgns","expected":"expected.json"}"#, &mut ctx);
-    assert!(!out.ok && out.content.contains("qflux_check_exe"));
+    assert!(!out.ok && out.content.contains("自动探测运行时"));
     let out = execute("qflux_validate", r#"{"input":"case.qfx","expected":"expected.json","save_project":true}"#, &mut ctx);
     assert!(!out.ok, "固定验收工具不能接受保存工程或任意代码参数");
 }
@@ -238,4 +239,164 @@ fn solve_check_rejects_non_finite_residuals() {
     assert!(!summary.ok, "{}", summary.detail);
     assert!(summary.detail.contains("NaN/Inf"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P1-B1：expected 清单必须先满足最小契约，空壳 JSON 不能进入验收脚本。
+#[test]
+fn expected_manifest_requires_minimal_contract() {
+    let dir = std::env::temp_dir().join(format!("qfa-expected-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("expected.json");
+    let cases: &[(&str, &str)] = &[
+        (r#"{}"#, "units"),
+        (r#"{"units":"m"}"#, "regions"),
+        (r#"{"units":"m","regions":{}}"#, "regions"),
+        (
+            r#"{"units":"m","regions":{"fluid":{"cells":0,"nodes":10,"boundaries":{"inlet":1}}}}"#,
+            "cells",
+        ),
+        (
+            r#"{"units":"m","regions":{"fluid":{"cells":10,"nodes":0,"boundaries":{"inlet":1}}}}"#,
+            "nodes",
+        ),
+        (
+            r#"{"units":"m","regions":{"fluid":{"cells":10,"nodes":10}}}"#,
+            "boundaries",
+        ),
+        (
+            r#"{"units":"m","regions":{"fluid":{"cells":10,"nodes":10,"boundaries":{"inlet":0}}}}"#,
+            "boundaries",
+        ),
+    ];
+    for (text, needle) in cases {
+        std::fs::write(&path, text).unwrap();
+        let error = validate_expected_manifest(&path).unwrap_err().to_string();
+        assert!(
+            error.contains(needle),
+            "期望错误包含 {needle}，实际：{error}"
+        );
+    }
+    std::fs::write(
+        &path,
+        r#"{"units":"mm","regions":{"fluid":{"cells":100,"nodes":200,"boundaries":{"inlet":1,"wall":3}}}}"#,
+    )
+    .unwrap();
+    validate_expected_manifest(&path).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 构造标准运行目录：03_project/core/{case,data}，供 qflux_verify 使用
+fn setup_verify_case(tag: &str) -> (std::path::PathBuf, Config, Workflow, Arc<AtomicBool>) {
+    let root = std::env::temp_dir().join(format!(
+        "qfa-verify-{}-{}-{}",
+        tag,
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let project = root.join(DIR_PROJECT);
+    let case = project.join(adapters::CORE_SUBDIR).join("case");
+    let data = project.join(adapters::CORE_SUBDIR).join("data");
+    std::fs::create_dir_all(&case).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(case.join("SaveData.memory"), b"case").unwrap();
+    let mut cfg = Config::default();
+    cfg.workspace = root.to_string_lossy().to_string();
+    let mut wf = Workflow::default();
+    wf.reset(root.to_string_lossy().to_string());
+    (root, cfg, wf, Arc::new(AtomicBool::new(false)))
+}
+
+/// 核验通过时必须回填 solve_done，使 GUI 内求解也能更新工作流状态
+#[test]
+fn qflux_verify_backfills_solve_done_when_converged() {
+    let (root, mut cfg, mut wf, cancel) = setup_verify_case("pass");
+    let data = root
+        .join(DIR_PROJECT)
+        .join(adapters::CORE_SUBDIR)
+        .join("data");
+    std::fs::write(
+        data.join("fluid-Residual.dat"),
+        "#iter continuity U.x\n1 1.0 1.0\n2 3.0e-6 2.0e-6\n",
+    )
+    .unwrap();
+    std::fs::write(data.join("case-00002.dat"), b"field").unwrap();
+    let mut emit = |_event: ToolEv| {};
+    let mut ctx = ToolCtx {
+        cfg: &mut cfg,
+        wf: &mut wf,
+        cancel: &cancel,
+        emit: &mut emit,
+    };
+
+    assert!(!ctx.wf.solve_done);
+    let out = execute("qflux_verify", "{}", &mut ctx);
+    assert!(out.ok, "{}", out.content);
+    assert!(
+        out.content.contains("已回填求解完成状态"),
+        "{}",
+        out.content
+    );
+    assert!(ctx.wf.solve_done, "核验通过后应回填求解完成");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 核验不通过时返回失败报告，且不得改动求解完成状态
+#[test]
+fn qflux_verify_failure_keeps_solve_state_unset() {
+    let (root, mut cfg, mut wf, cancel) = setup_verify_case("fail");
+    let data = root
+        .join(DIR_PROJECT)
+        .join(adapters::CORE_SUBDIR)
+        .join("data");
+    std::fs::write(
+        data.join("fluid-Residual.dat"),
+        "#iter continuity U.x\n1 1.0 1.0\n2 3.0e-3 2.0e-3\n",
+    )
+    .unwrap();
+    let mut emit = |_event: ToolEv| {};
+    let mut ctx = ToolCtx {
+        cfg: &mut cfg,
+        wf: &mut wf,
+        cancel: &cancel,
+        emit: &mut emit,
+    };
+
+    let out = execute("qflux_verify", "{}", &mut ctx);
+    assert!(!out.ok, "未收敛不得通过：{}", out.content);
+    assert!(out.content.contains("qflux_verify"), "{}", out.content);
+    assert!(!ctx.wf.solve_done);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 实时操作开启时禁止 qflux_run 后台计算；关闭后放行
+#[test]
+fn qflux_run_is_blocked_only_in_live_gui_mode() {
+    let root = std::env::temp_dir().join(format!("qfa-live-gate-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut cfg = Config::default();
+    cfg.workspace = root.to_string_lossy().to_string();
+    cfg.qflux.live_gui = true;
+    let mut wf = Workflow::default();
+    wf.reset(root.to_string_lossy().to_string());
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut emit = |_event: ToolEv| {};
+    let mut ctx = ToolCtx {
+        cfg: &mut cfg,
+        wf: &mut wf,
+        cancel: &cancel,
+        emit: &mut emit,
+    };
+    let blocked = execute("qflux_run", r#"{"stage":"partition"}"#, &mut ctx);
+    assert!(!blocked.ok);
+    assert!(blocked.content.contains("实时操作 QFLUX 窗口"), "{}", blocked.content);
+
+    // 关闭实时操作后放行，由后续阶段自身给出业务错误（而非模式门禁）
+    ctx.cfg.qflux.live_gui = false;
+    let allowed = execute("qflux_run", r#"{"stage":"partition"}"#, &mut ctx);
+    assert!(!allowed.content.contains("实时操作 QFLUX 窗口"), "{}", allowed.content);
+    let _ = std::fs::remove_dir_all(&root);
 }

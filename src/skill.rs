@@ -267,13 +267,22 @@ pub fn missing_in(root: &Path, enabled: &[String]) -> Vec<String> {
 }
 
 /// 从 GitHub 地址安装技能，返回安装后的技能名（目录名）
-pub fn install_github(url: &str) -> Result<String> {
+///
+/// 支持三种地址形态：
+/// 1. 仓库根含 `SKILL.md`；
+/// 2. 一级子目录含 `SKILL.md`（自动定位）；
+/// 3. 多技能仓库中的指定技能：`https://github.com/owner/repo#skills/xxx`，
+///    或浏览器地址 `https://github.com/owner/repo/tree/main/skills/xxx`。
+pub fn install_github(input: &str) -> Result<String> {
+    // 必须先剥离子路径：带 `#` 片段或 `/tree/` 的地址直接交给 git clone 会失败。
+    let (url, subpath) = split_repo_url(input);
     let url = url.trim();
     if url.is_empty() {
         bail!("请输入 GitHub 仓库地址，例如 https://github.com/owner/skill-repo");
     }
-    if !(url.starts_with("https://") || url.starts_with("git@") || url.starts_with("http://")) {
-        bail!("地址需以 https:// 或 git@ 开头：{url}");
+    // 技能正文会进入系统提示词，明文 http 可被中间人替换成任意指令。
+    if !(url.starts_with("https://") || url.starts_with("git@")) {
+        bail!("地址需以 https:// 或 git@ 开头（不接受明文 http）：{url}");
     }
 
     let root = skills_root();
@@ -295,8 +304,14 @@ pub fn install_github(url: &str) -> Result<String> {
         bail!("git clone 失败：{}", tail(&msg, 600));
     }
 
-    // 仓库根目录或一级子目录中的 SKILL.md 即为技能内容
-    let src = find_skill_dir(&tmp).unwrap_or_else(|| tmp.clone());
+    // 技能定位优先级：地址里显式指定的子路径 > 仓库根/一级子目录 > 递归扫描多技能仓库
+    let src = match subpath.as_deref() {
+        Some(relative) => resolve_subdir(&tmp, relative)?,
+        None => match find_skill_dir(&tmp) {
+            Some(dir) => dir,
+            None => discover_skill_dir(&tmp)?,
+        },
+    };
     let dir_name = src
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
@@ -304,6 +319,10 @@ pub fn install_github(url: &str) -> Result<String> {
         .unwrap_or_else(|| "skill".into());
     let (title, _) = read_frontmatter(&src);
     let name = sanitize_name(if title.is_empty() { &dir_name } else { &title });
+    // 双保险：任何情况下都不允许名字解析到技能根之外。
+    if !is_safe_dir_name(&name) {
+        bail!("技能名不合法，已拒绝安装：{name}");
+    }
 
     let dest = root.join(&name);
     // 升级会整目录覆盖：先把用户已整理的经验暂存，新技能装好后再合并回去。
@@ -355,6 +374,10 @@ pub fn install_github(url: &str) -> Result<String> {
 
 /// 删除已安装技能（同时从配置里移除启用项）
 pub fn remove(name: &str) -> Result<()> {
+    // 与安装同一套校验：删除同样会 remove_dir_all，必须先拒绝越界名。
+    if !is_safe_dir_name(name) {
+        bail!("技能名不合法，已拒绝删除：{name}");
+    }
     let dir = skills_root().join(name);
     if dir.is_dir() {
         std::fs::remove_dir_all(&dir)
@@ -598,6 +621,121 @@ fn find_skill_dir(root: &Path) -> Option<PathBuf> {
     subs.into_iter().find(|p| read_body(p).is_some())
 }
 
+/// 把用户粘贴的地址拆成「clone 地址」与「仓库内技能子路径」。
+///
+/// 多技能仓库（如 `skills/<name>/SKILL.md`）需要子路径才能定位到单个技能。
+/// 支持两种常见写法：`...#skills/xxx` 片段，以及从浏览器复制的
+/// `https://github.com/<owner>/<repo>/tree/<branch>/<path>` 目录地址。
+fn split_repo_url(input: &str) -> (String, Option<String>) {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return (String::new(), None);
+    }
+    // 形式一：# 片段
+    if let Some((base, fragment)) = trimmed.split_once('#') {
+        let path = fragment.trim().trim_matches('/');
+        if path.is_empty() {
+            return (base.trim().to_string(), None);
+        }
+        return (base.trim().to_string(), Some(path.to_string()));
+    }
+    // 形式二：GitHub 网页目录地址 /tree/<branch>/<path...>
+    const HOST: &str = "github.com/";
+    let Some(pos) = trimmed.find(HOST) else {
+        return (trimmed.to_string(), None);
+    };
+    let head_end = pos + HOST.len();
+    let mut segs = trimmed[head_end..].split('/').filter(|s| !s.is_empty());
+    let (Some(owner), Some(repo), Some(kind), Some(_branch)) =
+        (segs.next(), segs.next(), segs.next(), segs.next())
+    else {
+        return (trimmed.to_string(), None);
+    };
+    if kind != "tree" && kind != "blob" {
+        return (trimmed.to_string(), None);
+    }
+    let mut path: Vec<&str> = segs.collect();
+    // blob 地址指向文件，取其所在目录
+    if kind == "blob" {
+        path.pop();
+    }
+    let base = format!("{}{owner}/{repo}", &trimmed[..head_end]);
+    if path.is_empty() {
+        return (base, None);
+    }
+    (base, Some(path.join("/")))
+}
+
+/// 校验并解析仓库内的技能子路径，拒绝 `..` 与符号链接越界。
+fn resolve_subdir(repo: &Path, relative: &str) -> Result<PathBuf> {
+    if relative.split(['/', '\\']).any(|seg| seg == "..") {
+        bail!("技能子路径不能包含 ..：{relative}");
+    }
+    let candidate = repo.join(relative.replace(['/', '\\'], std::path::MAIN_SEPARATOR_STR));
+    if read_body(&candidate).is_none() {
+        bail!("仓库内该目录没有 SKILL.md：{relative}");
+    }
+    let root_real = std::fs::canonicalize(repo)?;
+    let real = std::fs::canonicalize(&candidate)?;
+    if !real.starts_with(&root_real) {
+        bail!("技能子路径越界，已拒绝安装：{relative}");
+    }
+    Ok(candidate)
+}
+
+/// 递归扫描多技能仓库（深度 ≤ 3）定位 SKILL.md。
+///
+/// 只找到一个时直接安装；找到多个时不做猜测，而是给出可选清单，
+/// 避免一仓多技能时默默装错其中一个。
+fn discover_skill_dir(root: &Path) -> Result<PathBuf> {
+    fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        if depth > 3 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut subs: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect();
+        subs.sort();
+        for sub in subs {
+            let name = sub
+                .file_name()
+                .map(|value| value.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if name.starts_with('.') || name == "__pycache__" {
+                continue;
+            }
+            if read_body(&sub).is_some() {
+                out.push(sub);
+            } else {
+                walk(&sub, depth + 1, out);
+            }
+        }
+    }
+    let mut found: Vec<PathBuf> = Vec::new();
+    walk(root, 1, &mut found);
+    match found.len() {
+        0 => bail!("仓库内未找到含 SKILL.md 的技能目录"),
+        1 => Ok(found.remove(0)),
+        _ => {
+            let names: Vec<String> = found
+                .iter()
+                .filter_map(|path| path.strip_prefix(root).ok())
+                .map(|path| path.to_string_lossy().replace('\\', "/"))
+                .collect();
+            bail!(
+                "该仓库含 {} 个技能，请在地址后用 # 指定其一，例如 https://github.com/owner/repo#{}",
+                names.len(),
+                names[0]
+            )
+        }
+    }
+}
+
 /// 目录名合法化：只保留字母数字与少量符号
 fn sanitize_name(s: &str) -> String {
     let mut out = String::new();
@@ -608,12 +746,21 @@ fn sanitize_name(s: &str) -> String {
             out.push('-');
         }
     }
-    let out = out.trim_matches('-').to_string();
+    // '.' 在 Windows 文件名里本就非法；同时 "." / ".." 会让 root.join(&name)
+    // 逃逸到父目录，安装流程随后会对该路径执行 remove_dir_all，
+    // 直接删掉 skills/ 甚至整个 QFluxAgent 数据目录。
+    let out = out.trim_matches(|c| c == '-' || c == '.').to_string();
     if out.is_empty() {
         "skill".into()
     } else {
         out
     }
+}
+
+/// 目录名是否可安全拼接到技能根：拒绝空名、`.`、`..`、路径分隔符与盘符。
+/// `sanitize_name` 已过滤大部分字符，这里是落盘前的最后一道断言。
+fn is_safe_dir_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':'])
 }
 
 /// 调用 git（Windows 下不弹控制台）
@@ -654,6 +801,85 @@ mod tests {
     fn sanitize() {
         assert_eq!(sanitize_name("My Skill!"), "My-Skill");
         assert_eq!(sanitize_name("  "), "skill");
+    }
+
+    #[test]
+    fn sanitize_name_rejects_parent_directory_escape() {
+        // "." / ".." 会让 root.join(name) 逃逸到父目录，安装流程随后会 remove_dir_all。
+        assert_eq!(sanitize_name("."), "skill");
+        assert_eq!(sanitize_name(".."), "skill");
+        assert_eq!(sanitize_name("..."), "skill");
+        // 名字内部的点属于正常版本号，不应被误伤。
+        assert_eq!(sanitize_name("v1.0"), "v1.0");
+        assert!(!is_safe_dir_name(".."));
+        assert!(!is_safe_dir_name("."));
+        assert!(!is_safe_dir_name("a/b"));
+        assert!(is_safe_dir_name("v1.0"));
+    }
+
+    /// 明文 http 在 git 校验前就应被拒绝：技能正文会进入系统提示词。
+    #[test]
+    fn install_rejects_plain_http_before_clone() {
+        let error = install_github("http://example.com/skill").unwrap_err().to_string();
+        assert!(error.contains("不接受明文 http"), "{error}");
+        // 非 http 的非法地址同样应被挡住。
+        assert!(install_github("ftp://example.com/skill").is_err());
+    }
+
+    /// 多技能仓库地址：`#` 片段与 GitHub 网页目录地址都要能拆成 clone 地址 + 子路径。
+    #[test]
+    fn split_repo_url_supports_subdirectory_and_web_url() {
+        let (url, sub) = split_repo_url("https://github.com/liuss1234/cae-workflows");
+        assert_eq!(url, "https://github.com/liuss1234/cae-workflows");
+        assert!(sub.is_none());
+
+        let (url, sub) =
+            split_repo_url("https://github.com/liuss1234/cae-workflows#skills/ceiling-fan-cfd");
+        assert_eq!(url, "https://github.com/liuss1234/cae-workflows");
+        assert_eq!(sub.as_deref(), Some("skills/ceiling-fan-cfd"));
+
+        let (url, sub) = split_repo_url(
+            "https://github.com/liuss1234/cae-workflows/tree/main/skills/ceiling-fan-cfd",
+        );
+        assert_eq!(url, "https://github.com/liuss1234/cae-workflows");
+        assert_eq!(sub.as_deref(), Some("skills/ceiling-fan-cfd"));
+
+        // blob 指向文件时取所在目录
+        let (url, sub) = split_repo_url(
+            "https://github.com/liuss1234/cae-workflows/blob/main/skills/ceiling-fan-cfd/SKILL.md",
+        );
+        assert_eq!(url, "https://github.com/liuss1234/cae-workflows");
+        assert_eq!(sub.as_deref(), Some("skills/ceiling-fan-cfd"));
+    }
+
+    /// 子路径必须留在克隆目录内，且目标目录确实含 SKILL.md。
+    #[test]
+    fn resolve_subdir_rejects_escape_and_missing() {
+        let repo = std::env::temp_dir().join(format!("qfa-repo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(repo.join("skills/demo")).unwrap();
+        std::fs::write(repo.join("skills/demo/SKILL.md"), "---\nname: demo\n---\n").unwrap();
+        assert!(resolve_subdir(&repo, "skills/demo").is_ok());
+        assert!(resolve_subdir(&repo, "../outside").is_err());
+        assert!(resolve_subdir(&repo, "skills/missing").is_err());
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    /// 一仓多技能时不猜测，要求用 # 指定；只剩一个技能时自动定位。
+    #[test]
+    fn discover_skill_dir_requires_subpath_when_multiple() {
+        let repo = std::env::temp_dir().join(format!("qfa-multi-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        for name in ["alpha", "beta"] {
+            let dir = repo.join("skills").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("SKILL.md"), "---\nname: x\n---\n").unwrap();
+        }
+        let error = discover_skill_dir(&repo).unwrap_err().to_string();
+        assert!(error.contains("请在地址后用 # 指定"), "{error}");
+        std::fs::remove_dir_all(repo.join("skills/beta")).unwrap();
+        assert!(discover_skill_dir(&repo).is_ok());
+        let _ = std::fs::remove_dir_all(&repo);
     }
 
     #[test]

@@ -1,7 +1,6 @@
 //! QFLUX 调度、独立回读、GUI 脚本检查及阶段归档。
 
 use crate::adapters::{self, QStage};
-use crate::process::{CmdSpec};
 use crate::workflow::{Stage, StepStatus};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
@@ -220,6 +219,36 @@ pub(super) fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx, outcome: &mut supe
     } else {
         ctx.cfg.command_timeout_mins
     };
+    // 启动前预检（标准案例模板的一部分）：求解动辄数分钟，
+    // 先把「白跑一整轮」的常见参数问题提前暴露给用户和模型。
+    let mut preflight: Vec<String> = Vec::new();
+    if stage == QStage::Solve {
+        let cores = ctx.cfg.qflux.cores.max(1) as usize;
+        let avail = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(cores);
+        if cores > avail {
+            preflight.push(format!(
+                "核数 {cores} 超过本机逻辑核心数 {avail}，超订会明显拖慢求解"
+            ));
+        }
+        let tol = ctx.cfg.qflux.residual_tolerance;
+        if tol >= 1e-2 {
+            preflight.push(format!(
+                "残差阈值 {tol} 偏松，求解验收只能证明“数值稳定”，正式结论建议 ≤1e-3"
+            ));
+        }
+        let core_case = cwd.join(adapters::CORE_SUBDIR).join("case");
+        if !core_case.is_dir() {
+            preflight.push(format!(
+                "未找到 {}，请先完成前处理再求解",
+                core_case.display()
+            ));
+        }
+        for note in &preflight {
+            let _ = (ctx.emit)(ToolEv::Log(format!("启动前预检：{note}")));
+        }
+    }
     let outputs_before = crate::validation::snapshot(
         &[cwd.join(adapters::CORE_SUBDIR).join("data"), cwd.clone()],
         &["dat"],
@@ -229,6 +258,10 @@ pub(super) fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx, outcome: &mut supe
     }
     let memory_before = crate::validation::snapshot(&[cwd.join(adapters::CORE_SUBDIR).join("case")], &["memory"]);
     let mut rep = run_and_report(ctx, &spec, &title, ui_stage, timeout_mins, Some(outcome))?;
+    if !preflight.is_empty() {
+        // 预检结论随工具结果返回，避免模型只看到“跑完了”而忽略参数风险
+        rep.content = format!("预检：{}\n{}", preflight.join("；"), rep.content);
+    }
     let mut verified = true;
     if rep.ok {
         match stage {
@@ -317,13 +350,34 @@ pub(super) fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx, outcome: &mut supe
 pub(super) fn tool_qflux_validate(args: &Value, ctx: &mut ToolCtx, outcome: &mut super::outcome::ToolOutcome) -> Result<String> {
     outcome.stage = Some(ctx.wf.stage);
     let exe = ctx.cfg.qflux.check_exe.trim();
-    if exe.is_empty() { bail!("独立验收未启动：请先配置并验证 qflux_check_exe；不会根据 pyQFlux.exe 或 python38.dll 的存在猜测兼容性"); }
+    if exe.is_empty() { bail!("独立验收未启动：请先在设置页点「自动探测运行时」或手动配置与 qfxPyApi 匹配的解释器；不会根据 python38.dll 的存在猜测兼容性"); }
     let input = resolve_path(ctx, &get_str(args,"input").context("缺少 input")?)?;
     let expected = resolve_path(ctx, &get_str(args,"expected").context("缺少 expected")?)?;
     let extension = input.extension().map(|value| value.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    if !matches!(extension.as_str(), "qfx" | "cgns" | "msh") || !input.is_file() || !expected.is_file() {
-        bail!("验收输入必须为已有的 QFX/CGNS/MSH 文件，expected 必须为已有 JSON 清单");
+    // .ccm 是厂商原生网格，独立验收脚本只读 QFX/CGNS/MSH，必须先用 ccm2qfx 转换。
+    if extension == "ccm" {
+        let converter = Path::new(ctx.cfg.qflux.root.trim())
+            .join(if cfg!(windows) { "ccm2qfx.exe" } else { "ccm2qfx" });
+        if converter.is_file() {
+            bail!(
+                "检测到 .ccm 网格「{}」：独立验收只接受 QFX/CGNS/MSH，不能直接回读 .ccm。请先用安装目录中的 {} 将其转换为 .qfx（参数以该工具 --help 为准），再把生成的 .qfx 作为 input 重新验收；不要用 write_file 伪造 .qfx，也不要声称网格已完成。",
+                input.display(),
+                converter.display()
+            );
+        }
+        bail!(
+            "检测到 .ccm 网格「{}」：独立验收只接受 QFX/CGNS/MSH。请先用 QFLUX 的 ccm2qfx 转换（安装根目录未找到 ccm2qfx.exe，请确认配置的 QFLUX 根目录），再用生成的 .qfx 重新验收；不要用 write_file 伪造 .qfx。",
+            input.display()
+        );
     }
+    if !matches!(extension.as_str(), "qfx" | "cgns" | "msh") || !input.is_file() {
+        bail!("验收输入必须为已有的 QFX/CGNS/MSH 文件");
+    }
+    if !expected.is_file() {
+        bail!("expected 必须为已有 JSON 清单");
+    }
+    // 先校验清单结构，避免空壳 JSON 直接进入厂商验收脚本。
+    validate_expected_manifest(&expected)?;
     if !Path::new(ctx.cfg.qflux.root.trim()).is_dir() { bail!("请先配置有效的 QFLUX 安装根目录"); }
     if ctx.cancel.load(Ordering::SeqCst) {
         outcome.status = super::outcome::ToolStatus::Cancelled;
@@ -336,9 +390,24 @@ pub(super) fn tool_qflux_validate(args: &Value, ctx: &mut ToolCtx, outcome: &mut
     let script = directory.join(format!("qflux-handoff-{stamp}.py"));
     let output = directory.join(format!("qflux-handoff-{stamp}"));
     std::fs::write(&script, include_bytes!("../../assets/skills/freecad-gmsh-qflux/scripts/qflux_handoff.py"))?;
-    let mut spec = CmdSpec::new(exe);
-    spec.args = vec![script.to_string_lossy().into(),input.to_string_lossy().into(),"--expected".into(),expected.to_string_lossy().into(),
-        "--output-dir".into(),output.to_string_lossy().into(),"--qflux-directory".into(),ctx.cfg.qflux.root.clone()];
+    // 解释器参数模板必须与 exe 配套：pyQFlux 需要 `file` 子命令，普通 python 直接执行脚本。
+    let template = if ctx.cfg.qflux.check_args_template.trim().is_empty() {
+        crate::adapters::default_check_args_template(exe)
+    } else {
+        ctx.cfg.qflux.check_args_template.trim()
+    };
+    let vars = vec![
+        ("exe", exe.to_string()),
+        ("script", script.to_string_lossy().to_string()),
+    ];
+    let mut spec = crate::adapters::spec_from_template(
+        exe,
+        template,
+        &vars,
+        Some(PathBuf::from(&ctx.cfg.qflux.root)),
+    );
+    spec.args.extend([input.to_string_lossy().into(),"--expected".into(),expected.to_string_lossy().into(),
+        "--output-dir".into(),output.to_string_lossy().into(),"--qflux-directory".into(),ctx.cfg.qflux.root.clone()]);
     if extension=="qfx" { spec.args.push("--open-case".into()); }
     spec.cwd = Some(PathBuf::from(&ctx.cfg.qflux.root));
     let label = "执行方式：独立后台只读验收，不更新当前 GUI，也不保存输入工程";
@@ -358,6 +427,54 @@ pub(super) fn tool_qflux_validate(args: &Value, ctx: &mut ToolCtx, outcome: &mut
     if report["validation"]["passed"].as_bool()!=Some(true) { bail!("验收脚本未提供通过证据：{}",report_path.display()); }
     outcome.artifact(&case_root(ctx), &input, "qflux_input", None, false, Some(&before));
     Ok(format!("{label}\n独立验收通过：{}\n报告：{}\n本结果不证明接口耦合、收敛或当前 GUI 已更新。",report["validation"],report_path.display()))
+}
+
+/// 校验 expected 清单的必填结构，避免把空壳 JSON 当作验收依据。
+///
+/// 契约来自 `references/qflux-handoff.md`：units 为非空字符串；
+/// regions 为非空对象，每项含正整数 cells / nodes 与非空 boundaries（名称 → 计数）。
+fn validate_expected_manifest(path: &Path) -> Result<()> {
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("无法读取 expected 清单：{}", path.display()))?;
+    let value: Value = serde_json::from_str(&text)
+        .with_context(|| format!("expected 不是合法 JSON：{}", path.display()))?;
+    let object = value.as_object().context("expected 顶层必须是 JSON 对象")?;
+    match object.get("units") {
+        Some(Value::String(units)) if !units.trim().is_empty() => {}
+        Some(_) => bail!("expected.units 必须为非空字符串"),
+        None => bail!("expected 缺少 units（长度单位，如 m / mm）"),
+    }
+    let regions = object
+        .get("regions")
+        .and_then(Value::as_object)
+        .context("expected 缺少 regions 对象（形如 {\"fluid\": {...}}）")?;
+    if regions.is_empty() {
+        bail!("expected.regions 不能为空");
+    }
+    for (name, region) in regions {
+        let region = region
+            .as_object()
+            .with_context(|| format!("expected.regions.{name} 必须是对象"))?;
+        for key in ["cells", "nodes"] {
+            match region.get(key).and_then(Value::as_u64) {
+                Some(count) if count > 0 => {}
+                _ => bail!("expected.regions.{name}.{key} 必须为正整数"),
+            }
+        }
+        let boundaries = region
+            .get("boundaries")
+            .and_then(Value::as_object)
+            .with_context(|| format!("expected.regions.{name} 缺少 boundaries 对象"))?;
+        if boundaries.is_empty() {
+            bail!("expected.regions.{name}.boundaries 不能为空");
+        }
+        for (boundary, count) in boundaries {
+            if count.as_u64().unwrap_or(0) == 0 {
+                bail!("expected.regions.{name}.boundaries.{boundary} 必须为正整数计数");
+            }
+        }
+    }
+    Ok(())
 }
 
 /// GUI 脚本必须使用当前宿主上下文，禁止把独立进程生命周期命令带进 GUI。
@@ -395,12 +512,14 @@ pub(crate) fn qflux_script_source(raw: &str, ctx: &ToolCtx) -> Result<String> {
     Ok(text)
 }
 
-/// 只读核验当前案例的求解产物。
+/// 核验当前案例的求解产物，并在通过时回填求解完成状态。
 ///
 /// 依次检查：案例目录、03_project、已验收的运行目录、核心 CASE、残差收敛、
-/// 数据目录与末场文件。不启动进程、不写工作流阶段，便于在求解结束后反复调用。
+/// 数据目录与末场文件。不启动进程、不改变阶段顺序；唯一副作用是核验通过后
+/// 调用 `apply_solve_check` 把 `solve_done` 置为真并推进到后处理阶段，
+/// 使 GUI 内求解（不经过 `qflux_run`）也能得到原生状态回填。
 /// 未通过时以 `Err` 返回完整报告，把缺失项直接交给模型定位修复。
-pub(super) fn tool_qflux_verify(ctx: &ToolCtx) -> Result<String> {
+pub(super) fn tool_qflux_verify(ctx: &mut ToolCtx) -> Result<String> {
     let root = case_root(ctx);
     if !root.is_dir() {
         bail!("案例目录不存在：{}", root.display());
@@ -433,7 +552,7 @@ pub(super) fn tool_qflux_verify(ctx: &ToolCtx) -> Result<String> {
         Err(error) => format!("未找到完整末场（{error}）"),
     };
     let report = format!(
-        "只读核验（未启动进程、未改变工作流阶段）\n\
+        "求解核验（只读检查，不启动进程；通过后回填求解完成状态）\n\
          运行目录：{}\n\
          核心 CASE：{}\n\
          数据目录：{}（.dat 文件 {dat_count} 个）\n\
@@ -446,10 +565,17 @@ pub(super) fn tool_qflux_verify(ctx: &ToolCtx) -> Result<String> {
         check.detail
     );
     if check.ok {
-        Ok(report)
+        // 通过残差与末场核验后回填求解状态：GUI 求解不走 qflux_run，只有这里能更新工作流
+        let backfilled = apply_solve_check(ctx.wf, &check);
+        let state = if backfilled {
+            "已回填求解完成状态（solve_done=true），可进入后处理阶段"
+        } else {
+            "警告：求解已完成，但内置阶段映射未成功回填，请检查任务配置"
+        };
+        Ok(format!("{report}\n{state}"))
     } else {
         Err(anyhow::anyhow!(
-            "{report}\n处理建议：确认已通过 qflux_run stage=solve 或 recombine，并核对残差是否达标、末场迭代是否与残差一致。"
+            "{report}\n处理建议：用 qflux_execute 在 GUI 内完成求解（实时模式禁止 qflux_run）后再次调用 qflux_verify，并核对残差是否达标、末场迭代是否与残差一致；不要自写 verify 脚本替代本工具。"
         ))
     }
 }

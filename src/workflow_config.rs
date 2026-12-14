@@ -560,12 +560,17 @@ pub(crate) fn advance_tool(wf: &mut Workflow, tool: &str, arguments: &str) -> bo
 ///
 /// 该清单是代码层门禁的唯一判定依据：几何建模、网格划分阶段既不下发这些工具，
 /// 也会在调用入口直接拒绝。`list_qflux_hosts` 等只读查询不在其中，不会被拦截。
-pub(crate) const HOST_CONTROL_TOOLS: [&str; 5] = [
+///
+/// `ensure_qflux_host` 虽名义上是“确保宿主存在”，实际会拉起 GUI 并在多宿主时
+/// 返回“请调用 select_qflux_host”。若不下发选择工具却保留它，模型会收到指向
+/// 不可见工具的死胡同提示，因此一并纳入门禁。
+pub(crate) const HOST_CONTROL_TOOLS: [&str; 6] = [
     "select_qflux_host",
     "get_qflux_host_info",
     "run_qfx_python",
     "reset_qfx_python_context",
     "qflux_execute",
+    "ensure_qflux_host",
 ];
 
 /// 判断工具是否属于宿主控制白名单；兼容 MCP 前缀（如 `mcp__qflux-mcp__select_qflux_host`）。
@@ -577,9 +582,10 @@ pub(crate) fn is_host_control_tool(name: &str) -> bool {
 }
 
 /// 判断工具是否真正发起 QFLUX 计算（决定是否把阶段推进到求解）。
+/// 只认精确名或 `...__<名称>` 后缀，不再用 contains 兜底：
+/// 宽泛匹配会让任意名字含关键字的调用先把阶段推进到求解，从而绕过宿主门禁。
 fn is_qflux_compute_tool(name: &str) -> bool {
     ["qflux_execute", "qflux_run", "run_qfx_python"]
         .iter()
         .any(|tool| name == *tool || name.ends_with(&format!("__{tool}")))
-        || name.contains("qcore")
 }

@@ -132,6 +132,8 @@ impl Fixture {
         std::fs::write(&checker, CHECKER).unwrap();
         let mut cfg = Config::default();
         cfg.workspace = root.to_string_lossy().into_owned();
+        // 本组测试模拟命令行求解流程，需关闭实时 GUI 以放行 qflux_run
+        cfg.qflux.live_gui = false;
         cfg.geometry.exe = "python".into();
         cfg.geometry.visualize = false;
         cfg.geometry.args_template = "\"{exe}\" \"{script}\"".into();
@@ -366,6 +368,7 @@ fn host_control_whitelist_matches_exact_names_only() {
         "mcp__qflux-mcp__get_qflux_host_info",
         "mcp__qflux-mcp__run_qfx_python",
         "mcp__qflux-mcp__reset_qfx_python_context",
+        "mcp__qflux-mcp__ensure_qflux_host",
     ] {
         assert!(is_host_control_tool(tool), "{tool} 应属于宿主控制工具");
     }
@@ -395,4 +398,50 @@ fn advance_tool_recognizes_workspace_directories() {    let mut wf = Workflow::d
     let mut wf = Workflow::default();
     assert!(!advance_tool(&mut wf, "write_file", "{}"));
     assert_eq!(wf.stage, Stage::Idle);
+}
+
+/// 后处理完成必须有产物或图片证据：仅列目录不置 post_done（M20）
+#[test]
+fn listing_existing_results_does_not_complete_post() {
+    let root = std::env::temp_dir().join(format!("post-list-{}", crate::run_store::unique_id()));
+    std::fs::create_dir_all(root.join("04_results")).unwrap();
+    std::fs::write(root.join("04_results/old.png"), b"fixture").unwrap();
+    let mut wf = Workflow::default();
+    wf.reset(root.to_string_lossy().to_string());
+    wf.stage = Stage::Solve;
+    wf.solve_done = true;
+    let before = crate::progress::snapshot(&wf.case_dir);
+    super::post::finish(
+        &mut wf,
+        "list_files",
+        r#"{"path":"04_results"}"#,
+        true,
+        &before,
+        &[],
+    );
+    assert!(!wf.post_done, "列目录不能作为后处理完成证据");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// matplotlib 等离屏渲染不再是后处理特征词：违规出图不被确认为完成（M19）
+#[test]
+fn matplotlib_command_does_not_complete_post() {
+    let root = std::env::temp_dir().join(format!("post-mpl-{}", crate::run_store::unique_id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let mut wf = Workflow::default();
+    wf.reset(root.to_string_lossy().to_string());
+    wf.stage = Stage::Solve;
+    wf.solve_done = true;
+    let before = crate::progress::snapshot(&wf.case_dir);
+    super::post::finish(
+        &mut wf,
+        "run_command",
+        r#"{"program":"python","args":["matplotlib_plot.py"]}"#,
+        true,
+        &before,
+        &[],
+    );
+    assert_eq!(wf.stage, Stage::Solve, "matplotlib 不应推进后处理阶段");
+    assert!(!wf.post_done, "matplotlib 不能作为后处理完成证据");
+    let _ = std::fs::remove_dir_all(&root);
 }

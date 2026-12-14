@@ -45,6 +45,8 @@ impl App {
         let mut collapse = false;
         let mut pin = false;
         let mut toggle_max = false;
+        // 版本号文本区域：点击它打开「关于」窗口（所在区域同时承担标题栏拖动）。
+        let mut version_rect = egui::Rect::NOTHING;
         // 无边框窗口最大化后 Windows 会忽略 BeginResize，右下角手柄必然失效；
         // 因此提供显式的「最大化/还原」入口，并在最大化时隐藏手柄。
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
@@ -54,15 +56,17 @@ impl App {
                 ui.set_min_height(40.0);
                 ui.add_space(12.0);
                 draw_avatar_logo(ui, &self.logo, pal);
-                // 品牌名紧跟编译期版本号，形如 Agent-v0.1.26；间距置零避免中间出现空隙。
+                // 品牌名紧跟编译期版本号，形如 仿真助手-v0.1.26；间距置零避免中间出现空隙。
                 ui.scope(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.label(RichText::new("Agent").size(14.0).strong().color(pal.text));
-                    ui.label(
-                        RichText::new(format!("-v{}", env!("CARGO_PKG_VERSION")))
-                            .size(10.0)
-                            .color(pal.muted),
-                    );
+                    ui.label(RichText::new("仿真助手").size(14.0).strong().color(pal.text));
+                    version_rect = ui
+                        .label(
+                            RichText::new(format!("-v{}", env!("CARGO_PKG_VERSION")))
+                                .size(10.0)
+                                .color(pal.muted),
+                        )
+                        .rect;
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(8.0);
@@ -75,11 +79,22 @@ impl App {
                     if icon_button(ui, "—", pal).on_hover_text("最小化").clicked() {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                     }
-                    toggle_max = chrome_button(ui, if maximized { "还原" } else { "最大化" }, pal)
-                        .on_hover_text("最大化 / 还原窗口（也可双击标题栏）")
-                        .clicked();
-                    collapse = chrome_button(ui, "收起", pal).clicked();
-                    pin = chrome_button(
+                    toggle_max = chrome_button_ex(
+                        ui,
+                        if maximized { "还原" } else { "最大化" },
+                        pal,
+                        Some("h:widgets.window.maximize"),
+                    )
+                    .on_hover_text("最大化 / 还原窗口（也可双击标题栏）")
+                    .clicked();
+                    collapse = chrome_button_ex(
+                        ui,
+                        "收起",
+                        pal,
+                        Some("h:widgets.window.collapse"),
+                    )
+                    .clicked();
+                    pin = chrome_button_ex(
                         ui,
                         if self.cfg.always_on_top {
                             "置顶 开"
@@ -87,6 +102,7 @@ impl App {
                             "置顶 关"
                         },
                         pal,
+                        Some("h:widgets.window.always_on_top"),
                     )
                     .on_hover_text("切换窗口是否始终置顶")
                     .clicked();
@@ -104,10 +120,19 @@ impl App {
             ui.id().with("title-drag"),
             egui::Sense::click_and_drag(),
         );
+        // 点击版本号打开「关于」；该区域在拖动热区内，需在此处单独判定命中。
+        let hit_version = resp
+            .clicked()
+            .then(|| resp.interact_pointer_pos())
+            .flatten()
+            .is_some_and(|pos| version_rect.contains(pos));
+        if hit_version {
+            self.about_open = true;
+        }
         if resp.drag_started() && !maximized {
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
-        if resp.double_clicked() {
+        if resp.double_clicked() && !hit_version {
             // 双击标题栏切换最大化/还原（与系统窗口行为一致），收起仍由「收起」按钮触发。
             toggle_max = true;
         }
@@ -219,7 +244,7 @@ impl App {
             .on_hover_text(&self.stage);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(8.0);
-                if chrome_button(ui, "×", pal).clicked() {
+                if chrome_button_ex(ui, "×", pal, Some("h:widgets.window.close")).clicked() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 if chrome_button(ui, "展开", pal).clicked() {
@@ -332,6 +357,55 @@ impl App {
                 galley,
                 label_color,
             );
+        }
+    }
+
+    /// 「关于」窗口：点击标题栏版本号打开，展示作者、版本与项目说明。
+    pub(super) fn about_dialog(&mut self, ctx: &egui::Context) {
+        if !self.about_open {
+            return;
+        }
+        let pal = self.pal;
+        let mut open = true;
+        egui::Window::new("关于 仿真助手")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_min_width(320.0);
+                ui.add_space(2.0);
+                ui.label(RichText::new("仿真助手").size(18.0).strong().color(pal.text));
+                ui.label(
+                    RichText::new(format!("版本 v{}", env!("CARGO_PKG_VERSION")))
+                        .size(12.0)
+                        .color(pal.muted),
+                );
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("作者").size(12.0).color(pal.muted));
+                    ui.label(RichText::new("liuss").size(12.0).strong().color(pal.text));
+                });
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("QFLUX CFD 全流程 AI 智能体（桌面悬浮窗）")
+                        .size(12.0)
+                        .color(pal.text),
+                );
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new(format!(
+                        "© {} liuss. 保留所有权利。",
+                        chrono::Local::now().format("%Y")
+                    ))
+                    .size(10.5)
+                    .color(pal.muted),
+                );
+            });
+        if !open {
+            self.about_open = false;
         }
     }
 

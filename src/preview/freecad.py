@@ -64,7 +64,7 @@ def execute():
         status(dict(ok=False, error=str(error)))
 
 
-Gui.getMainWindow().setWindowTitle('FreeCAD · Agent · ' + CONFIG['title'])
+Gui.getMainWindow().setWindowTitle('FreeCAD · 仿真助手 · ' + CONFIG['title'])
 Gui.getMainWindow().show()
 print("[窗口] FreeCAD 界面已就绪", flush=True)
 QtCore.QTimer.singleShot(200, execute)

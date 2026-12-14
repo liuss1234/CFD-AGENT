@@ -1,4 +1,4 @@
-//! QFLUX 智能体 — 桌面悬浮窗入口
+//! 仿真助手 — 桌面悬浮窗入口
 //!
 //! 编译型实现：Rust + egui/eframe，主程序为单文件；CFD 任务依赖外部 FreeCAD、Gmsh、QFlux 和相应运行时。
 
@@ -12,6 +12,8 @@ mod config;
 #[cfg(windows)]
 mod credentials;
 mod experience;
+mod harness;
+mod kb;
 mod llm;
 mod markdown;
 mod mcp;
@@ -20,9 +22,11 @@ mod preview;
 mod process;
 mod progress;
 mod prompt;
+mod reuse;
 mod run_store;
 mod skill;
 mod store;
+mod telemetry;
 mod tools;
 mod ui;
 mod validation;
@@ -30,6 +34,10 @@ mod workflow;
 mod workflow_config;
 
 fn main() -> eframe::Result<()> {
+    // 假宿主：作为独立进程被 App 的 MCP 客户端拉起，不进入 GUI 启动路径。
+    if std::env::args_os().any(|arg| arg == "--fake-mcp") {
+        std::process::exit(harness::mock::serve_fake_mcp());
+    }
     if let Some(path) = std::env::args_os()
         .nth(1)
         .filter(|arg| arg == "--preview-job")
@@ -54,7 +62,7 @@ fn main() -> eframe::Result<()> {
                 "config_path": config::Config::path(),
                 "api_key_present": !cfg.llm.api_key.trim().is_empty(),
                 "provider": cfg.llm.provider,
-                "warning": warning,
+                "warning": warning.clone(),
             })
         );
         return Ok(());
@@ -65,17 +73,78 @@ fn main() -> eframe::Result<()> {
     if adapters::autodetect_config(&mut cfg) {
         cfg_changed = true;
     }
+    // 内嵌测试桩：显式 --test-harness 才开启，未开启时不影响正常启动。
+    // ui profile 用 Mock LLM + 假宿主；e2e profile 用真实配置、真实宿主与真实求解。
+    let harness_mode = std::env::args_os().any(|arg| arg == "--test-harness");
+    let harness_hidden = std::env::args_os().any(|arg| arg == "--hidden");
+    if harness_mode {
+        let profile = arg_value("--profile").unwrap_or_else(|| "ui".to_string());
+        if profile != "ui" && profile != "e2e" {
+            eprintln!("--profile 只支持 ui 或 e2e，收到 {profile}");
+            std::process::exit(2);
+        }
+        harness::mock::set_scenario(&arg_value("--scenario").unwrap_or_else(|| "text".to_string()));
+        harness::enable(std::env::args_os().any(|arg| arg == "--allow-destructive"));
+        if profile == "ui" {
+            let base = match harness::mock::start_llm() {
+                Ok(base) => base,
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
+            };
+            cfg.llm.base_url = base.clone();
+            cfg.llm.api_key = "harness".into();
+            cfg.llm.model = "harness".into();
+            cfg.mcp_servers = vec![config::McpServer {
+                name: "qflux-mcp".into(),
+                command: std::env::current_exe()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_default(),
+                args: vec!["--fake-mcp".into()],
+                env: Vec::new(),
+                enabled: true,
+            }];
+            harness::set_mock(harness::MockCfg {
+                base_url: base,
+                model: "harness".into(),
+            });
+            // ui profile 使用临时工作区，避免把测试案例与历史写进用户目录。
+            cfg.workspace = std::env::temp_dir()
+                .join("qflux-harness")
+                .join(std::process::id().to_string())
+                .to_string_lossy()
+                .to_string();
+        }
+        // 测试桩不得写回用户配置：Mock 覆盖只存在于本次进程。
+        cfg_changed = false;
+        cfg.ephemeral = true;
+        harness::mcp::spawn();
+    }
     // 部署内嵌技能：首次全量释放，升级时只更新变化的程序文件并备份旧版本
     if let Err(error) = skill::bootstrap_bundled(&mut cfg) {
         eprintln!("内嵌技能部署失败：{error:#}");
     }
+    // 知识库目录：即使总开关未开启也先建空目录，方便用户直接放入 .md/.txt 资料
+    if let Err(error) = std::fs::create_dir_all(kb::knowledge_root()) {
+        eprintln!("创建知识库目录失败：{error:#}");
+    }
     if cfg_changed {
         let _ = cfg.save();
     }
+    // 启动只读检测：配置明显偏离常见正确用法时只提示，不自动改配置。
+    // 配置读取失败属于错误（红），配置漂移属于建议（黄）。
+    let mut startup_notes: Vec<(String, bool)> =
+        warning.into_iter().map(|text| (text, true)).collect();
+    startup_notes.extend(
+        config::drift_warnings(&cfg)
+            .into_iter()
+            .map(|text| (text, false)),
+    );
     let always_on_top = cfg.always_on_top;
 
     let viewport = egui::ViewportBuilder::default()
-        .with_title("Agent")
+        .with_title("仿真助手")
         .with_inner_size([ui::WIN_W, ui::WIN_H])
         .with_min_inner_size([ui::MIN_WIN_W, ui::MIN_WIN_H])
         .with_decorations(false)
@@ -87,6 +156,12 @@ fn main() -> eframe::Result<()> {
             egui::WindowLevel::Normal
         })
         .with_icon(media::app_icon().unwrap_or_else(build_icon));
+    // --hidden 只用于状态树巡检：窗口不可见时不能承诺截图与真实布局。
+    let viewport = if harness_hidden {
+        viewport.with_visible(false)
+    } else {
+        viewport
+    };
 
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
@@ -96,10 +171,21 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "Agent",
+        "仿真助手",
         options,
-        Box::new(move |cc| Ok(Box::new(ui::App::new(cc, cfg, warning)))),
+        Box::new(move |cc| Ok(Box::new(ui::App::new(cc, cfg, startup_notes)))),
     )
+}
+
+/// 读取 `--name value` 形式的参数值。
+fn arg_value(name: &str) -> Option<String> {
+    let mut args = std::env::args_os().skip(1);
+    while let Some(arg) = args.next() {
+        if arg.to_string_lossy() == name {
+            return args.next().map(|value| value.to_string_lossy().to_string());
+        }
+    }
+    None
 }
 
 /// 程序图标：深色圆底 + 青色圆点

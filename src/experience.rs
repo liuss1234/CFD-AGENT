@@ -43,7 +43,7 @@ pub enum Kind { Action, Check, Pitfall, Pending }
 pub enum Category { Agent, Parameters, Tool, #[default] Unresolved }
 impl Category {
     pub fn label(&self)->&'static str {
-        match self {Self::Agent=>"Agent 调度/解析",Self::Parameters=>"参数传递",Self::Tool=>"底层工具/版本",Self::Unresolved=>"归属待确认"}
+        match self {Self::Agent=>"仿真助手调度/解析",Self::Parameters=>"参数传递",Self::Tool=>"底层工具/版本",Self::Unresolved=>"归属待确认"}
     }
 }
 impl Kind {

@@ -530,9 +530,14 @@ fn table_row(
     ui.painter().rect_filled(rect, 0, fill);
     let mut left = rect.left();
     for (i, (job, galley, link)) in jobs.into_iter().enumerate() {
-        // 表头整行居中；数据行第一列左对齐，其余列保留数值右对齐/文本左对齐。
+        // 表头：数值列与显式对齐列沿用列对齐（保证表头与数值右边缘一致），其余居中；
+        // 数据行第一列左对齐，其余列保留数值右对齐/文本左对齐。
         let cell_align = if header {
-            egui::Align::Center
+            if numeric[i] || align[i] != egui::Align::LEFT {
+                align[i]
+            } else {
+                egui::Align::Center
+            }
         } else if i == 0 {
             egui::Align::Min
         } else {

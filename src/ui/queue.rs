@@ -12,6 +12,27 @@ pub(super) struct PendingMessage {
     pub preview: Option<bool>,
 }
 
+/// 待发送行没有独立记录 ID：用附件名/案例目录名拼业务键，再带行号保证唯一。
+fn pending_row_key(message: &PendingMessage, index: usize) -> String {
+    let base = message
+        .files
+        .first()
+        .or(message.case_dir.as_ref())
+        .and_then(|path| path.file_name())
+        .map(|name| name.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let base: String = base
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let base = base.trim_matches('_');
+    if base.is_empty() {
+        format!("row_{index}")
+    } else {
+        format!("{base}_{index}")
+    }
+}
+
 impl App {
     /// 将运行中的输入保留为可编辑队列，不提前写入已执行的会话记录。
     pub(super) fn enqueue(&mut self, text: String, files: Vec<PathBuf>) -> bool {
@@ -101,6 +122,10 @@ impl App {
             self.pending.remove(0);
         } else {
             self.queue_paused = true;
+            self.toast(
+                "队列已暂停：上一条消息暂未派发成功，可稍后点击「继续队列」。".into(),
+                true,
+            );
         }
     }
 
@@ -125,11 +150,27 @@ impl App {
                             .size(11.0),
                     );
                     if self.queue_paused {
-                        if ui.small_button("继续队列").clicked() {
+                        let resp = ui.small_button("继续队列");
+                        crate::harness::on(
+                            "h:queue.header.resume",
+                            crate::harness::Role::Button,
+                            &resp,
+                            "继续队列",
+                        );
+                        if resp.clicked() {
                             self.queue_paused = false;
                         }
-                    } else if ui.small_button("暂停队列").clicked() {
-                        self.queue_paused = true;
+                    } else {
+                        let resp = ui.small_button("暂停队列");
+                        crate::harness::on(
+                            "h:queue.header.pause",
+                            crate::harness::Role::Button,
+                            &resp,
+                            "暂停队列",
+                        );
+                        if resp.clicked() {
+                            self.queue_paused = true;
+                        }
                     }
                 });
                 ScrollArea::vertical()
@@ -144,30 +185,51 @@ impl App {
                                     format!("{}", index + 1)
                                 });
                                 let width = (ui.available_width() - 100.0).max(60.0);
-                                ui.add_sized(
+                                let row_key = pending_row_key(message, index);
+                                let resp = ui.add_sized(
                                     [width, 24.0],
                                     TextEdit::singleline(&mut message.text)
                                         .hint_text("可编辑待发送消息"),
                                 );
-                                if ui
+                                crate::harness::on_val(
+                                    &format!("h:queue.row.text.{row_key}"),
+                                    crate::harness::Role::Input,
+                                    &resp,
+                                    "可编辑待发送消息",
+                                    message.text.as_str(),
+                                );
+                                let resp = ui
                                     .small_button("↪")
-                                    .on_hover_text("立即插入：中断当前操作，优先按此消息继续")
-                                    .clicked()
-                                {
+                                    .on_hover_text("立即插入：中断当前操作，优先按此消息继续");
+                                crate::harness::on(
+                                    &format!("h:queue.row.promote.{row_key}"),
+                                    crate::harness::Role::Button,
+                                    &resp,
+                                    "立即插入",
+                                );
+                                if resp.clicked() {
                                     promote = Some(index);
                                 }
-                                if ui
+                                let resp = ui
                                     .add_enabled(index > 0, egui::Button::new("↑").small())
-                                    .on_hover_text("上移")
-                                    .clicked()
-                                {
+                                    .on_hover_text("上移");
+                                crate::harness::on(
+                                    &format!("h:queue.row.move_up.{row_key}"),
+                                    crate::harness::Role::Button,
+                                    &resp,
+                                    "上移",
+                                );
+                                if resp.clicked() {
                                     move_up = Some(index);
                                 }
-                                if ui
-                                    .small_button("×")
-                                    .on_hover_text("删除待发送消息")
-                                    .clicked()
-                                {
+                                let resp = ui.small_button("×").on_hover_text("删除待发送消息");
+                                crate::harness::on(
+                                    &format!("h:queue.row.delete.{row_key}"),
+                                    crate::harness::Role::Button,
+                                    &resp,
+                                    "删除待发送消息",
+                                );
+                                if resp.clicked() {
                                     remove = Some(index);
                                 }
                             });

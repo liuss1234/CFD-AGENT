@@ -112,9 +112,15 @@ mod tests {
             r#"{"program":"python","args":["04_results\\plot_contours.py"]}"#
         ));
         assert!(post_tool("mcp__qflux-mcp__create_contour", "{}"));
-        assert!(post_tool(
+        // 提示词禁止离屏渲染出图：matplotlib 不再作为后处理完成证据。
+        assert!(!post_tool(
             "run_command",
             r#"{"program":"python","args":["-c","import matplotlib.pyplot as plt"]}"#
+        ));
+        // 明确的后处理脚本名仍是有效特征。
+        assert!(post_tool(
+            "run_command",
+            r#"{"program":"python","args":["postprocess.py"]}"#
         ));
         assert!(!post_tool(
             "write_file",

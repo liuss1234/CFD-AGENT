@@ -92,6 +92,13 @@ impl App {
                 ),
             ];
             for (text, tag) in examples {
+                // 分类标签转英文键，保证示例卡片 ID 稳定可读
+                let tag_key = match tag {
+                    "几何" => "geometry",
+                    "网格" => "mesh",
+                    "求解+后处理" => "solve_post",
+                    _ => "full_flow",
+                };
                 let resp = egui::Frame::default()
                     .fill(pal.card)
                     .stroke(Stroke::new(1.0_f32, pal.stroke))
@@ -129,6 +136,12 @@ impl App {
                     })
                     .response;
                 let resp = resp.interact(egui::Sense::click());
+                crate::harness::on(
+                    &format!("h:chat.examples.{tag_key}"),
+                    crate::harness::Role::Button,
+                    &resp,
+                    tag,
+                );
                 if resp.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
@@ -317,6 +330,12 @@ impl App {
                     })
                     .inner
                     .interact(egui::Sense::click());
+                crate::harness::on(
+                    &format!("h:chat.turn.{i}.process_toggle"),
+                    crate::harness::Role::Collapse,
+                    &response,
+                    if folded { "展开过程" } else { "收起过程" },
+                );
                 if response.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
@@ -384,6 +403,12 @@ impl App {
                             )
                         })
                         .inner;
+                    crate::harness::on(
+                        &format!("h:chat.turn.{i}.tool_group"),
+                        crate::harness::Role::Collapse,
+                        &response,
+                        &title,
+                    );
                     if response.clicked() {
                         if tool_group_open {
                             self.tool_groups_open.retain(|key| *key != first);
@@ -479,7 +504,14 @@ impl App {
                                             && !(busy && is_last)
                                             && !text.trim().is_empty()
                                         {
-                                            if ui.small_button("复制回答").clicked() {
+                                            let resp = ui.small_button("复制回答");
+                                            crate::harness::on(
+                                                &format!("h:chat.answer.{k}.copy"),
+                                                crate::harness::Role::Button,
+                                                &resp,
+                                                "复制回答",
+                                            );
+                                            if resp.clicked() {
                                                 ui.ctx().copy_text(text.clone());
                                             }
                                         }
@@ -558,10 +590,16 @@ impl App {
                 .max_height(90.0)
                 .show(ui, |ui| {
                     ui.label(RichText::new(error).color(pal.err));
-                    if ui.small_button("关闭提示").clicked() {
+                    let resp = ui.small_button("关闭提示");
+                    crate::harness::on(
+                        "h:chat.history.error_close",
+                        crate::harness::Role::Button,
+                        &resp,
+                        "关闭提示",
+                    );
+                    if resp.clicked() {
                         self.history_error = None;
-                    }
-                });
+                    }                });
         }
         if self.history_job.is_some() {
             ui.horizontal(|ui| {
@@ -572,7 +610,8 @@ impl App {
 
         if let Some(item) = self.history_open.clone() {
             ui.horizontal(|ui| {
-                if chrome_button(ui, "‹ 返回", pal).clicked() {
+                let resp = chrome_button_ex(ui, "‹ 返回", pal, Some("h:chat.history.back"));
+                if resp.clicked() {
                     back = true;
                 }
                 ui.add_space(2.0);
@@ -583,7 +622,7 @@ impl App {
                         .color(pal.text),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
+                    let resp = ui
                         .add_enabled(
                             !busy && !self.history_archived && item.stage != "删除未完成",
                             egui::Button::new(
@@ -604,9 +643,14 @@ impl App {
                             "删除未完成，请先检查残留文件"
                         } else {
                             "当前任务或案例管理执行中，请等待完成"
-                        })
-                        .clicked()
-                    {
+                        });
+                    crate::harness::on(
+                        "h:chat.history.continue",
+                        crate::harness::Role::Button,
+                        &resp,
+                        "继续对话",
+                    );
+                    if resp.clicked() {
                         continue_case = Some(item.clone());
                     }
                 });
@@ -729,22 +773,33 @@ impl App {
                 });
         } else {
             ui.horizontal(|ui| {
-                if ui
-                    .selectable_label(!self.history_archived, "历史案例")
-                    .clicked()
-                {
+                let resp = ui.selectable_label(!self.history_archived, "历史案例");
+                crate::harness::on_val(
+                    "h:chat.history.tab.active",
+                    crate::harness::Role::Radio,
+                    &resp,
+                    "历史案例",
+                    "历史案例",
+                );
+                if resp.clicked() {
                     self.history_archived = false;
                     refresh = true;
                 }
-                if ui
-                    .selectable_label(self.history_archived, "已归档")
-                    .clicked()
-                {
+                let resp = ui.selectable_label(self.history_archived, "已归档");
+                crate::harness::on_val(
+                    "h:chat.history.tab.archived",
+                    crate::harness::Role::Radio,
+                    &resp,
+                    "已归档",
+                    "已归档",
+                );
+                if resp.clicked() {
                     self.history_archived = true;
                     refresh = true;
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if chrome_button(ui, "刷新", pal).clicked() {
+                    let resp = chrome_button_ex(ui, "刷新", pal, Some("h:chat.history.refresh"));
+                    if resp.clicked() {
                         refresh = true;
                     }
                 });
@@ -798,6 +853,12 @@ impl App {
                     ui.set_width(ui.available_width());
                     for (idx, item) in items.iter().enumerate() {
                         ui.push_id(idx, |ui| {
+                            // 用案例目录名作为稳定业务键
+                            let case_key = item
+                                .dir
+                                .file_name()
+                                .map(|name| name.to_string_lossy().to_lowercase())
+                                .unwrap_or_else(|| format!("case{idx}"));
                             egui::Frame::default()
                                 .fill(pal.card)
                                 .stroke(Stroke::new(1.0_f32, pal.stroke))
@@ -872,6 +933,12 @@ impl App {
                                         ui.id().with("open-case-body"),
                                         egui::Sense::click(),
                                     );
+                                    crate::harness::on(
+                                        &format!("h:chat.history.case.{case_key}.open"),
+                                        crate::harness::Role::Button,
+                                        &open,
+                                        &item.name,
+                                    );
                                     if open.hovered() {
                                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                     }
@@ -883,7 +950,7 @@ impl App {
                                         ui.with_layout(
                                             Layout::right_to_left(Align::Center),
                                             |ui| {
-                                                if ui
+                                                let resp = ui
                                                     .add_enabled(
                                                         !busy,
                                                         egui::Button::new(
@@ -896,9 +963,16 @@ impl App {
                                                     )
                                                     .on_disabled_hover_text(
                                                         "任务运行或案例管理期间不可操作",
-                                                    )
-                                                    .clicked()
-                                                {
+                                                    );
+                                                crate::harness::on(
+                                                    &format!(
+                                                        "h:chat.history.case.{case_key}.delete"
+                                                    ),
+                                                    crate::harness::Role::Button,
+                                                    &resp,
+                                                    "删除",
+                                                );
+                                                if resp.clicked() {
                                                     management =
                                                         Some((item.clone(), HistoryAction::Delete));
                                                 }
@@ -907,22 +981,29 @@ impl App {
                                                 } else {
                                                     "归档"
                                                 };
-                                                if ui
-                                            .add_enabled(!busy, egui::Button::new(label).small())
-                                            .on_hover_text(
-                                                "归档只隐藏列表，保留全部原文件；已归档案例可恢复",
-                                            )
-                                            .clicked()
-                                        {
-                                            management = Some((
-                                                item.clone(),
-                                                if self.history_archived {
-                                                    HistoryAction::Restore
-                                                } else {
-                                                    HistoryAction::Archive
-                                                },
-                                            ));
-                                        }
+                                                let resp = ui
+                                                    .add_enabled(!busy, egui::Button::new(label).small())
+                                                    .on_hover_text(
+                                                        "归档只隐藏列表，保留全部原文件；已归档案例可恢复",
+                                                    );
+                                                crate::harness::on(
+                                                    &format!(
+                                                        "h:chat.history.case.{case_key}.archive"
+                                                    ),
+                                                    crate::harness::Role::Button,
+                                                    &resp,
+                                                    label,
+                                                );
+                                                if resp.clicked() {
+                                                    management = Some((
+                                                        item.clone(),
+                                                        if self.history_archived {
+                                                            HistoryAction::Restore
+                                                        } else {
+                                                            HistoryAction::Archive
+                                                        },
+                                                    ));
+                                                }
                                             },
                                         );
                                     });
@@ -1115,11 +1196,38 @@ impl App {
         });
     }
 
+    /// 结果文件展示分类：图片、数据、脚本、报告与日志、其它。
+    /// 分组避免求解脚本、场数据与图片在窄面板里混排成一长串。
+    fn result_category(path: &std::path::Path) -> (&'static str, u8) {
+        if crate::media::is_image(path) {
+            return ("图片", 0);
+        }
+        let ext = path
+            .extension()
+            .map(|ext| ext.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        match ext.as_str() {
+            "dat" | "res" | "out" | "chk" | "csv" | "json" | "h5" | "vtk" | "vtu" | "tec" => {
+                ("数据", 1)
+            }
+            "py" | "ps1" | "sh" | "bat" | "cmd" | "js" => ("脚本", 2),
+            "log" | "txt" | "md" => ("报告与日志", 3),
+            _ => ("其它", 4),
+        }
+    }
+
     pub(super) fn results_ui(&mut self, ui: &mut Ui) {
         let pal = self.pal;
         ui.horizontal(|ui| {
             ui.heading("结果文件");
-            if ui.button("刷新").clicked() {
+            let resp = ui.button("刷新");
+            crate::harness::on(
+                "h:chat.results.refresh",
+                crate::harness::Role::Button,
+                &resp,
+                "刷新",
+            );
+            if resp.clicked() {
                 self.refresh_results();
             }
         });
@@ -1155,41 +1263,76 @@ impl App {
             stroke: pal.stroke,
             size: 14.0,
         };
+        // 先按类别聚合，再在每组内按文件名排序，避免不同用途文件混排。
+        let mut groups: std::collections::BTreeMap<u8, (&'static str, Vec<&std::path::PathBuf>)> =
+            std::collections::BTreeMap::new();
+        for path in &self.result_files {
+            let (label, order) = Self::result_category(path);
+            groups
+                .entry(order)
+                .or_insert((label, Vec::new()))
+                .1
+                .push(path);
+        }
         ScrollArea::vertical()
             .id_salt("case-results")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                for path in &self.result_files {
-                    ui.push_id(path, |ui| {
-                        egui::Frame::NONE
-                            .fill(pal.card)
-                            .stroke(Stroke::new(1.0_f32, pal.stroke))
-                            .corner_radius(8)
-                            .inner_margin(Margin::symmetric(12, 10))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                                self.output_viewer.begin_document(ui.id().with(path));
-                                if crate::media::is_image(path) {
-                                    self.output_viewer.picture(
-                                        ui,
-                                        &name,
-                                        &path.to_string_lossy(),
-                                        &[],
-                                        &style,
-                                    );
-                                } else {
-                                    self.output_viewer.link(
-                                        ui,
-                                        &name,
-                                        &path.to_string_lossy(),
-                                        &[],
-                                        &style,
-                                    );
-                                }
-                            });
-                        ui.add_space(6.0);
-                    });
+                for (order, (label, mut files)) in groups {
+                    files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+                    // 图片是核心交付物默认展开；其余类别折叠，先看分类再看明细。
+                    let group_key = match order {
+                        0 => "images",
+                        1 => "data",
+                        2 => "scripts",
+                        3 => "reports",
+                        4 => "other",
+                        _ => "misc",
+                    };
+                    let resp = egui::CollapsingHeader::new(format!("{label}（{}）", files.len()))
+                        .id_salt(("result-group", order))
+                        .default_open(order == 0)
+                        .show(ui, |ui| {
+                            for path in files {
+                                ui.push_id(path, |ui| {
+                                    egui::Frame::NONE
+                                        .fill(pal.card)
+                                        .stroke(Stroke::new(1.0_f32, pal.stroke))
+                                        .corner_radius(8)
+                                        .inner_margin(Margin::symmetric(12, 10))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            let name =
+                                                path.file_name().unwrap_or_default().to_string_lossy();
+                                            self.output_viewer.begin_document(ui.id().with(path));
+                                            if crate::media::is_image(path) {
+                                                self.output_viewer.picture(
+                                                    ui,
+                                                    &name,
+                                                    &path.to_string_lossy(),
+                                                    &[],
+                                                    &style,
+                                                );
+                                            } else {
+                                                self.output_viewer.link(
+                                                    ui,
+                                                    &name,
+                                                    &path.to_string_lossy(),
+                                                    &[],
+                                                    &style,
+                                                );
+                                            }
+                                        });
+                                    ui.add_space(6.0);
+                                });
+                            }
+                        });
+                    crate::harness::on(
+                        &format!("h:chat.results.group.{group_key}"),
+                        crate::harness::Role::Collapse,
+                        &resp.header_response,
+                        label,
+                    );
                 }
             });
     }
@@ -1248,7 +1391,14 @@ impl App {
                 ))
                 .order(egui::Order::Foreground)
                 .show(ctx, |ui| {
-                    if ui.button("回到最新消息").clicked() {
+                    let resp = ui.button("回到最新消息");
+                    crate::harness::on(
+                        "h:chat.scroll.latest",
+                        crate::harness::Role::Button,
+                        &resp,
+                        "回到最新消息",
+                    );
+                    if resp.clicked() {
                         self.scroll_to_latest = true;
                     }
                 });
@@ -1389,17 +1539,25 @@ impl App {
         // 用固定宽度包裹下拉框：子 Ui 的 max_rect 宽度即 selector_width，
         // selected_text 按该宽度截断，三列合计绝不会超过面板宽度。
         macro_rules! fixed_combo {
-            ($ui:expr, $id:expr, $text:expr, $menu:expr) => {
+            ($ui:expr, $id:expr, $harness:expr, $value:expr, $text:expr, $menu:expr) => {
                 $ui.allocate_ui_with_layout(
                     Vec2::new(selector_width, combo_h),
                     Layout::left_to_right(Align::Center),
                     |ui| {
                         ui.set_width(selector_width);
-                        egui::ComboBox::from_id_salt($id)
-                            .selected_text($text)
+                        let text = $text.to_string();
+                        let resp = egui::ComboBox::from_id_salt($id)
+                            .selected_text(text.clone())
                             .width(selector_width)
                             .truncate()
                             .show_ui(ui, $menu);
+                        crate::harness::on_val(
+                            $harness,
+                            crate::harness::Role::Combo,
+                            &resp.response,
+                            &text,
+                            &$value.to_string(),
+                        );
                     },
                 );
             };
@@ -1410,20 +1568,32 @@ impl App {
             // 模型下拉始终可选：切换模型不影响正在运行的任务，
             // 避免 Agent 忙时被整体灰显、被误认为功能不可用。
             if self.cfg.llm.provider == Provider::OpenAi {
-                fixed_combo!(ui, "chat-model", self.cfg.llm.active_model(), |ui: &mut Ui| {
-                    for model in &model_options {
-                        if ui
-                            .selectable_value(
+                fixed_combo!(
+                    ui,
+                    "chat-model",
+                    "h:chat.combo.model",
+                    self.cfg.llm.active_model(),
+                    self.cfg.llm.active_model(),
+                    |ui: &mut Ui| {
+                        for model in &model_options {
+                            let resp = ui.selectable_value(
                                 &mut self.cfg.llm.model,
                                 model.clone(),
                                 model.as_str(),
-                            )
-                            .changed()
-                        {
-                            model_changed = true;
+                            );
+                            crate::harness::on_val(
+                                &format!("h:chat.combo.model.option.{}", model.to_lowercase()),
+                                crate::harness::Role::Radio,
+                                &resp,
+                                model.as_str(),
+                                model.as_str(),
+                            );
+                            if resp.changed() {
+                                model_changed = true;
+                            }
                         }
                     }
-                });
+                );
             } else {
                 ui.add_sized(
                     [selector_width, combo_h],
@@ -1438,56 +1608,104 @@ impl App {
             fixed_combo!(
                 ui,
                 "preview-next",
+                "h:chat.combo.preview",
+                match self.preview_next {
+                    None => "按设置",
+                    Some(true) => "本次打开",
+                    Some(false) => "本次关闭",
+                },
                 match self.preview_next {
                     None => "过程窗口：按设置",
                     Some(true) => "过程窗口：本次打开",
                     Some(false) => "过程窗口：本次关闭",
                 },
                 |ui: &mut Ui| {
-                    ui.selectable_value(&mut self.preview_next, None, "按各工具设置");
-                    ui.selectable_value(&mut self.preview_next, Some(true), "本次打开");
-                    ui.selectable_value(&mut self.preview_next, Some(false), "本次关闭");
+                    let resp = ui.selectable_value(&mut self.preview_next, None, "按各工具设置");
+                    crate::harness::on_val(
+                        "h:chat.combo.preview.option.settings",
+                        crate::harness::Role::Radio,
+                        &resp,
+                        "按各工具设置",
+                        "按设置",
+                    );
+                    let resp = ui.selectable_value(&mut self.preview_next, Some(true), "本次打开");
+                    crate::harness::on_val(
+                        "h:chat.combo.preview.option.open",
+                        crate::harness::Role::Radio,
+                        &resp,
+                        "本次打开",
+                        "本次打开",
+                    );
+                    let resp = ui.selectable_value(&mut self.preview_next, Some(false), "本次关闭");
+                    crate::harness::on_val(
+                        "h:chat.combo.preview.option.close",
+                        crate::harness::Role::Radio,
+                        &resp,
+                        "本次关闭",
+                        "本次关闭",
+                    );
                 }
             );
-            // 执行目录范围：全局固定在案例根目录，工作目录跟随当前案例。
-            // 悬停显示真实执行路径，避免只凭文字猜测。
+            // 目录权限两档：受限（案例 + 软件目录）/ 全局（完全访问所有目录）。
+            // 悬停同时显示权限范围与真实执行路径，避免只凭文字猜测。
             let scope_tip = match self.cfg.exec_scope {
-                ExecScope::Global => format!("命令在案例根目录执行：{}", self.cfg.workspace),
-                ExecScope::Case => self
-                    .case_dir
-                    .as_ref()
-                    .map(|p| format!("命令在当前案例目录执行：{}", p.display()))
-                    .unwrap_or_else(|| {
-                        format!("尚未创建案例，将在案例根目录执行：{}", self.cfg.workspace)
-                    }),
+                ExecScope::Global => format!(
+                    "全局：可读写任意目录（含系统目录，请谨慎）；命令默认在案例根目录执行：{}",
+                    self.cfg.workspace
+                ),
+                ExecScope::Case => {
+                    let exec = self
+                        .case_dir
+                        .as_ref()
+                        .map(|p| format!("命令在当前案例目录执行：{}", p.display()))
+                        .unwrap_or_else(|| {
+                            format!("尚未创建案例，将在案例根目录执行：{}", self.cfg.workspace)
+                        });
+                    format!("受限：只允许案例目录与软件安装目录；{exec}")
+                }
             };
             let scope_resp = ui.add_enabled_ui(!self.busy, |ui| {
                 fixed_combo!(
                     ui,
                     "exec-scope",
+                    "h:chat.combo.scope",
+                    match self.cfg.exec_scope {
+                        ExecScope::Global => "全局",
+                        ExecScope::Case => "受限",
+                    },
                     match self.cfg.exec_scope {
                         ExecScope::Global => "目录：全局",
-                        ExecScope::Case => "目录：工作目录",
+                        ExecScope::Case => "目录：受限",
                     },
                     |ui: &mut Ui| {
-                        if ui
-                            .selectable_value(
-                                &mut self.cfg.exec_scope,
-                                ExecScope::Case,
-                                "工作目录（当前案例）",
-                            )
-                            .clicked()
-                        {
+                        let resp = ui.selectable_value(
+                            &mut self.cfg.exec_scope,
+                            ExecScope::Case,
+                            "案例 + 软件目录（受限）",
+                        );
+                        crate::harness::on_val(
+                            "h:chat.combo.scope.option.case",
+                            crate::harness::Role::Radio,
+                            &resp,
+                            "案例 + 软件目录（受限）",
+                            "受限",
+                        );
+                        if resp.clicked() {
                             scope_changed = true;
                         }
-                        if ui
-                            .selectable_value(
-                                &mut self.cfg.exec_scope,
-                                ExecScope::Global,
-                                "全局（案例根目录）",
-                            )
-                            .clicked()
-                        {
+                        let resp = ui.selectable_value(
+                            &mut self.cfg.exec_scope,
+                            ExecScope::Global,
+                            "全局（完全访问所有目录）",
+                        );
+                        crate::harness::on_val(
+                            "h:chat.combo.scope.option.global",
+                            crate::harness::Role::Radio,
+                            &resp,
+                            "全局（完全访问所有目录）",
+                            "全局",
+                        );
+                        if resp.clicked() {
                             scope_changed = true;
                         }
                     }
@@ -1495,14 +1713,19 @@ impl App {
             });
             scope_resp.response.on_hover_text(scope_tip);
             if let Some(state) = &self.preview_state {
-                if ui
+                let resp = ui
                     .add_sized(
                         [tool_btn_w, combo_h],
                         egui::Button::new(RichText::new("查看工具窗口").size(11.0)),
                     )
-                    .on_hover_text("切换到外部工具窗口")
-                    .clicked()
-                {
+                    .on_hover_text("切换到外部工具窗口");
+                crate::harness::on(
+                    "h:chat.tool_window.focus",
+                    crate::harness::Role::Button,
+                    &resp,
+                    "查看工具窗口",
+                );
+                if resp.clicked() {
                     if let Err(error) = crate::preview::focus(state) {
                         self.toast(error.to_string(), true);
                     }
@@ -1544,15 +1767,23 @@ impl App {
                                     let name =
                                         file.file_name().unwrap_or_default().to_string_lossy();
                                     let short = name.chars().take(24).collect::<String>();
-                                    if ui
+                                    let resp = ui
                                         .button(format!(
                                             "{}{}  ×",
                                             short,
                                             if name.chars().count() > 24 { "…" } else { "" }
                                         ))
-                                        .on_hover_text(format!("{}\n点击移除附件", file.display()))
-                                        .clicked()
-                                    {
+                                        .on_hover_text(format!("{}\n点击移除附件", file.display()));
+                                    crate::harness::on(
+                                        &format!(
+                                            "h:chat.composer.attachment.{}.remove",
+                                            name.to_lowercase()
+                                        ),
+                                        crate::harness::Role::Button,
+                                        &resp,
+                                        "移除附件",
+                                    );
+                                    if resp.clicked() {
                                         remove = Some(idx);
                                     }
                                 }
@@ -1570,6 +1801,18 @@ impl App {
                 {
                     do_send = true;
                 }
+                // 有排队/运行中时，Shift+Enter 与点 ↪ 等价：立即插入并中断当前操作；
+                // 空闲时不消费，保留编辑器默认的换行行为。
+                let can_insert = self.busy
+                    || self.history_job.is_some()
+                    || !self.pending.is_empty()
+                    || self.queue_paused;
+                if focused
+                    && can_insert
+                    && ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Enter))
+                {
+                    do_insert = true;
+                }
                 let max_h = self.editor_height(ui, ctx);
                 ScrollArea::vertical()
                     .id_salt("message-editor")
@@ -1584,11 +1827,18 @@ impl App {
                                 .desired_width(f32::INFINITY)
                                 .font(FontId::proportional(13.0))
                                 .hint_text(if self.busy {
-                                    "补充需求：发送可排队，点 ↪ 立即插入…"
+                                    "补充需求：可排队，点 ↪ 或 Shift+Enter 立即插入…"
                                 } else {
                                     "描述目标，或拖入模型、网格与截图…"
                                 })
                                 .frame(false),
+                        );
+                        crate::harness::on_val(
+                            "h:chat.composer.input",
+                            crate::harness::Role::Input,
+                            &resp,
+                            "消息输入框",
+                            &self.input,
                         );
                         if self.focus_input {
                             resp.request_focus();
@@ -1602,41 +1852,79 @@ impl App {
                     });
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    if ui
+                    let resp = ui
                         .button("＋ 附件")
-                        .on_hover_text("添加模型、网格、截图或其他文件；也可拖入窗口")
-                        .clicked()
-                    {
+                        .on_hover_text("添加模型、网格、截图或其他文件；也可拖入窗口");
+                    crate::harness::on(
+                        "h:chat.composer.attach",
+                        crate::harness::Role::Button,
+                        &resp,
+                        "＋ 附件",
+                    );
+                    if resp.clicked() {
                         // 对话框在后台线程打开：选择文件时悬浮窗仍可拖动
                         self.start_pick(ui.ctx(), picker::Target::AttachFiles);
                     }
-                    if shot_chip(ui, pal).on_hover_text("粘贴剪贴板截图").clicked() {
+                    let resp = shot_chip(ui, pal).on_hover_text("粘贴剪贴板截图");
+                    crate::harness::on(
+                        "h:chat.composer.screenshot",
+                        crate::harness::Role::Button,
+                        &resp,
+                        "粘贴截图",
+                    );
+                    if resp.clicked() {
                         self.grab_clipboard();
+                    }
+                    let polish_label = if self.polish_job.is_some() {
+                        "润色中…"
+                    } else {
+                        "润色"
+                    };
+                    let resp = ui
+                        .add_enabled(
+                            self.polish_job.is_none(),
+                            egui::Button::new(RichText::new(polish_label).size(11.0)),
+                        )
+                        .on_hover_text(
+                            "按当前环节补全任务条件：已填内容保留，缺的条件用【】留空待填",
+                        );
+                    crate::harness::on(
+                        "h:chat.composer.polish",
+                        crate::harness::Role::Button,
+                        &resp,
+                        polish_label,
+                    );
+                    if resp.clicked() {
+                        self.start_polish(ui.ctx());
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let ready = !self.input.trim().is_empty() || !self.attachments.is_empty();
-                        if ui
+                        let send_label = if self.busy
+                            || self.history_job.is_some()
+                            || !self.pending.is_empty()
+                        {
+                            "加入队列"
+                        } else {
+                            "发送"
+                        };
+                        let resp = ui
                             .add_enabled(
                                 ready,
                                 egui::Button::new(
-                                    RichText::new(
-                                        if self.busy
-                                            || self.history_job.is_some()
-                                            || !self.pending.is_empty()
-                                        {
-                                            "加入队列"
-                                        } else {
-                                            "发送"
-                                        },
-                                    )
-                                    .strong()
-                                    .color(pal.on_accent),
+                                    RichText::new(send_label)
+                                        .strong()
+                                        .color(pal.on_accent),
                                 )
                                 .fill(pal.accent)
                                 .min_size(Vec2::new(72.0, 30.0)),
-                            )
-                            .clicked()
-                        {
+                            );
+                        crate::harness::on(
+                            "h:chat.composer.send",
+                            crate::harness::Role::Button,
+                            &resp,
+                            send_label,
+                        );
+                        if resp.clicked() {
                             do_send = true;
                         }
                         if self.busy
@@ -1644,34 +1932,43 @@ impl App {
                             || !self.pending.is_empty()
                             || self.queue_paused
                         {
-                            if ui
+                            let resp = ui
                                 .add_enabled(
                                     ready && self.history_job.is_none(),
                                     egui::Button::new("↪").min_size(Vec2::new(30.0, 30.0)),
                                 )
-                                .on_hover_text("立即插入：中断当前操作，按这条补充继续")
-                                .clicked()
-                            {
+                                .on_hover_text("立即插入（Shift+Enter）：中断当前操作，按这条补充继续");
+                            crate::harness::on(
+                                "h:chat.composer.insert",
+                                crate::harness::Role::Button,
+                                &resp,
+                                "立即插入",
+                            );
+                            if resp.clicked() {
                                 do_insert = true;
                             }
                         }
-                        if self.busy
-                            && ui
+                        if self.busy {
+                            let stop_label = if self.stopping {
+                                "正在停止…"
+                            } else {
+                                "停止"
+                            };
+                            let resp = ui
                                 .add_enabled(
                                     !self.stopping,
-                                    egui::Button::new(
-                                        RichText::new(if self.stopping {
-                                            "正在停止…"
-                                        } else {
-                                            "停止"
-                                        })
-                                        .color(pal.err),
-                                    )
-                                    .min_size(Vec2::new(46.0, 30.0)),
-                                )
-                                .clicked()
-                        {
-                            do_stop = true;
+                                    egui::Button::new(RichText::new(stop_label).color(pal.err))
+                                        .min_size(Vec2::new(46.0, 30.0)),
+                                );
+                            crate::harness::on(
+                                "h:chat.composer.stop",
+                                crate::harness::Role::Button,
+                                &resp,
+                                stop_label,
+                            );
+                            if resp.clicked() {
+                                do_stop = true;
+                            }
                         }
                     });
                 });
@@ -1712,6 +2009,8 @@ fn attachment_card(ui: &mut Ui, path: &std::path::Path, pal: Palette) {
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string());
+    // 附件 ID 使用文件名作为稳定业务键
+    let attachment_key = name.to_lowercase();
     // 类型徽标取扩展名，过长时截断到 4 个字符。
     let ext = path
         .extension()
@@ -1738,6 +2037,12 @@ fn attachment_card(ui: &mut Ui, path: &std::path::Path, pal: Palette) {
             let resp = ui
                 .add(egui::Image::new(&tex).fit_to_exact_size(draw))
                 .interact(egui::Sense::click());
+            crate::harness::on(
+                &format!("h:chat.attachment.{attachment_key}.image"),
+                crate::harness::Role::Button,
+                &resp,
+                &name,
+            );
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
@@ -1800,6 +2105,12 @@ fn attachment_card(ui: &mut Ui, path: &std::path::Path, pal: Palette) {
         })
         .response;
     let resp = resp.interact(egui::Sense::click());
+    crate::harness::on(
+        &format!("h:chat.attachment.{attachment_key}.card"),
+        crate::harness::Role::Button,
+        &resp,
+        &name,
+    );
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }

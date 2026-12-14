@@ -13,6 +13,9 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut resources = winres::WindowsResource::new();
         resources.set_icon("assets/Agent.ico");
+        // 资源管理器「属性 → 详细信息」中体现作者与版权
+        resources.set("CompanyName", "liuss");
+        resources.set("LegalCopyright", "Copyright (c) liuss");
         resources
             .compile()
             .expect("无法把 assets/Agent.ico 编译进 Windows EXE 资源");

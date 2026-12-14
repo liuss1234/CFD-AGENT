@@ -15,7 +15,11 @@ pub(crate) fn case_root(ctx: &ToolCtx) -> PathBuf {
     }
 }
 
-/// 解析并校验路径，只允许工作目录/案例目录/软件安装目录内。
+/// 解析并校验路径。
+///
+/// - 受限模式（默认）：只允许案例目录与软件安装目录内；
+/// - 全局模式：完全访问所有目录。
+///
 /// 校验前先解析真实路径，覆盖符号链接与 Windows junction 造成的越界。
 pub(crate) fn resolve_path(ctx: &ToolCtx, p: &str) -> Result<PathBuf> {
     let raw = PathBuf::from(p);
@@ -26,6 +30,10 @@ pub(crate) fn resolve_path(ctx: &ToolCtx, p: &str) -> Result<PathBuf> {
         base.join(raw)
     };
     let norm = real_path(&joined);
+    // 全局模式：用户显式选择完全访问，不再限制目录
+    if ctx.cfg.exec_scope.unrestricted() {
+        return Ok(norm);
+    }
     let mut allowed: Vec<PathBuf> = Vec::new();
     if !ctx.cfg.workspace.trim().is_empty() {
         allowed.push(real_path(Path::new(ctx.cfg.workspace.trim())));
@@ -35,7 +43,13 @@ pub(crate) fn resolve_path(ctx: &ToolCtx, p: &str) -> Result<PathBuf> {
     }
     // 软件安装目录：允许读取 QFLUX、几何/网格工具与技能目录
     allowed.extend(installed_dirs(ctx.cfg));
-    if allowed.is_empty() || allowed.iter().any(|r| norm.starts_with(r)) {
+    if allowed.is_empty() {
+        bail!(
+            "没有可用的允许目录（工作区与案例目录均为空），已拒绝路径访问：{}",
+            norm.display()
+        );
+    }
+    if within_allowed(&allowed, &norm) {
         Ok(norm)
     } else {
         bail!(
@@ -43,6 +57,36 @@ pub(crate) fn resolve_path(ctx: &ToolCtx, p: &str) -> Result<PathBuf> {
             norm.display()
         )
     }
+}
+
+/// 白名单判定：空清单一律拒绝，避免 fail-open 静默失去沙箱。
+fn within_allowed(allowed: &[PathBuf], path: &Path) -> bool {
+    !allowed.is_empty() && allowed.iter().any(|root| path.starts_with(root))
+}
+
+/// 写路径：在 [`resolve_path`] 基础上排除「模型只读」的目录。
+///
+/// 技能正文会进入系统提示词，软件安装目录承载外部可执行文件；
+/// 允许模型写入这两类目录，等于允许它改写自身行为准则或替换被调度的程序。
+pub(crate) fn resolve_write_path(ctx: &ToolCtx, p: &str) -> Result<PathBuf> {
+    let path = resolve_path(ctx, p)?;
+    // 全局模式是用户显式选择的完全访问，保持原语义。
+    if ctx.cfg.exec_scope.unrestricted() {
+        return Ok(path);
+    }
+    // 工作区/案例目录优先：用户可能把工作区设在安装目录内部，此时仍允许写入。
+    for dir in [ctx.cfg.workspace.trim(), ctx.wf.case_dir.trim()] {
+        if !dir.is_empty() && path.starts_with(real_path(Path::new(dir))) {
+            return Ok(path);
+        }
+    }
+    if installed_dirs(ctx.cfg).iter().any(|dir| path.starts_with(dir)) {
+        bail!(
+            "该目录只允许读取，不能写入：{}。写脚本请放到案例目录（01_geometry/、02_mesh/ 等）。",
+            path.display()
+        );
+    }
+    Ok(path)
 }
 
 /// 解析真实路径：存在的路径直接规范化（解开符号链接/junction），

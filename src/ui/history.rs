@@ -193,8 +193,21 @@ impl App {
             ui.label("请先停止外部计算、关闭占用文件。若只想从列表隐藏，请取消后选择“归档”。");
             ui.add_space(8.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add_enabled(!self.busy && self.history_job.is_none(), egui::Button::new(RichText::new("永久删除").color(pal.on_accent)).fill(pal.err)).clicked() { confirm = true; }
+                let confirm_button = ui.add_enabled(!self.busy && self.history_job.is_none(), egui::Button::new(RichText::new("永久删除").color(pal.on_accent)).fill(pal.err));
+                crate::harness::on(
+                    "h:history.delete_dialog.confirm",
+                    crate::harness::Role::Button,
+                    &confirm_button,
+                    "永久删除",
+                );
+                if confirm_button.clicked() { confirm = true; }
                 let cancel_button = ui.button("取消");
+                crate::harness::on(
+                    "h:history.delete_dialog.cancel",
+                    crate::harness::Role::Button,
+                    &cancel_button,
+                    "取消",
+                );
                 if first_frame { cancel_button.request_focus(); }
                 if cancel_button.clicked() { cancel = true; }
             });

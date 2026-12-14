@@ -2,7 +2,7 @@
 name: freecad-gmsh-qflux
 description: "使用 FreeCAD/OCC 与 Gmsh 完成 CFD 几何清理、流体域及旋转区建立、分区网格和米制导出，并在本机 QFlux 验证全部网格区、边界名称与工程回读。用于 CAD 到 QFlux 的前处理、Gmsh 导入兼容和分区丢失问题；附七叶风扇可复现示例，不包含 CFD 求解或气动设计优化。"
 metadata:
-  version: "1.1.1"
+  version: "1.2.5"
 ---
 
 # FreeCAD → Gmsh → QFlux CFD 前处理
@@ -15,6 +15,8 @@ metadata:
 - 建模、几何清理、流体域或网格生成：读 [几何与网格流程](references/geometry-meshing.md)。涉及真实工况的网格策略时，结合可用的 `cfd-preprocessing` 技能；本技能自身包含必要的几何和命名验收约束。
 - 米制导出、QFlux 中只显示一个区或边界缺失：读 [QFlux 交付与检查](references/qflux-handoff.md)，使用通用检查工具 `scripts/qflux_handoff.py`；调用 QFlux API 前先读该文档末尾的「调用高频坑点」。
 - 复现本次风扇或适配脚本：读 [七叶风扇示例与运行方法](references/fan-example.md)。`run_fan_example.py` 是这份特定风扇的运行器；其他零件需要重建零件映射、流体域方案及边界清单。
+- 小案例回归、验收口径或耗时对比：读 [圆柱绕流 2D 标准案例](references/standard-case-cylinder2d.md)，按其参数基线与后处理固定动作执行，并用 `write_files` 一次落盘脚本与参数文件。
+- 排查宿主连接、MCP 工具缺失、脚本执行链路或 API 声明不一致：读 [qflux-mcp 调用链与数据流](assets/qflux-mcp-architecture.md)，按其中的分层职责与失败分支定位，不凭工具名猜实现。
 
 ## 工作约定
 

@@ -61,7 +61,10 @@ impl RunReport {
 
 #[cfg(test)]
 pub(super) fn ctx_setup() -> (Config, Workflow, Arc<AtomicBool>) {
-    let dir = std::env::temp_dir().join(format!("qfa-tools-{}", std::process::id()));
+    // 每个测试独立目录：测试默认并行执行，共用同一临时目录会在清理时互相删除导致偶发失败。
+    static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("qfa-tools-{}-{seq}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut cfg = Config::default();
     cfg.workspace = dir.to_string_lossy().to_string();

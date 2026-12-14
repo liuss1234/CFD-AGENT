@@ -119,7 +119,7 @@ pub(crate) fn run_observed(
         _ => (&cfg.mesh.check_exe, &cfg.mesh.check_args_template),
     };
     if kind == "field" && check_exe.trim().is_empty() {
-        bail!("求解进程已结束，但尚未配置 qflux_check_exe（与 qfxPyApi 匹配的 Python）；末场未独立回读，不标完成、不归档。请在设置页配置求解结果校验器。");
+        bail!("求解进程已结束，但尚未配置结果校验运行时（与 qfxPyApi 匹配的 Python）；末场未独立回读，不标完成、不归档。请在设置页点「自动探测运行时」，或手动选择 QFLUX 自带 pyQFlux.exe。");
     }
     let id = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let directory = case
@@ -176,7 +176,8 @@ pub(crate) fn run_observed(
             check_exe.trim()
         };
         let template = if check_args.trim().is_empty() {
-            "\"{exe}\" \"{script}\""
+            // 未填模板时按解释器名称推断：pyQFlux 必须带 file 子命令，否则脚本不会被当作文件执行。
+            adapters::default_check_args_template(exe)
         } else {
             check_args.as_str()
         };
@@ -190,9 +191,12 @@ pub(crate) fn run_observed(
         spec = adapters::spec_from_template(exe, template, &vars, Some(case.to_path_buf()));
     }
     spec.env.push(("PYTHONIOENCODING".into(), "utf-8".into()));
-    // 与求解器共用许可证/运行时环境，避免自定义环境只对求解生效、回读失败。
+    // 与求解器共用许可证/运行时环境；但指向求解器启动器的脚本会被跳过，
+    // 否则 `call run_emag_solver.bat` 会因缺参直接退出，Python 校验根本不执行。
     if kind == "field" {
-        spec = adapters::wrap_env_script(spec, cfg.qflux.env_script.trim());
+        if let Some(env) = adapters::usable_env_script(cfg.qflux.env_script.trim()) {
+            spec = adapters::wrap_env_script(spec, env);
+        }
     }
     emit(ToolEv::Log(format!("外部产物校验：{}", spec.display())));
     let outcome = crate::process::run(

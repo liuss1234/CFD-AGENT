@@ -30,9 +30,17 @@ fn nonzero_exit_is_a_failed_tool_and_stage() {
     wf.reset(cfg.workspace.clone());
     let cancel = Arc::new(AtomicBool::new(false));
     let mut emit = |_| {};
+    // 受限模式禁止解释器内联代码（-c），改用磁盘脚本，退出码语义保持不变。
+    let script = path.join("exit17.py");
+    std::fs::write(&script, "import sys\nsys.exit(17)\n").unwrap();
+    let command = serde_json::json!({
+        "program": "python",
+        "args": [script.to_string_lossy()]
+    })
+    .to_string();
     let out = execute(
         "run_command",
-        r#"{"program":"python","args":["-c","import sys;sys.exit(17)"]}"#,
+        &command,
         &mut ToolCtx {
             cfg: &mut cfg,
             wf: &mut wf,

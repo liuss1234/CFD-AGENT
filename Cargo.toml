@@ -1,8 +1,9 @@
 [package]
 name = "qflux-agent"
-version = "0.1.29"
+version = "0.1.50"
 edition = "2021"
-description = "QFLUX CFD 全流程 AI 智能体（桌面悬浮窗）"
+description = "CFD 全流程 AI 智能体"
+authors = ["liuss"]
 
 [dependencies]
 eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
@@ -27,7 +28,7 @@ sha2 = "0.10"
 arboard = { version = "3.7", features = ["image-data"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem", "Win32_Security_Credentials"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem", "Win32_Security_Credentials", "Win32_System_Threading"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -596,6 +596,7 @@
       "tools": [
         "run_command",
         "write_file",
+        "write_files",
         "read_file",
         "list_files",
         "qflux_execute"
@@ -715,12 +716,15 @@
     "get_state",
     "create_case",
     "write_file",
+    "write_files",
     "read_file",
     "list_files",
     "qflux_execute",
     "qflux_verify",
     "run_command",
     "stop_process",
-    "get_output"
+    "get_output",
+    "search_kb",
+    "read_kb"
   ]
 }

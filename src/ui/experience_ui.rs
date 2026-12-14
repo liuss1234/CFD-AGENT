@@ -27,15 +27,26 @@ pub(super) fn draw_prompt(ui:&mut Ui,prompt:&mut TaskPrompt,skills:&[skill::Skil
             if prompt.saved{return;}
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui|{
-                egui::ComboBox::from_id_salt(("experience-target",&prompt.id))
+                // 同一帧可能有多张提示卡，ID 拼提示自身的业务键
+                let prompt_key=id_slug(&prompt.id);
+                let target_combo=egui::ComboBox::from_id_salt(("experience-target",&prompt.id))
                     .selected_text(if prompt.target.is_empty(){"选择已有 Skill"}else{&prompt.target})
                     .width((ui.available_width()-150.0).clamp(120.0,300.0)).truncate().show_ui(ui,|ui|{
-                        for meta in skills{ui.selectable_value(&mut prompt.target,meta.name.clone(),&meta.name);}
+                        for meta in skills{
+                            let choice=ui.selectable_value(&mut prompt.target,meta.name.clone(),&meta.name);
+                            crate::harness::on_val(&format!("h:experience.prompt.{prompt_key}.skill_option.{}",id_slug(&meta.name)),crate::harness::Role::Radio,&choice,&meta.name,&meta.name);
+                        }
                     });
-                if ui.add_enabled(!busy && !prompt.target.is_empty(),egui::Button::new("整理经验")).clicked(){
+                let target_text=if prompt.target.is_empty(){"选择已有 Skill".to_string()}else{prompt.target.clone()};
+                crate::harness::on_val(&format!("h:experience.prompt.{prompt_key}.target"),crate::harness::Role::Combo,&target_combo.response,"选择已有 Skill",&target_text);
+                let generate=ui.add_enabled(!busy && !prompt.target.is_empty(),egui::Button::new("整理经验"));
+                crate::harness::on(&format!("h:experience.prompt.{prompt_key}.generate"),crate::harness::Role::Button,&generate,"整理经验");
+                if generate.clicked(){
                     action=Some(ExperienceAction::Generate(prompt.evidence.clone(),prompt.target.clone()));
                 }
-                if ui.add_enabled(!busy,egui::Button::new("本次跳过")).clicked(){action=Some(ExperienceAction::Skip(prompt.clone()));}
+                let skip=ui.add_enabled(!busy,egui::Button::new("本次跳过"));
+                crate::harness::on(&format!("h:experience.prompt.{prompt_key}.skip"),crate::harness::Role::Button,&skip,"本次跳过");
+                if skip.clicked(){action=Some(ExperienceAction::Skip(prompt.clone()));}
             });
             if skills.is_empty(){ui.label(RichText::new("请先安装目标 Skill；整理不会自动创建独立经验技能。").size(10.0).color(pal.warn));}
         });
@@ -106,9 +117,12 @@ impl App {
                         let merge=review.merge(&review.items[index]);
                         let selectable=supported.is_ok() && !matches!(merge,Merge::Duplicate);
                         if !selectable{dialog.selected[index]=false;}
+                        // 条目无稳定标题，用序号 + 首条证据编号作为业务键
+                        let item_key=format!("{index}_{}",review.items[index].evidence_ids.first().map(|id|format!("evidence{id}")).unwrap_or_else(||"item".to_string()));
                         egui::Frame::NONE.fill(pal.input_bg).stroke(Stroke::new(1.0_f32,pal.stroke)).corner_radius(6).inner_margin(Margin::same(10)).show(ui,|ui|{
                             ui.horizontal(|ui|{
-                                ui.add_enabled(selectable,egui::Checkbox::new(&mut dialog.selected[index],"写入此条"));
+                                let include=ui.add_enabled(selectable,egui::Checkbox::new(&mut dialog.selected[index],"写入此条"));
+                                crate::harness::on_val(&format!("h:experience.review.{item_key}.include"),crate::harness::Role::Toggle,&include,"写入此条",if dialog.selected[index]{"true"}else{"false"});
                                 ui.label(RichText::new(review.items[index].kind.label()).size(10.0).color(if selectable{pal.accent}else{pal.warn}));
                             });
                             match &merge {
@@ -116,21 +130,33 @@ impl App {
                                 Merge::Duplicate=>{ui.label(RichText::new("与现有规则重复，将跳过").size(10.0).color(pal.muted));}
                                 Merge::Replace(old)=>{
                                     ui.label(RichText::new("更新同环境、同范围的旧规则；勾选后才替换").size(10.0).color(pal.warn));
-                                    ui.collapsing("查看原规则",|ui|{ui.add(egui::Label::new(old).wrap().selectable(true));});
+                                    let old_rule=ui.collapsing("查看原规则",|ui|{ui.add(egui::Label::new(old).wrap().selectable(true));});
+                                    crate::harness::on(&format!("h:experience.review.{item_key}.old_rule"),crate::harness::Role::Collapse,&old_rule.header_response,"查看原规则");
                                 }
                             }
                             if let Err(error)=supported{ui.add(egui::Label::new(RichText::new(error.to_string()).size(10.0).color(pal.warn)).wrap());}
                             let item=&mut review.items[index];
-                            egui::ComboBox::from_id_salt(("experience-category",index)).selected_text(item.category.label()).show_ui(ui,|ui|{
+                            let category_combo=egui::ComboBox::from_id_salt(("experience-category",index)).selected_text(item.category.label()).show_ui(ui,|ui|{
                                 for category in [experience::Category::Unresolved,experience::Category::Agent,experience::Category::Parameters,experience::Category::Tool]{
-                                    let label=category.label();ui.selectable_value(&mut item.category,category,label);
+                                    let label=category.label();
+                                    let choice=ui.selectable_value(&mut item.category,category,label);
+                                    crate::harness::on_val(&format!("h:experience.review.{item_key}.category_option.{}",id_slug(label)),crate::harness::Role::Radio,&choice,label,label);
                                 }
                             });
-                            ui.label("标题");ui.add(TextEdit::singleline(&mut item.title).desired_width(f32::INFINITY));
-                            ui.label("适用条件与限制");ui.add(TextEdit::multiline(&mut item.scope).desired_rows(2).desired_width(f32::INFINITY));
-                            ui.label("经验");ui.add(TextEdit::multiline(&mut item.lesson).desired_rows(2).desired_width(f32::INFINITY));
-                            ui.label("下次具体怎么做");ui.add(TextEdit::multiline(&mut item.action).desired_rows(3).desired_width(f32::INFINITY));
-                            ui.collapsing(format!("执行证据：{:?}",item.evidence_ids),|ui|{
+                            crate::harness::on_val(&format!("h:experience.review.{item_key}.category"),crate::harness::Role::Combo,&category_combo.response,"经验类别",&item.category.label());
+                            ui.label("标题");
+                            let title_input=ui.add(TextEdit::singleline(&mut item.title).desired_width(f32::INFINITY));
+                            crate::harness::on_val(&format!("h:experience.review.{item_key}.title"),crate::harness::Role::Input,&title_input,"标题",&item.title);
+                            ui.label("适用条件与限制");
+                            let scope_input=ui.add(TextEdit::multiline(&mut item.scope).desired_rows(2).desired_width(f32::INFINITY));
+                            crate::harness::on_val(&format!("h:experience.review.{item_key}.scope"),crate::harness::Role::Input,&scope_input,"适用条件与限制",&item.scope);
+                            ui.label("经验");
+                            let lesson_input=ui.add(TextEdit::multiline(&mut item.lesson).desired_rows(2).desired_width(f32::INFINITY));
+                            crate::harness::on_val(&format!("h:experience.review.{item_key}.lesson"),crate::harness::Role::Input,&lesson_input,"经验",&item.lesson);
+                            ui.label("下次具体怎么做");
+                            let action_input=ui.add(TextEdit::multiline(&mut item.action).desired_rows(3).desired_width(f32::INFINITY));
+                            crate::harness::on_val(&format!("h:experience.review.{item_key}.action"),crate::harness::Role::Input,&action_input,"下次具体怎么做",&item.action);
+                            let evidence_collapse=ui.collapsing(format!("执行证据：{:?}",item.evidence_ids),|ui|{
                                 for id in &item.evidence_ids {
                                     if let Some(record)=task.observations.iter().find(|record|record.id==*id) {
                                         ui.label(RichText::new(format!("#{} {} · {}",record.id,record.tool,if record.ok{"成功返回"}else{"失败返回"})).strong());
@@ -138,19 +164,28 @@ impl App {
                                     }
                                 }
                             });
+                            crate::harness::on(&format!("h:experience.review.{item_key}.evidence"),crate::harness::Role::Collapse,&evidence_collapse.header_response,"执行证据");
                         });
                         ui.add_space(6.0);
                     }
                 });
                 if !self.cfg.enabled_skills.contains(&dialog.target){
-                    ui.checkbox(&mut dialog.enable_after,"保存后启用该技能（否则只存档，下次不自动调用）");
+                    let enable_after=ui.checkbox(&mut dialog.enable_after,"保存后启用该技能（否则只存档，下次不自动调用）");
+                    crate::harness::on_val("h:experience.dialog.enable_after",crate::harness::Role::Toggle,&enable_after,"保存后启用该技能",if dialog.enable_after{"true"}else{"false"});
                 }
             }
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui|{
-                if ui.add_enabled(!self.busy && dialog.review.is_some() && dialog.selected.iter().any(|chosen|*chosen),egui::Button::new("合并保存")).clicked(){save=true;}
-                if ui.add_enabled(!self.busy && !dialog.generating,egui::Button::new("重新生成")).clicked(){retry=true;}
-                if ui.button(if dialog.generating{"取消整理"}else{"关闭"}).clicked(){close=true;}
+                let save_button=ui.add_enabled(!self.busy && dialog.review.is_some() && dialog.selected.iter().any(|chosen|*chosen),egui::Button::new("合并保存"));
+                crate::harness::on("h:experience.dialog.save",crate::harness::Role::Button,&save_button,"合并保存");
+                if save_button.clicked(){save=true;}
+                let retry_button=ui.add_enabled(!self.busy && !dialog.generating,egui::Button::new("重新生成"));
+                crate::harness::on("h:experience.dialog.regenerate",crate::harness::Role::Button,&retry_button,"重新生成");
+                if retry_button.clicked(){retry=true;}
+                let close_label=if dialog.generating{"取消整理"}else{"关闭"};
+                let close_button=ui.button(close_label);
+                crate::harness::on("h:experience.dialog.close",crate::harness::Role::Button,&close_button,close_label);
+                if close_button.clicked(){close=true;}
             });
         });
         close|=response.should_close();

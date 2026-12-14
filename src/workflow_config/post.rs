@@ -84,18 +84,12 @@ pub fn post_tool(name: &str, arguments: &str) -> bool {
         .collect::<Vec<_>>()
         .join(" ");
         let command = normalized(&command);
+        // 提示词明令禁止离屏渲染出图，因此不能把 matplotlib/pyvista 等当成
+        // 后处理完成证据，否则违规行为会被系统反向确认为已完成。
         return command.contains("04_results/")
-            || [
-                "matplotlib",
-                "pyvista",
-                "pvpython",
-                "paraview",
-                "plot_results",
-                "plot_contours",
-                "postprocess",
-            ]
-            .iter()
-            .any(|term| command.contains(term));
+            || ["plot_results", "plot_contours", "postprocess"]
+                .iter()
+                .any(|term| command.contains(term));
     }
     false
 }
@@ -129,11 +123,12 @@ pub fn finish(
     let changed = after
         .iter()
         .any(|(path, stamp)| before.get(path) != Some(stamp));
-    let view_existing = explicit && matches!(name, "read_file" | "list_files") && !after.is_empty();
+    // 只读操作不建立后处理完成状态：列出旧目录 → 置 post_done 属于假完成。
+    // 历史状态的修复由 repair_saved() 承担，它要求 session 中存在真实后处理证据。
     if explicit || (solver_context(wf) && (image || changed)) {
         let previous = (wf.stage, wf.post_done);
         enter(wf);
-        if image || changed || view_existing {
+        if image || changed {
             if let Ok(stage)=declaration() { stage.success.apply(wf); }
         }
         return previous != (wf.stage, wf.post_done);

@@ -5,6 +5,35 @@
 use super::*;
 
 // ---------------------------------------------------------------------------
+// 测试桩语义 ID 辅助
+// ---------------------------------------------------------------------------
+/// 文本 → 小写 ASCII 的 ID 片段：字母数字保留，空白/连字符转下划线，其余字符写成 u<码位>。
+pub(super) fn id_slug(text: &str) -> String {
+    let mut out = String::new();
+    for ch in text.chars() {
+        // 保留中文等字母数字，ID 对中文使用者可读；标点符号才转义。
+        if ch.is_alphanumeric() {
+            out.extend(ch.to_lowercase());
+        } else if ch.is_ascii_whitespace() || ch == '_' || ch == '-' || ch == '.' {
+            out.push('_');
+        } else {
+            out.push_str(&format!("u{:x}", ch as u32));
+        }
+    }
+    let trimmed = out.trim_matches('_').to_string();
+    if trimmed.is_empty() {
+        "x".to_string()
+    } else {
+        trimmed
+    }
+}
+
+/// 通用辅助控件没有调用方传入的业务键：用控件自身自动 ID 取稳定且帧内唯一的后缀。
+fn auto_key(resp: &egui::Response) -> String {
+    format!("{:08x}", resp.id.value() as u32)
+}
+
+// ---------------------------------------------------------------------------
 // 绘制辅助
 // ---------------------------------------------------------------------------
 /// 用户头像：内置人形剪影（白色笔画 + 透明底，按主题文字色 tint）
@@ -114,6 +143,13 @@ pub(super) fn draw_tool_card(ui: &mut Ui, card: &mut ToolCard, pal: Palette) {
             if head.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
+            // 头部整行可展开/收起详情，按卡片自身 ID 注册
+            crate::harness::on(
+                &format!("h:widgets.tool_card.{}", auto_key(&head)),
+                crate::harness::Role::Collapse,
+                &head,
+                tool_title(&card.name),
+            );
             if head.clicked() && has_body {
                 card.expanded = !card.expanded;
             }
@@ -193,7 +229,7 @@ pub(super) fn draw_tool_group_summary(
     expanded: bool,
     pal: Palette,
 ) -> egui::Response {
-    egui::Frame::default()
+    let resp = egui::Frame::default()
         .fill(pal.card)
         .stroke(Stroke::new(1.0_f32, pal.stroke))
         .corner_radius(8)
@@ -239,7 +275,15 @@ pub(super) fn draw_tool_group_summary(
         })
         .response
         .interact(egui::Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    // 整行摘要可点击展开明细，按分组自身 ID 注册
+    crate::harness::on(
+        &format!("h:widgets.tool_summary.{}", auto_key(&resp)),
+        crate::harness::Role::Collapse,
+        &resp,
+        title,
+    );
+    resp
 }
 
 /// 工具名 → 用户可读的动作名
@@ -277,13 +321,29 @@ fn brief_summary(summary: &str) -> Option<String> {
 }
 
 pub(super) fn chrome_button(ui: &mut Ui, label: &str, pal: Palette) -> egui::Response {
+    chrome_button_ex(ui, label, pal, None)
+}
+
+/// 同一个字形（如「×」）可能在多处出现，调用方可指定语义 ID 避免撞号；
+/// 指定后不再注册按字形推导的默认 ID。
+pub(super) fn chrome_button_ex(
+    ui: &mut Ui,
+    label: &str,
+    pal: Palette,
+    id: Option<&str>,
+) -> egui::Response {
     let btn = egui::Button::new(RichText::new(label).size(10.0).color(pal.muted))
         .fill(Color32::TRANSPARENT)
         .stroke(Stroke::NONE)
         .corner_radius(5)
         .min_size(Vec2::new(0.0, 22.0));
     let resp = ui.add(btn);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let id = id
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("h:widgets.chrome.{}", id_slug(label)));
+    crate::harness::on(&id, crate::harness::Role::Button, &resp, label);
+    resp
 }
 
 /// 顶部导航页签的图标类型（painter 自绘，不引入图标字体库）
@@ -421,7 +481,23 @@ pub(super) fn nav_seg(
         font,
         fg,
     );
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    // 页签按视图语义命名，避免中文标签被转成码位
+    let key = match label {
+        "对话" => "chat".to_string(),
+        "历史案例" => "history".to_string(),
+        "结果文件" => "results".to_string(),
+        "设置" => "settings".to_string(),
+        other => id_slug(other),
+    };
+    crate::harness::on_val(
+        &format!("h:widgets.nav.{key}"),
+        crate::harness::Role::Radio,
+        &resp,
+        label,
+        label,
+    );
+    resp.clicked()
 }
 
 /// 窗口控制图标按钮（最小化 / 关闭）
@@ -430,14 +506,24 @@ pub(super) fn icon_button(ui: &mut Ui, glyph: &str, pal: Palette) -> egui::Respo
     let is_close = glyph == "×";
     let size = if is_close { 15.0 } else { 11.0 };
     let box_size = if is_close { 26.0 } else { 22.0 };
-    ui.add(
-        egui::Button::new(RichText::new(glyph).size(size).color(pal.muted))
-            .fill(Color32::TRANSPARENT)
-            .stroke(Stroke::NONE)
-            .corner_radius(6)
-            .min_size(Vec2::splat(box_size)),
-    )
-    .on_hover_cursor(egui::CursorIcon::PointingHand)
+    let resp = ui
+        .add(
+            egui::Button::new(RichText::new(glyph).size(size).color(pal.muted))
+                .fill(Color32::TRANSPARENT)
+                .stroke(Stroke::NONE)
+                .corner_radius(6)
+                .min_size(Vec2::splat(box_size)),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    // 窗口控制按钮按语义固定命名，避免随图标字符变化
+    let key = if is_close { "close" } else { "minimize" };
+    crate::harness::on(
+        &format!("h:widgets.window_icon.{key}"),
+        crate::harness::Role::Button,
+        &resp,
+        glyph,
+    );
+    resp
 }
 
 /// 设置页分组图标类型（painter 自绘，不引入图标字体库）
@@ -584,12 +670,31 @@ pub(super) fn tab_label(ui: &mut Ui, text: &str, active: bool, pal: Palette) -> 
             Stroke::new(2.0_f32, pal.accent),
         );
     }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
+    let key = match text {
+        "技能" => "skills".to_string(),
+        "MCP" => "mcp".to_string(),
+        "知识库" => "kb".to_string(),
+        other => id_slug(other),
+    };
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    crate::harness::on_val(
+        &format!("h:widgets.tab.{key}"),
+        crate::harness::Role::Radio,
+        &resp,
+        text,
+        text,
+    );
+    resp.clicked()
 }
 
 /// 开启/关闭开关（清单式扩展列表右侧使用）
-pub(super) fn switch(ui: &mut Ui, on: bool, pal: Palette) -> egui::Response {
+pub(super) fn switch(
+    ui: &mut Ui,
+    on: bool,
+    pal: Palette,
+    id: Option<&str>,
+    label: &str,
+) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(34.0, 18.0), egui::Sense::click());
     let bg = if on {
         pal.accent
@@ -606,7 +711,18 @@ pub(super) fn switch(ui: &mut Ui, on: bool, pal: Palette) -> egui::Response {
     };
     ui.painter()
         .circle_filled(egui::pos2(cx, rect.center().y), 6.0, Color32::WHITE);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let id = id
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("h:widgets.switch.{}", auto_key(&resp)));
+    crate::harness::on_val(
+        &id,
+        crate::harness::Role::Toggle,
+        &resp,
+        label,
+        if on { "on" } else { "off" },
+    );
+    resp
 }
 
 /// 空状态提示卡（左对齐，避免文字被挤到卡片右缘）
@@ -690,7 +806,14 @@ pub(super) fn shot_chip(ui: &mut Ui, pal: Palette) -> egui::Response {
         1.2,
         pal.text,
     );
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    crate::harness::on(
+        "h:widgets.shot",
+        crate::harness::Role::Button,
+        &resp,
+        "截图",
+    );
+    resp
 }
 
 pub(super) fn labeled(ui: &mut Ui, label: &str, value: &mut String, hint: &str, pal: Palette) {
@@ -700,11 +823,18 @@ pub(super) fn labeled(ui: &mut Ui, label: &str, value: &mut String, hint: &str, 
             [82.0, 20.0],
             egui::Label::new(RichText::new(label).size(10.0).color(pal.muted)),
         );
-        ui.add(
+        let resp = ui.add(
             TextEdit::singleline(value)
                 .hint_text(RichText::new(hint).color(hint_color(pal)))
                 .font(egui::TextStyle::Monospace)
                 .desired_width(ui.available_width()),
+        );
+        crate::harness::on_val(
+            &format!("h:widgets.field.{}", id_slug(label)),
+            crate::harness::Role::Input,
+            &resp,
+            label,
+            value.as_str(),
         );
     });
     ui.add_space(2.0);
@@ -728,19 +858,32 @@ pub(super) fn path_row(
         );
         // 预留选择按钮和控件间距；窄窗时避免按钮越过设置面板右边界。
         let width = (ui.available_width() - 70.0).max(56.0);
-        ui.add(
+        let resp = ui.add(
             TextEdit::singleline(value)
                 .hint_text(RichText::new("路径").color(hint_color(pal)))
                 .font(egui::TextStyle::Monospace)
                 .desired_width(width),
         );
+        crate::harness::on_val(
+            &format!("h:widgets.path_input.{}", id_slug(label)),
+            crate::harness::Role::Input,
+            &resp,
+            label,
+            value.as_str(),
+        );
         let button = |ui: &mut Ui, text: &str| -> bool {
-            ui.add(
+            let resp = ui.add(
                 egui::Button::new(RichText::new(text).size(10.0).color(pal.text))
                     .fill(pal.card_hover)
                     .corner_radius(6),
-            )
-            .clicked()
+            );
+            crate::harness::on(
+                &format!("h:widgets.path_pick.{}", id_slug(label)),
+                crate::harness::Role::Button,
+                &resp,
+                text,
+            );
+            resp.clicked()
         };
         if mode == PickMode::File && button(ui, "选程序") {
             clicked = true;
@@ -777,14 +920,18 @@ pub(super) fn auto_path_row(ui: &mut Ui, label: &str, value: &str, resolved: boo
             resp.on_hover_text(value);
         }
         let text = if resolved { "更换" } else { "选择" };
-        if ui
-            .add(
-                egui::Button::new(RichText::new(text).size(10.0).color(pal.text))
-                    .fill(pal.card_hover)
-                    .corner_radius(6),
-            )
-            .clicked()
-        {
+        let resp = ui.add(
+            egui::Button::new(RichText::new(text).size(10.0).color(pal.text))
+                .fill(pal.card_hover)
+                .corner_radius(6),
+        );
+        crate::harness::on(
+            &format!("h:widgets.auto_path_pick.{}", id_slug(label)),
+            crate::harness::Role::Button,
+            &resp,
+            text,
+        );
+        if resp.clicked() {
             clicked = true;
         }
     });

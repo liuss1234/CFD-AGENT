@@ -26,6 +26,97 @@ fn write_and_read_within_workspace() {
     assert!(out.content.contains("print(1)"));
 }
 
+/// 单文件写入必须有上限，避免一次写满磁盘或撑爆上下文。
+#[test]
+fn oversized_single_write_is_rejected() {
+    let (mut cfg, mut wf, cancel) = ctx_setup();
+    let mut emit = |_e: ToolEv| {};
+    let mut ctx = ToolCtx {
+        cfg: &mut cfg,
+        wf: &mut wf,
+        cancel: &cancel,
+        emit: &mut emit,
+    };
+    let huge = "x".repeat(MAX_WRITE_BYTES + 1);
+    let args = serde_json::json!({"path":"huge.txt","content":huge}).to_string();
+    let out = execute("write_file", &args, &mut ctx);
+    assert!(!out.ok, "{}", out.content);
+    assert!(out.content.contains("MiB"), "{}", out.content);
+    // 批量写入同样受单文件上限约束，否则可以被拆成一次 write_files 绕过。
+    let args = serde_json::json!({
+        "files":[{"path":"huge2.txt","content":"x".repeat(MAX_WRITE_BYTES + 1)}]
+    })
+    .to_string();
+    let out = execute("write_files", &args, &mut ctx);
+    assert!(!out.ok, "{}", out.content);
+    assert!(out.content.contains("MiB"), "{}", out.content);
+}
+
+#[test]
+fn create_case_reuse_restores_progress_from_disk() {
+    let (mut cfg, mut wf, cancel) = ctx_setup();
+    // 独立工作目录，避免与其它用例共享临时根时互相清理。
+    let root = std::env::temp_dir().join(format!("qfa-tools-{}-create-case", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    cfg.workspace = root.to_string_lossy().to_string();
+    let mut emit = |_e: ToolEv| {};
+    let mut ctx = ToolCtx {
+        cfg: &mut cfg,
+        wf: &mut wf,
+        cancel: &cancel,
+        emit: &mut emit,
+    };
+    let out = execute("create_case", r#"{"name":"case-reuse-test"}"#, &mut ctx);
+    assert!(out.ok, "{}", out.content);
+    let case_dir = PathBuf::from(ctx.wf.case_dir.clone());
+    // 造出网格产物，模拟上次已经划分完网格。
+    std::fs::write(case_dir.join("02_mesh").join("mesh.cgns"), vec![0u8; 4096]).unwrap();
+    // 模拟上一次求解失败留下的失败标记。
+    ctx.wf.failed_stage = Some(crate::workflow::Stage::Solve);
+    ctx.wf.last_error = Some("旧失败".into());
+    // 同名再次创建：应复用目录并从磁盘恢复进度，而不是把状态清零。
+    let out = execute("create_case", r#"{"name":"case-reuse-test"}"#, &mut ctx);
+    assert!(out.ok, "{}", out.content);
+    assert!(ctx.wf.mesh_done, "复用时应从磁盘补标网格完成：{}", out.content);
+    assert!(
+        ctx.wf.failed_stage.is_none(),
+        "有网格产物时应清除历史失败标记"
+    );
+    assert!(out.content.contains("已恢复进度"), "{}", out.content);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn write_files_writes_all_in_one_call() {
+    let (mut cfg, mut wf, cancel) = ctx_setup();
+    // 使用独立工作目录，避免与其它用例共用临时根目录时被并发清理。
+    let root = std::env::temp_dir().join(format!("qfa-tools-{}-write-files", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    cfg.workspace = root.to_string_lossy().to_string();
+    wf.reset(root.to_string_lossy().to_string());
+    let mut emit = |_e: ToolEv| {};
+    let mut ctx = ToolCtx {
+        cfg: &mut cfg,
+        wf: &mut wf,
+        cancel: &cancel,
+        emit: &mut emit,
+    };
+    let out = execute(
+        "write_files",
+        r#"{"files":[{"path":"01_geometry/geo.py","content":"print(1)"},{"path":"02_mesh/mesh.geo","content":"// mesh"}]}"#,
+        &mut ctx,
+    );
+    assert!(out.ok, "{}", out.content);
+    let out = execute("read_file", r#"{"path":"01_geometry/geo.py"}"#, &mut ctx);
+    assert!(out.ok, "{}", out.content);
+    assert!(out.content.contains("print(1)"), "{}", out.content);
+    // 空数组直接拒绝，避免无意义的空写入。
+    let out = execute("write_files", r#"{"files":[]}"#, &mut ctx);
+    assert!(!out.ok);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn rejects_escape_paths() {
     let (mut cfg, mut wf, cancel) = ctx_setup();

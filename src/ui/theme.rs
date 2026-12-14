@@ -174,5 +174,45 @@ pub(super) fn apply_style(ctx: &egui::Context, pal: Palette) {
     ] {
         style.text_styles.insert(name, FontId::new(size, family));
     }
-    ctx.set_style(style);
+    // egui 0.31 把样式按主题分槽保存（dark_style / light_style），而 `set_style`
+    // 只写入“当前活动主题”对应的那一套。主题偏好默认跟随系统，而系统主题
+    // （RawInput.system_theme）首帧前为空、之后才由窗口事件回填，活动主题可能在
+    // 启动后被切换到另一套槽位；未写入的槽位仍是 egui 默认样式，于是 ComboBox、
+    // Button、输入光标等内置控件退回浅色底 / 亮蓝激活态，与自定义暗色色板冲突。
+    // 这里固定主题偏好，并把同一套样式同时写入两个槽位，保证任何主题下配色一致。
+    ctx.set_theme(if pal.dark {
+        egui::Theme::Dark
+    } else {
+        egui::Theme::Light
+    });
+    ctx.set_style_of(egui::Theme::Dark, style.clone());
+    ctx.set_style_of(egui::Theme::Light, style);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 样式必须同时写入 dark / light 两个槽位，避免内置控件退回 egui 默认浅色。
+    #[test]
+    fn style_is_written_to_both_theme_slots() {
+        for pal in [Palette::DARK, Palette::QFLUX] {
+            let ctx = egui::Context::default();
+            apply_style(&ctx, pal);
+            for theme in [egui::Theme::Dark, egui::Theme::Light] {
+                let style = ctx.style_of(theme);
+                assert_eq!(style.visuals.panel_fill, pal.bg);
+                assert_eq!(style.visuals.widgets.inactive.bg_fill, pal.card);
+                assert_eq!(style.visuals.widgets.active.bg_fill, pal.accent);
+            }
+            assert_eq!(
+                ctx.theme(),
+                if pal.dark {
+                    egui::Theme::Dark
+                } else {
+                    egui::Theme::Light
+                }
+            );
+        }
+    }
 }

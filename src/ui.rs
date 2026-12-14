@@ -7,6 +7,7 @@
 use crate::adapters;
 use crate::agent::{self, AgentCmd, AgentEv, PlanStatus, PlanStep};
 use crate::config::{Config, ExecScope, Provider, Theme, MODEL_PRESETS};
+use crate::kb;
 use crate::skill;
 
 /// 字体与全局样式（拆分到子模块）
@@ -23,6 +24,8 @@ use queue::PendingMessage;
 #[cfg(test)]
 mod history_tests;
 mod picker;
+mod polish;
+use polish::PolishJob;
 mod settings;
 mod shell;
 #[cfg(test)]
@@ -184,6 +187,7 @@ enum View {
 enum ExtTab {
     Skills,
     Mcp,
+    Kb,
 }
 
 /// 浏览按钮的选取方式
@@ -252,9 +256,15 @@ pub struct App {
     preview_state: Option<PathBuf>,
     stage: String,
     collapsed: bool,
+    /// 「关于」窗口是否打开（点击标题栏版本号触发）
+    about_open: bool,
     notice: Option<(String, Instant, bool)>,
+    /// 正在显示的提示不被打断，后到的提示排队依次播放；
+    /// 启动时 MCP 连接提示会被「已载入历史对话」瞬间覆盖，工具数量根本看不到。
+    notice_queue: Vec<(String, bool)>,
     test_rx: Option<Receiver<Result<String, String>>>,
-    startup_warning: Option<String>,
+    /// 启动诊断：文本 + 是否为错误（false 表示黄色警告，如配置漂移建议）
+    startup_notes: Vec<(String, bool)>,
     /// 损坏配置只有在用户阅读确认后才允许备份并替换。
     config_recovery_confirm: bool,
     pal: Palette,
@@ -272,10 +282,14 @@ pub struct App {
     pick: Option<picker::Pending>,
     /// 已安装技能
     skills: Vec<skill::SkillMeta>,
+    /// 已扫描到的知识库文档
+    kb_docs: Vec<kb::DocMeta>,
     /// 技能安装地址输入框（GitHub 仓库）
     skill_install_input: String,
     /// 后台安装任务：完成后在设置页刷新列表并提示
     skill_job: Option<Receiver<Result<String, String>>>,
+    /// 输入润色任务（后台调模型）；完成后替换输入框内容
+    polish_job: Option<PolishJob>,
     /// 待二次确认删除的技能名
     skill_delete_confirm: Option<String>,
     /// 上一帧的页签：用于在进入设置页时重新扫描技能目录
@@ -296,6 +310,8 @@ pub struct App {
     scroll_to_latest: bool,
     /// 本轮计时与停止反馈；不把「已请求停止」误显示为「已停止」。
     turn_started: Option<Instant>,
+    /// 本轮分段耗时摘要（模型等待/生成、工具、宿主、产物校验），随结束摘要一并展示。
+    last_timing: Option<String>,
     stopping: bool,
     completed_stages: [bool; 4],
     /// 当前案例用于解析回答中的相对结果路径；查看历史时使用对应历史案例目录。
@@ -304,6 +320,9 @@ pub struct App {
     result_files: Vec<PathBuf>,
     /// 连接结果常驻设置页，避免浮层消失后找不到失败原因。
     connection_result: Option<Result<String, String>>,
+    /// 结果校验运行时的导入测试结果（后台线程执行，避免阻塞界面）
+    runtime_test_rx: Option<Receiver<Result<String, String>>>,
+    runtime_test_result: Option<Result<String, String>>,
     /// 正在获取模型列表的后台结果
     models_rx: Option<Receiver<Result<Vec<String>, String>>>,
     /// 接口实际返回的模型名；与内置预设合并后供下拉选择
@@ -349,7 +368,11 @@ impl App {
         completed
     }
 
-    pub fn new(cc: &eframe::CreationContext<'_>, cfg: Config, warning: Option<String>) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        cfg: Config,
+        startup_notes: Vec<(String, bool)>,
+    ) -> Self {
         setup_fonts(&cc.egui_ctx);
         let pal = Palette::of(cfg.theme);
         apply_style(&cc.egui_ctx, pal);
@@ -382,9 +405,11 @@ impl App {
             turn_failures: 0,
             last_event_at: None,
             collapsed: false,
+            about_open: false,
             notice: None,
+            notice_queue: Vec::new(),
             test_rx: None,
-            startup_warning: warning,
+            startup_notes,
             config_recovery_confirm: false,
             pal,
             tool_groups_open: Vec::new(),
@@ -401,19 +426,24 @@ impl App {
             focus_input: !first_run,
             scroll_to_latest: true,
             turn_started: None,
+            last_timing: None,
             stopping: false,
             completed_stages: [false; 4],
             case_dir: None,
             output_viewer: crate::markdown::Viewer::default(),
             result_files: Vec::new(),
             connection_result: None,
+            runtime_test_rx: None,
+            runtime_test_result: None,
             models_rx: None,
             model_options: cached_models,
             attachments: Vec::new(),
             pick: None,
             skills: skill::list(),
+            kb_docs: kb::list_docs(),
             skill_install_input: String::new(),
             skill_job: None,
+            polish_job: None,
             skill_delete_confirm: None,
             prev_view: View::Chat,
             history: Vec::new(),
@@ -473,6 +503,20 @@ impl App {
                 Err(TryRecvError::Disconnected) => self.test_rx = None,
             }
         }
+        if let Some(rx) = &self.runtime_test_rx {
+            match rx.try_recv() {
+                Ok(result) => {
+                    match &result {
+                        Ok(message) => self.toast(format!("运行时可用：{message}"), false),
+                        Err(error) => self.toast(format!("运行时不可用：{error}"), true),
+                    }
+                    self.runtime_test_result = Some(result);
+                    self.runtime_test_rx = None;
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => self.runtime_test_rx = None,
+            }
+        }
         if let Some(rx) = &self.models_rx {
             match rx.try_recv() {
                 Ok(Ok(models)) => {
@@ -496,18 +540,29 @@ impl App {
                 Err(TryRecvError::Disconnected) => self.models_rx = None,
             }
         }
-        if let Some((_, at, _)) = &self.notice {
-            if at.elapsed() > Duration::from_secs(5) {
-                self.notice = None;
-            }
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|(_, at, _)| at.elapsed() > Duration::from_secs(5))
+        {
+            // 当前提示播完后再接队首，保证每条提示都有完整的展示时间。
+            self.notice = if self.notice_queue.is_empty() {
+                None
+            } else {
+                let (text, error) = self.notice_queue.remove(0);
+                Some((text, Instant::now(), error))
+            };
         }
-        if let Some(w) = self.startup_warning.take() {
-            // 启动诊断保持在会话里，短暂 toast 消失后仍可回看。
-            self.bubbles.push(Bubble::Notice {
-                text: w.clone(),
-                error: true,
-            });
-            self.toast(w, true);
+        for (text, error) in std::mem::take(&mut self.startup_notes) {
+            // 配置漂移只是建议：仅弹窗告警，不写入会话，避免占掉欢迎页。
+            // 配置读取失败属于错误，仍保留在会话中便于回看。
+            if error {
+                self.bubbles.push(Bubble::Notice {
+                    text: text.clone(),
+                    error,
+                });
+            }
+            self.toast(text, error);
         }
     }
 
@@ -547,6 +602,7 @@ impl App {
                     self.turn_tools = 0;
                     self.turn_failures = 0;
                     self.turn_started = Some(Instant::now());
+                    self.last_timing = None;
                 }
                 if !b {
                     self.stopping = false;
@@ -557,8 +613,11 @@ impl App {
                 failed,
                 interrupted,
             } => {
-                if failed && !interrupted {
-                    self.queue_paused = true;
+                // 上一轮失败不再自动暂停队列：CFD 长流程末尾工具失败/策略拒绝很常见，
+                // 一失败就暂停会让队列里的后续消息永远不发送。这里只提示，队列继续派发；
+                // 用户主动停止、外部调用结果不确定（QueueHold）与案例不匹配仍保持暂停语义。
+                if failed && !interrupted && !self.pending.is_empty() {
+                    self.toast("上一轮有失败，队列将继续发送下一条。".into(), false);
                 }
                 // 本轮结束给一条可回看的摘要，避免长任务结束后只看到一长串工具记录。
                 if self.turn_tools > 0 {
@@ -591,6 +650,11 @@ impl App {
                             elapsed % 60
                         )
                     };
+                    // 分段耗时由 Agent 在本轮结束时先推送，用于判断慢在模型、外部软件还是重复试错。
+                    let detail = match self.last_timing.as_deref() {
+                        Some(timing) => format!("{detail} · {timing}"),
+                        None => detail,
+                    };
                     self.toast(detail, failed && !interrupted);
                 }
             }
@@ -620,6 +684,7 @@ impl App {
                     }
                 }
             }
+            AgentEv::Timing { summary } => self.last_timing = Some(summary),
             AgentEv::Usage {
                 input,
                 output,
@@ -781,6 +846,13 @@ impl App {
     }
 
     fn toast(&mut self, text: String, error: bool) {
+        if self.notice.is_some() {
+            self.notice_queue.push((text, error));
+            if self.notice_queue.len() > 3 {
+                self.notice_queue.remove(0);
+            }
+            return;
+        }
         self.notice = Some((text, Instant::now(), error));
     }
 
@@ -861,6 +933,7 @@ impl App {
         self.busy = true;
         self.stopping = false;
         self.turn_started = Some(Instant::now());
+        self.last_timing = None;
         self.stage_notes.clear();
         self.live_log.clear();
         self.turn_tools = 0;
@@ -1157,10 +1230,17 @@ impl eframe::App for App {
         ]
     }
 
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        // 测试桩注入点：必须在 begin_pass 之前写入 RawInput，指针/滚轮状态才与真实输入一致。
+        crate::harness::raw_input_hook(ctx, raw_input);
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        crate::harness::frame_begin();
         self.sync_theme(ctx);
         self.pump();
         self.poll_pick(ctx);
+        self.poll_polish(ctx);
 
         let pal = self.pal;
         let frame = egui::Frame::default()
@@ -1208,6 +1288,7 @@ impl eframe::App for App {
                     // 只在启动时扫描会让「技能」页签长期显示为空。
                     if self.prev_view != View::Settings {
                         self.skills = skill::list();
+                        self.kb_docs = kb::list_docs();
                         // 打开设置页时自动关联本机工具，已识别的路径直接只读展示
                         crate::adapters::autodetect_config(&mut self.draft);
                     }
@@ -1234,6 +1315,7 @@ impl eframe::App for App {
 
         self.history_delete_dialog(ctx);
         self.experience_review_dialog(ctx);
+        self.about_dialog(ctx);
         self.notice_overlay(ctx);
         if !self.collapsed {
             self.output_viewer.show_preview(
@@ -1253,5 +1335,12 @@ impl eframe::App for App {
         ctx.request_repaint_after(Duration::from_millis(UI_POLL_MS));
 
         self.prev_view = self.view;
+        let view = match self.view {
+            View::Chat => "chat",
+            View::History => "history",
+            View::Results => "results",
+            View::Settings => "settings",
+        };
+        crate::harness::frame_end(ctx, view, true);
     }
 }

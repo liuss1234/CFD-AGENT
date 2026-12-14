@@ -323,7 +323,10 @@ pub fn qflux_cmd(
     };
     spec.cwd = Some(case_dir.to_path_buf());
     spec.env = default_env();
-    Ok(wrap_env_script(spec, q.env_script.trim()))
+    // 只接受真正的环境脚本；指向求解器启动器（如 run_emag_solver.bat）时跳过，
+    // 否则会在目标命令前多起一个求解进程或直接因缺参退出。
+    let env = usable_env_script(q.env_script.trim()).unwrap_or("");
+    Ok(wrap_env_script(spec, env))
 }
 
 /// 定位 uiToCore 实际生成的核心 CASE 文件。
@@ -483,7 +486,8 @@ pub fn find_first(dir: &Path, exts: &[&str]) -> Option<PathBuf> {
 // ---------------------------------------------------------------------------
 
 /// 判断文件是否为 tar 归档：ustar 魔数位于第 257 字节起。
-fn is_tar_archive(path: &Path) -> bool {
+/// 供 agent 门禁复用，确认 .qfx 是真实工程而非纯文本占位文件。
+pub(crate) fn is_tar_archive(path: &Path) -> bool {
     let Ok(mut file) = File::open(path) else {
         return false;
     };
@@ -537,13 +541,20 @@ fn extract_tar<R: Read>(reader: &mut R, dest: &Path) -> Result<()> {
         }
         let size = parse_tar_number(&header[124..136])?;
         let typeflag = header[156];
-        let blocks = size / 512 + if size % 512 == 0 { 0 } else { 1 };
+        // 512 字节对齐后的实际占用，用 checked 运算拒绝溢出的声明长度。
+        let blocks = size.checked_add(511).context("tar 记录长度溢出")? / 512;
+        let padded = blocks.checked_mul(512).context("tar 记录长度溢出")?;
 
         // 扩展头：PAX 记录 path=，GNU 记录长文件名
         if matches!(typeflag, b'x' | b'g' | b'L' | b'K') {
+            // 扩展头只承载一两条元数据，超过 1 MiB 一律视为畸形。
+            const MAX_EXT_HEADER: u64 = 1024 * 1024;
+            if size > MAX_EXT_HEADER {
+                bail!("tar 扩展头异常过大：{size} 字节");
+            }
             let mut data = vec![0u8; size as usize];
             reader.read_exact(&mut data).context("读取 tar 扩展头失败")?;
-            skip_bytes(reader, blocks * 512 - size)?;
+            skip_bytes(reader, padded - size)?;
             if typeflag == b'L' {
                 let name = String::from_utf8_lossy(&data);
                 pending_name = Some(name.trim_end_matches('\0').to_string());
@@ -562,7 +573,7 @@ fn extract_tar<R: Read>(reader: &mut R, dest: &Path) -> Result<()> {
                     std::fs::create_dir_all(&target)
                         .with_context(|| format!("创建目录失败：{}", target.display()))?;
                 }
-                skip_bytes(reader, blocks * 512)?;
+                skip_bytes(reader, padded)?;
             }
             b'0' | 0 => {
                 match safe_join(dest, &name)? {
@@ -575,13 +586,13 @@ fn extract_tar<R: Read>(reader: &mut R, dest: &Path) -> Result<()> {
                         copy_exact(reader, &mut out, size)?;
                         out.flush().ok();
                         // 跳过 512 字节对齐填充
-                        skip_bytes(reader, blocks * 512 - size)?;
+                        skip_bytes(reader, padded - size)?;
                     }
-                    None => skip_bytes(reader, blocks * 512)?,
+                    None => skip_bytes(reader, padded)?,
                 }
             }
             // 符号链接、硬链接、设备文件等一律跳过，避免越界写入
-            _ => skip_bytes(reader, blocks * 512)?,
+            _ => skip_bytes(reader, padded)?,
         }
     }
     Ok(())
@@ -767,6 +778,47 @@ impl QFluxDetect {
     }
 }
 
+/// 为只探测 `QFlux.exe` 的旧启动器创建兼容入口。
+///
+/// 部分安装包只提供 `TF-QFLUX.exe`，而 MCP 侧车与旧启动器按 `QFlux.exe` 探测，
+/// 导致「软件已安装但宿主列表为空」。优先建硬链接（不占额外空间），
+/// 失败时回退复制；目标已存在直接返回说明，源文件缺失给出明确错误。
+pub fn ensure_qflux_entry(root: &str) -> Result<String> {
+    let dir = Path::new(root.trim());
+    if !dir.is_dir() {
+        bail!("安装目录不存在：{}", dir.display());
+    }
+    let target = dir.join("QFlux.exe");
+    if target.exists() {
+        return Ok(format!("QFlux.exe 已存在，无需创建：{}", target.display()));
+    }
+    let source = dir.join("TF-QFLUX.exe");
+    if !source.is_file() {
+        bail!(
+            "未找到 TF-QFLUX.exe，无法创建 QFlux.exe 别名：{}",
+            dir.display()
+        );
+    }
+    match std::fs::hard_link(&source, &target) {
+        Ok(()) => Ok(format!(
+            "已创建硬链接 QFlux.exe → TF-QFLUX.exe：{}",
+            target.display()
+        )),
+        Err(link_error) => std::fs::copy(&source, &target)
+            .map(|_| {
+                format!(
+                    "硬链接不可用（{link_error}），已复制为 QFlux.exe：{}",
+                    target.display()
+                )
+            })
+            .map_err(|copy_error| {
+                anyhow::anyhow!(
+                    "创建 QFlux.exe 失败：硬链接错误 {link_error}；复制错误 {copy_error}"
+                )
+            }),
+    }
+}
+
 /// 在 QFLUX 安装目录中探测各阶段可执行文件与环境脚本
 pub fn detect_qflux(root: &str) -> QFluxDetect {
     let mut out = QFluxDetect::default();
@@ -780,6 +832,7 @@ pub fn detect_qflux(root: &str) -> QFluxDetect {
         root_path.join("Core"),
     ];
     let mut stems: Vec<String> = Vec::new();
+    let mut scripts: Vec<PathBuf> = Vec::new();
     for dir in &dirs {
         if let Ok(entries) = std::fs::read_dir(dir) {
             for e in entries.flatten() {
@@ -795,12 +848,13 @@ pub fn detect_qflux(root: &str) -> QFluxDetect {
                     if let Some(stem) = p.file_stem() {
                         stems.push(stem.to_string_lossy().to_string());
                     }
-                } else if (ext == "bat" || ext == "sh") && out.env_script.is_none() {
-                    out.env_script = Some(p.to_string_lossy().to_string());
+                } else if ext == "bat" || ext == "sh" {
+                    scripts.push(p);
                 }
             }
         }
     }
+    out.env_script = pick_env_script(&scripts).map(|p| p.to_string_lossy().to_string());
     let find = |want: &str| -> Option<String> {
         stems
             .iter()
@@ -812,6 +866,377 @@ pub fn detect_qflux(root: &str) -> QFluxDetect {
     out.qcore = find("qcore");
     out.recombine = find("recombine");
     out
+}
+
+/// 环境脚本命名优先级：setvars > env/environment > setup/license > 其它中性脚本。
+/// 返回 None 表示疑似求解器启动脚本，不作为「命令前置环境」自动填入。
+fn env_script_rank(path: &Path) -> Option<u8> {
+    let name = path.file_name()?.to_string_lossy().to_ascii_lowercase();
+    if name.contains("setvars") {
+        return Some(0);
+    }
+    if name.contains("env") {
+        return Some(1);
+    }
+    if name.contains("setup") || name.contains("license") {
+        return Some(2);
+    }
+    const LAUNCHERS: [&str; 6] = ["run", "solver", "emag", "mpi", "launch", "start"];
+    if LAUNCHERS.iter().any(|key| name.contains(key)) {
+        return None;
+    }
+    Some(3)
+}
+
+/// 从安装目录内的脚本中挑选环境脚本：优先 setvars/env/setup，跳过求解器启动脚本；
+/// 同等优先级按路径排序，保证结果稳定。
+fn pick_env_script(scripts: &[PathBuf]) -> Option<PathBuf> {
+    scripts
+        .iter()
+        .filter_map(|path| env_script_rank(path).map(|rank| (rank, path)))
+        .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)))
+        .map(|(_, path)| path.clone())
+}
+
+/// 用户配置的环境脚本是否可安全前置执行。
+///
+/// 历史配置误把 `Core\run_emag_solver.bat` 填进 env_script，校验器 `call` 它会因缺参
+/// 直接 `exit /b 2`，Python 校验根本不会执行。因此只有通过命名白名单的脚本才前置。
+pub fn usable_env_script(script: &str) -> Option<&str> {
+    let text = script.trim();
+    if text.is_empty() {
+        return None;
+    }
+    env_script_rank(Path::new(text)).map(|_| text)
+}
+
+// ==================== 结果校验运行时探测 ====================
+//
+// 目标：不要求用户手填 check_exe。按以下优先级自动探测，且 minor 版本必须与
+// QFLUX 安装目录 `python3X.dll` 完全一致（qfxPyApi 的 pyd 绑定该版本）：
+//   P0 `<QFLUX根>\pyQFlux.exe`                      厂商启动器，天然匹配
+//   P1 `<QFLUX根>\python.exe` 或 `<QFLUX根>\Python*\python.exe`
+//   P2 `<助手目录>\runtime\pythonXY\python.exe`     随包内置的 embeddable
+//   P3 PATH 中的 python（版本必须匹配）
+//   P4 未找到：保持为空并提示，不做猜测
+
+/// 解释器类型：pyQFlux 需要 `file` 子命令，普通 python 直接执行脚本。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuntimeKind {
+    /// QFLUX 自带启动器：`pyQFlux.exe file <script>`
+    PyQFlux,
+    /// 标准 CPython：`python.exe <script>`
+    Python,
+}
+
+impl RuntimeKind {
+    /// 与解释器类型配套的参数模板；check_exe 与模板必须成对写入。
+    pub fn args_template(self) -> &'static str {
+        match self {
+            Self::PyQFlux => "\"{exe}\" file \"{script}\"",
+            Self::Python => "\"{exe}\" \"{script}\"",
+        }
+    }
+}
+
+/// 探测到的校验运行时
+#[derive(Clone, Debug)]
+pub struct RuntimeCandidate {
+    pub exe: PathBuf,
+    pub kind: RuntimeKind,
+    /// 解释器 minor 版本（如 "3.8"）；无法从 DLL 判断时为 None
+    pub version: Option<String>,
+    /// 来源说明，写入设置页提示便于排查
+    pub source: String,
+}
+
+/// 探测结果：candidate 为空时 notes 依次记录尝试位置与拒绝原因
+#[derive(Clone, Debug, Default)]
+pub struct RuntimeProbe {
+    /// 由安装目录 `python3X.dll` 推导出的目标版本
+    pub required: Option<String>,
+    pub candidate: Option<RuntimeCandidate>,
+    pub notes: Vec<String>,
+}
+
+/// 读取目录内 `python3X.dll` 的版本（python38.dll → "3.8"）。
+///
+/// 必须忽略稳定 ABI 桩 `python3.dll`，否则会把版本误判成 "3."。
+pub fn python_minor_in_dir(dir: &Path) -> Option<String> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut best: Option<(u32, String)> = None;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        let Some(rest) = name.strip_prefix("python3") else {
+            continue;
+        };
+        let Some(digits) = rest.strip_suffix(".dll") else {
+            continue;
+        };
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(minor) = digits.parse::<u32>() else {
+            continue;
+        };
+        // 多版本共存时取最高版本，作为当前安装的目标 ABI
+        if best.as_ref().map_or(true, |(seen, _)| minor > *seen) {
+            best = Some((minor, format!("3.{minor}")));
+        }
+    }
+    best.map(|(_, version)| version)
+}
+
+/// 解释器自身的版本：先看同目录，再看上一级（venv 场景 DLL 位于基础安装目录）。
+fn exe_python_minor(exe: &Path) -> Option<String> {
+    let dir = exe.parent()?;
+    python_minor_in_dir(dir).or_else(|| dir.parent().and_then(python_minor_in_dir))
+}
+
+/// 内置运行时目录名（runtime\python38）兜底解析版本
+fn dir_name_minor(dir: &Path) -> Option<String> {
+    let name = dir.file_name()?.to_string_lossy().to_ascii_lowercase();
+    let digits = name.strip_prefix("python3")?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(format!("3.{digits}"))
+}
+
+/// 校验解释器版本是否与 QFLUX 安装一致
+fn version_matches(required: &Option<String>, actual: &Option<String>) -> Result<(), String> {
+    match (required, actual) {
+        (Some(need), Some(have)) if need != have => {
+            Err(format!("版本不匹配（需要 Python {need}，实际 {have}）"))
+        }
+        (Some(need), None) => Err(format!(
+            "无法确认解释器版本（需要 Python {need}，未找到同名 python3X.dll）"
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// 依据解释器名称推断参数模板：只有 pyQFlux 需要 `file` 子命令。
+pub fn default_check_args_template(exe: &str) -> &'static str {
+    let stem = Path::new(exe.trim())
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if stem == "pyqflux" {
+        RuntimeKind::PyQFlux.args_template()
+    } else {
+        RuntimeKind::Python.args_template()
+    }
+}
+
+/// 在 QFLUX 根目录下按 P0–P4 探测可用于独立回读的结果校验运行时。
+pub fn probe_qflux_runtime(root: &str) -> RuntimeProbe {
+    let mut probe = RuntimeProbe::default();
+    let root_path = Path::new(root.trim());
+    if !root_path.is_dir() {
+        probe
+            .notes
+            .push(format!("QFLUX 根目录无效：{}", root_path.display()));
+        return probe;
+    }
+    probe.required = python_minor_in_dir(root_path);
+    match &probe.required {
+        Some(v) => probe.notes.push(format!("安装自带 Python {v}")),
+        None => probe
+            .notes
+            .push("安装目录未发现 python3X.dll，无法约束版本".into()),
+    }
+
+    // P0：厂商自带启动器，与同目录 DLL / 许可证天然匹配
+    let pyqflux = root_path.join("pyQFlux.exe");
+    if pyqflux.is_file() {
+        probe.candidate = Some(RuntimeCandidate {
+            exe: pyqflux,
+            kind: RuntimeKind::PyQFlux,
+            version: probe.required.clone(),
+            source: "QFLUX 自带 pyQFlux".into(),
+        });
+        return probe;
+    }
+    probe.notes.push("未找到 pyQFlux.exe".into());
+
+    // P1：安装目录内的标准 python（根目录或一级 Python* 子目录）
+    let mut candidates: Vec<PathBuf> = vec![root_path.join("python.exe")];
+    if let Ok(entries) = std::fs::read_dir(root_path) {
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if dir.is_dir()
+                && entry
+                    .file_name()
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .starts_with("python")
+            {
+                candidates.push(dir.join("python.exe"));
+            }
+        }
+    }
+    for exe in candidates {
+        if !exe.is_file() {
+            continue;
+        }
+        let version = exe_python_minor(&exe);
+        match version_matches(&probe.required, &version) {
+            Ok(()) => {
+                probe.candidate = Some(RuntimeCandidate {
+                    exe,
+                    kind: RuntimeKind::Python,
+                    version,
+                    source: "QFLUX 安装目录内 Python".into(),
+                });
+                return probe;
+            }
+            Err(why) => probe.notes.push(format!("{}：{why}", exe.display())),
+        }
+    }
+    probe.notes.push("安装目录内未找到可用 python.exe".into());
+
+    // P2：随包内置的 embeddable 运行时（<助手目录>\runtime\pythonXY\python.exe）
+    if let Ok(current) = std::env::current_exe() {
+        if let Some(base) = current.parent() {
+            let runtime = base.join("runtime");
+            let mut embedded: Vec<PathBuf> = vec![runtime.join("python.exe")];
+            if let Ok(entries) = std::fs::read_dir(&runtime) {
+                for entry in entries.flatten() {
+                    let dir = entry.path();
+                    if dir.is_dir()
+                        && entry
+                            .file_name()
+                            .to_string_lossy()
+                            .to_ascii_lowercase()
+                            .starts_with("python")
+                    {
+                        embedded.push(dir.join("python.exe"));
+                    }
+                }
+            }
+            for exe in embedded {
+                if !exe.is_file() {
+                    continue;
+                }
+                let version = exe_python_minor(&exe).or_else(|| exe.parent().and_then(dir_name_minor));
+                match version_matches(&probe.required, &version) {
+                    Ok(()) => {
+                        probe.candidate = Some(RuntimeCandidate {
+                            exe,
+                            kind: RuntimeKind::Python,
+                            version,
+                            source: "随包内置运行时".into(),
+                        });
+                        return probe;
+                    }
+                    Err(why) => probe.notes.push(format!("{}：{why}", exe.display())),
+                }
+            }
+        }
+    }
+    probe.notes.push("未找到随包内置运行时".into());
+
+    // P3：PATH 中的 python，必须与安装版本一致
+    for name in ["python.exe", "python3.exe", "python"] {
+        let Some(exe) = detect_on_path(&[name]) else {
+            continue;
+        };
+        let version = exe_python_minor(&exe);
+        match version_matches(&probe.required, &version) {
+            Ok(()) => {
+                probe.candidate = Some(RuntimeCandidate {
+                    exe,
+                    kind: RuntimeKind::Python,
+                    version,
+                    source: "PATH 中的 Python".into(),
+                });
+                return probe;
+            }
+            Err(why) => probe.notes.push(format!("PATH {name}：{why}")),
+        }
+    }
+
+    probe.notes.push(
+        "未找到可用运行时；可把 QFLUX 自带 Python 放入安装目录，或把 CPython 3.x embeddable 解压到助手目录 runtime\\python3X\\"
+            .into(),
+    );
+    probe
+}
+
+/// 把探测结果成对写入配置（exe + 参数模板），保证两者不会脱节。
+pub fn apply_runtime(cfg: &mut crate::config::QFluxConfig, candidate: &RuntimeCandidate) {
+    cfg.check_exe = candidate.exe.to_string_lossy().to_string();
+    cfg.check_args_template = candidate.kind.args_template().to_string();
+}
+
+/// 用当前配置的校验运行时执行一次 `import qfxPyApi`，返回解释器版本与导入结果。
+///
+/// 设置页用它验证「exe + 参数模板」确实可用，避免只填路径却在求解后才暴露问题。
+pub fn test_runtime_import(root: &str, exe: &str, template: &str) -> Result<String> {
+    use std::sync::{atomic::AtomicBool, Arc};
+    if exe.trim().is_empty() {
+        bail!("请先填写或自动探测结果校验运行时");
+    }
+    if !Path::new(root.trim()).is_dir() {
+        bail!("QFLUX 根目录无效：{}", root);
+    }
+    let script = std::env::temp_dir().join(format!(
+        "qflux-agent-runtime-{}-{}.py",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default()
+    ));
+    std::fs::write(
+        &script,
+        r#"# 由助手生成：验证校验运行时能加载厂商 qfxPyApi
+import os, sys
+root = sys.argv[1]
+sys.path.insert(0, root)
+if hasattr(os, "add_dll_directory"):
+    os.add_dll_directory(root)
+import qfxPyApi  # noqa: F401
+from qfxPyApi.qxmod.runtime import getActiveModel  # noqa: F401
+print("qfxPyApi OK", sys.version.split()[0])
+"#,
+    )?;
+    let vars = vec![
+        ("exe", exe.trim().to_string()),
+        ("script", script.to_string_lossy().to_string()),
+        ("root", root.trim().to_string()),
+    ];
+    let mut spec = spec_from_template(exe.trim(), template, &vars, Some(PathBuf::from(root.trim())));
+    // 脚本把根目录作为第一个业务参数读取
+    spec.args.push(root.trim().to_string());
+    spec.env = default_env();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut lines = String::new();
+    let outcome = crate::process::run(
+        &spec,
+        &cancel,
+        crate::process::Limits::with_timeout(1),
+        |_stderr, line| {
+            if lines.len() < 4096 {
+                lines.push_str(line);
+                lines.push('\n');
+            }
+        },
+    );
+    let _ = std::fs::remove_file(&script);
+    let outcome = outcome?;
+    if !outcome.success {
+        bail!(
+            "导入失败（退出码 {}）：{}",
+            outcome
+                .code
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "未知".into()),
+            lines.trim()
+        );
+    }
+    Ok(lines.trim().to_string())
 }
 
 // ==================== 自动关联（免手填路径） ====================
@@ -1008,14 +1433,18 @@ pub fn autodetect_config(cfg: &mut Config) -> bool {
             changed = true;
         }
     }
-    // 产物校验直接用系统 Python，避免再让用户选 exe
+    // 结果校验运行时：按 pyQFlux → 安装目录 Python → 内置 → PATH 顺序探测，
+    // 且版本必须与安装目录 python3X.dll 一致；exe 与参数模板必须成对写入。
     if cfg.qflux.check_exe.trim().is_empty() {
-        if let Some(p) = detect_on_path(&["python.exe", "python", "python3"]).or_else(|| {
-            autodetect_exe(&["python.exe", "python"], &["python"])
-        }) {
-            cfg.qflux.check_exe = p.to_string_lossy().to_string();
+        let probe = probe_qflux_runtime(&cfg.qflux.root);
+        if let Some(candidate) = probe.candidate {
+            apply_runtime(&mut cfg.qflux, &candidate);
             changed = true;
         }
+    } else if cfg.qflux.check_args_template.trim().is_empty() {
+        // 旧配置只填了 exe：补齐与解释器匹配的模板（pyQFlux 缺 file 会直接报错）。
+        cfg.qflux.check_args_template = default_check_args_template(&cfg.qflux.check_exe).to_string();
+        changed = true;
     }
 
     changed
@@ -1102,6 +1531,107 @@ mod tests {
         let detected = detect_qflux(dir.to_str().unwrap());
         assert_eq!(detected.qcore.as_deref(), Some("qcore"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 自动探测环境脚本时优先 setvars/env/setup，且不把求解器启动脚本当成环境脚本。
+    #[test]
+    fn detect_env_script_prefers_setvars_and_skips_launcher() {
+        let dir = std::env::temp_dir().join(format!("qfa-env-script-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let core = dir.join("Core");
+        std::fs::create_dir_all(&core).unwrap();
+        // 求解器启动器即使在扫描顺序更靠前，也不能被选中。
+        std::fs::write(dir.join("run_emag_solver.bat"), b"").unwrap();
+        std::fs::write(core.join("env.bat"), b"").unwrap();
+        std::fs::write(core.join("setvars.bat"), b"").unwrap();
+        let detected = detect_qflux(dir.to_str().unwrap());
+        let picked = detected.env_script.expect("应探测到 setvars.bat");
+        assert!(
+            picked.ends_with("setvars.bat"),
+            "应优先 setvars，而不是 {picked}"
+        );
+
+        // 只有求解器启动脚本时留空，避免被当作环境前缀执行。
+        std::fs::remove_file(core.join("setvars.bat")).unwrap();
+        std::fs::remove_file(core.join("env.bat")).unwrap();
+        let detected = detect_qflux(dir.to_str().unwrap());
+        assert!(detected.env_script.is_none(), "不应自动填入求解器启动脚本");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// python3.dll 是稳定 ABI 桩，不能被误判为某个具体 minor 版本。
+    #[test]
+    fn python_minor_ignores_stable_abi_stub() {
+        let dir = std::env::temp_dir().join(format!("qfa-pyver-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("python3.dll"), b"").unwrap();
+        assert_eq!(python_minor_in_dir(&dir), None);
+        std::fs::write(dir.join("python38.dll"), b"").unwrap();
+        assert_eq!(python_minor_in_dir(&dir).as_deref(), Some("3.8"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 优先选择 pyQFlux，并同时写入 file 子命令参数模板。
+    #[test]
+    fn runtime_probe_prefers_pyqflux_and_pairs_template() {
+        let dir = std::env::temp_dir().join(format!("qfa-runtime-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("python38.dll"), b"").unwrap();
+        std::fs::write(dir.join("pyQFlux.exe"), b"").unwrap();
+        let probe = probe_qflux_runtime(dir.to_str().unwrap());
+        let candidate = probe.candidate.expect("应探测到 pyQFlux");
+        assert_eq!(candidate.kind, RuntimeKind::PyQFlux);
+        assert_eq!(candidate.version.as_deref(), Some("3.8"));
+        let mut cfg = crate::config::QFluxConfig::default();
+        apply_runtime(&mut cfg, &candidate);
+        assert_eq!(cfg.check_exe, candidate.exe.to_string_lossy());
+        assert_eq!(cfg.check_args_template, "\"{exe}\" file \"{script}\"");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 安装目录内 Python 的 minor 与 python3X.dll 不一致时必须拒绝。
+    #[test]
+    fn runtime_probe_rejects_mismatched_python() {
+        let dir = std::env::temp_dir().join(format!("qfa-runtime-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("python38.dll"), b"").unwrap();
+        let sub = dir.join("Python311");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("python.exe"), b"").unwrap();
+        std::fs::write(sub.join("python311.dll"), b"").unwrap();
+        let probe = probe_qflux_runtime(dir.to_str().unwrap());
+        let mismatched = sub.join("python.exe");
+        assert!(
+            probe
+                .candidate
+                .as_ref()
+                .map_or(true, |c| c.exe != mismatched),
+            "3.11 解释器不能用于 3.8 安装"
+        );
+        assert!(
+            probe.notes.iter().any(|note| note.contains("版本不匹配")),
+            "应记录版本不匹配原因：{:?}",
+            probe.notes
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 求解器启动器不能作为环境前缀；参数模板按解释器名称联动。
+    #[test]
+    fn launcher_env_script_rejected_and_template_paired() {
+        assert!(usable_env_script("C:\\QFLUX\\Core\\run_emag_solver.bat").is_none());
+        assert!(usable_env_script("C:\\QFLUX\\setvars.bat").is_some());
+        assert_eq!(
+            default_check_args_template("C:\\QFLUX\\pyQFlux.exe"),
+            "\"{exe}\" file \"{script}\""
+        );
+        assert_eq!(
+            default_check_args_template("C:\\Python38\\python.exe"),
+            "\"{exe}\" \"{script}\""
+        );
     }
 
     /// 优先使用固定名；否则接受 QFX 内部名称对应的唯一 .memory 文件。

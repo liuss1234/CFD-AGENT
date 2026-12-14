@@ -65,6 +65,12 @@ pub struct Workflow {
     pub mesh_done: bool,
     pub solve_done: bool,
     pub post_done: bool,
+    /// 最近一次失败发生在哪个有效阶段（不是 Stage::Failed 本身），用于状态展示与恢复。
+    pub failed_stage: Option<Stage>,
+    /// 最近一次失败的一行摘要（已截断），成功执行后清空。
+    pub last_error: Option<String>,
+    /// 打开历史案例时的复用判定（可复用 / 需要重验 / 必须重算），注入提示词与 get_state。
+    pub reuse_note: Option<String>,
 }
 
 impl Default for Workflow {
@@ -78,6 +84,9 @@ impl Default for Workflow {
             mesh_done: false,
             solve_done: false,
             post_done: false,
+            failed_stage: None,
+            last_error: None,
+            reuse_note: None,
         }
     }
 }
@@ -88,6 +97,19 @@ impl Workflow {
             case_dir: case_dir.into(),
             ..Default::default()
         };
+    }
+
+    /// 记录最近一次失败：失败发生前的有效阶段 + 一行错误摘要。
+    /// 供 case_state.json 落盘与恢复使用，不改变当前阶段机推进逻辑。
+    pub fn record_failure(&mut self, stage: Stage, error: impl Into<String>) {
+        self.failed_stage = Some(stage);
+        self.last_error = Some(error.into());
+    }
+
+    /// 任一工具成功或进入新环节后清除失败记录，避免历史错误长期挂在状态里。
+    pub fn clear_failure(&mut self) {
+        self.failed_stage = None;
+        self.last_error = None;
     }
 
     /// 追加一行输出（最多保留 500 行）
@@ -131,7 +153,7 @@ impl Workflow {
         } else {
             self.case_dir.clone()
         };
-        format!(
+        let mut text = format!(
             "- 当前阶段: {}\n\
              - 案例目录: {}\n\
              - 完成情况: 几何建模={} 网格划分={} 求解计算={} 后处理={}",
@@ -141,7 +163,12 @@ impl Workflow {
             done(self.mesh_done),
             done(self.solve_done),
             done(self.post_done),
-        )
+        );
+        // 把最近失败阶段与错误摘要一并注入提示词，模型重试时能直接看到上次卡在哪。
+        if let (Some(stage), Some(error)) = (self.failed_stage, self.last_error.as_deref()) {
+            text.push_str(&format!("\n- 最近失败: {}：{}", stage.label(), error));
+        }
+        text
     }
 
     /// 最近步骤摘要（最后 8 条）
@@ -189,6 +216,20 @@ mod tests {
         }
         assert_eq!(wf.last_output.len(), 500);
         assert!(wf.tail(2).contains("line 519"));
+    }
+
+    /// P1-D1：失败记录可展示、可清除，且不破坏四环节文案。
+    #[test]
+    fn failure_record_and_clear() {
+        let mut wf = Workflow::default();
+        wf.record_failure(Stage::Mesh, "网格质量不达标");
+        assert_eq!(wf.failed_stage, Some(Stage::Mesh));
+        assert!(wf
+            .status_text()
+            .contains("最近失败: 网格划分：网格质量不达标"));
+        wf.clear_failure();
+        assert!(wf.failed_stage.is_none());
+        assert!(!wf.status_text().contains("最近失败"));
     }
 
     /// 状态文本只暴露四个环节，不能残留「前处理 / 分区」

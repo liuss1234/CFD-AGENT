@@ -1,13 +1,12 @@
 //! 配置、案例、附件与文件读写。
 
 use crate::config::{Config};
-use crate::workflow::{Stage};
 use anyhow::{bail, Context, Result};
 use serde_json::{Value};
 use std::path::{Path, PathBuf};
 use crate::tools::{ToolEv, DIR_GEOMETRY, DIR_MESH, DIR_PROJECT, DIR_RESULTS, CASE_SUBDIRS, ToolCtx};
 use crate::tools::common::{get_str, cap};
-use crate::tools::common::paths::{case_root, resolve_path};
+use crate::tools::common::paths::{case_root, resolve_path, resolve_write_path};
 
 /// 案例目录内建四个交付子目录
 fn ensure_case_dirs(root: &Path) -> Result<()> {
@@ -17,6 +16,9 @@ fn ensure_case_dirs(root: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+/// 单次写入上限：上下文上限远高于单文件合理值，必须在入口拦住。
+const MAX_WRITE_BYTES: usize = 4 * 1024 * 1024;
 
 /// 按后缀决定附件应放入的交付子目录
 pub fn dir_for_ext(ext: &str) -> &'static str {
@@ -201,6 +203,10 @@ pub(super) fn tool_get_state(ctx: &mut ToolCtx) -> Result<String> {
         if installed.is_empty() { "无".into() } else { installed.join("、") }));
     out.push_str("\n\n# 工作流状态\n");
     out.push_str(&ctx.wf.status_text());
+    if let Some(note) = &ctx.wf.reuse_note {
+        out.push_str("\n\n# 案例复用判定\n");
+        out.push_str(note);
+    }
     out.push_str("\n\n# 最近步骤\n");
     out.push_str(&ctx.wf.steps_text());
     out.push_str("\n\n# 案例目录文件\n");
@@ -219,6 +225,79 @@ pub(super) fn tool_get_state(ctx: &mut ToolCtx) -> Result<String> {
     Ok(cap(out, 6000))
 }
 
+/// 续做时按磁盘产物推断已完成环节，返回 (几何, 网格, 后处理)。
+/// 只做宽松补标，严格验收仍由 solve / verify 负责；求解完成不自动补标，
+/// 避免把「已有工程文件」误判成「已经算完」。
+fn detect_case_artifacts(root: &Path) -> (bool, bool, bool) {
+    fn has_file(dir: &Path, exts: &[&str], min_bytes: u64) -> bool {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        entries.flatten().any(|entry| {
+            let path = entry.path();
+            if !path.is_file() {
+                return false;
+            }
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            exts.iter().any(|ext| name.ends_with(ext))
+                && std::fs::metadata(&path)
+                    .map(|m| m.len() >= min_bytes)
+                    .unwrap_or(false)
+        })
+    }
+    let geometry = has_file(
+        &root.join(DIR_GEOMETRY),
+        &[".fcstd", ".step", ".stp", ".brep"],
+        1024,
+    );
+    let mesh = has_file(&root.join(DIR_MESH), &[".cgns", ".msh"], 1024);
+    let post = has_file(&root.join(DIR_RESULTS), &[".png", ".jpg", ".dat", ".csv"], 1);
+    (geometry, mesh, post)
+}
+
+/// 03_project 下是否已有不小于 1 KiB 的 .qfx 工程（递归最多 4 层）。
+fn has_qfx_project_file(root: &Path) -> bool {
+    fn scan(dir: &Path, depth: u8) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if scan(&path, depth - 1) {
+                    return true;
+                }
+            } else if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.to_ascii_lowercase().ends_with(".qfx"))
+                && std::fs::metadata(&path)
+                    .map(|m| m.len() >= 1024)
+                    .unwrap_or(false)
+            {
+                return true;
+            }
+        }
+        false
+    }
+    scan(&root.join(DIR_PROJECT), 4)
+}
+
+fn done_label(done: bool) -> &'static str {
+    if done {
+        "完成"
+    } else {
+        "未完成"
+    }
+}
+
 pub(super) fn tool_create_case(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
     let name = get_str(args, "name").ok_or_else(|| anyhow::anyhow!("缺少参数 name"))?;
     if name.contains('/') || name.contains('\\') || name.contains("..") {
@@ -234,14 +313,45 @@ pub(super) fn tool_create_case(args: &Value, ctx: &mut ToolCtx) -> Result<String
     ensure_case_dirs(&dir)?;
     crate::store::ensure_agent_dir(&dir)?;
     ctx.wf.reset(dir.to_string_lossy().to_string());
-    let _ = (ctx.emit)(ToolEv::Stage(Stage::Idle.label().to_string()));
-    let head = if created {
-        "案例已创建"
+    // 复用已有案例时回读上次进度：reset 只绑定目录并清空四环节标记，
+    // 若不再读取 case_state，宿主门禁会误判「网格完成=false、无真实工程」并拒绝续算。
+    let resumed = if created {
+        None
     } else {
-        "复用已有案例目录（续做）"
+        crate::store::load_state_into(ctx.wf, &dir);
+        let (geometry, mesh, post) = detect_case_artifacts(&dir);
+        ctx.wf.geometry_done |= geometry;
+        ctx.wf.mesh_done |= mesh;
+        ctx.wf.post_done |= post;
+        // 磁盘上已有网格或工程时，历史失败标记不代表当前状态，清掉以免门禁永久拒绝。
+        if mesh || has_qfx_project_file(&dir) {
+            ctx.wf.failed_stage = None;
+            ctx.wf.last_error = None;
+        }
+        Some((
+            ctx.wf.geometry_done,
+            ctx.wf.mesh_done,
+            ctx.wf.solve_done,
+            ctx.wf.post_done,
+        ))
+    };
+    let _ = (ctx.emit)(ToolEv::Stage(ctx.wf.stage.label().to_string()));
+    let head = if created {
+        "案例已创建".to_string()
+    } else {
+        match resumed {
+            Some((geometry, mesh, solve, post)) => format!(
+                "复用已有案例目录（续做），已恢复进度：几何={} 网格={} 求解={} 后处理={}",
+                done_label(geometry),
+                done_label(mesh),
+                done_label(solve),
+                done_label(post)
+            ),
+            None => "复用已有案例目录（续做）".to_string(),
+        }
     };
     Ok(format!(
-        "{head}：{}\n交付目录已就绪：\n{}\n智能体记录目录：{}/（session.jsonl / case_state.json / summary.md）\n工作流已切换到该案例。",
+        "{head}：{}\n交付目录已就绪：\n{}\n仿真助手记录目录：{}/（session.jsonl / case_state.json / summary.md）\n工作流已切换到该案例。",
         dir.display(),
         CASE_SUBDIRS
             .iter()
@@ -258,7 +368,13 @@ pub(super) fn tool_write_file(args: &Value, ctx: &mut ToolCtx) -> Result<String>
         .get("content")
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow::anyhow!("缺少参数 content"))?;
-    let full = resolve_path(ctx, &path)?;
+    if content.len() > MAX_WRITE_BYTES {
+        bail!(
+            "单次写入超过 {} MiB，请拆分为多个文件",
+            MAX_WRITE_BYTES / 1024 / 1024
+        );
+    }
+    let full = resolve_write_path(ctx, &path)?;
     if let Some(parent) = full.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -267,6 +383,53 @@ pub(super) fn tool_write_file(args: &Value, ctx: &mut ToolCtx) -> Result<String>
         "已写入 {}（{} 字节）",
         full.display(),
         content.as_bytes().len()
+    ))
+}
+
+/// 批量写入：一次落盘多个文件，避免「模板逐文件写入」产生多轮 LLM 往返。
+/// 数量与单文件大小仍受 write_file 同样的目录权限约束。
+pub(super) fn tool_write_files(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
+    let files = args
+        .get("files")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| anyhow::anyhow!("缺少参数 files（对象数组）"))?;
+    if files.is_empty() || files.len() > 20 {
+        bail!("files 数量需在 1~20 之间");
+    }
+    let mut done = Vec::with_capacity(files.len());
+    let mut total = 0usize;
+    for item in files {
+        let path = item
+            .get("path")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("files[] 缺少 path"))?;
+        let content = item
+            .get("content")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow::anyhow!("{path} 缺少 content"))?;
+        if content.len() > MAX_WRITE_BYTES {
+            bail!(
+                "{} 超过 {} MiB，请拆分为多个文件",
+                path,
+                MAX_WRITE_BYTES / 1024 / 1024
+            );
+        }
+        let full = resolve_write_path(ctx, path)?;
+        if let Some(parent) = full.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&full, content)
+            .with_context(|| format!("写入失败：{}", full.display()))?;
+        total += content.len();
+        done.push(format!("{}（{} 字节）", full.display(), content.len()));
+    }
+    Ok(format!(
+        "已批量写入 {} 个文件，共 {} 字节：\n{}",
+        done.len(),
+        total,
+        done.join("\n")
     ))
 }
 

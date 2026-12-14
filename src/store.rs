@@ -294,6 +294,14 @@ pub fn load_state_into(wf: &mut Workflow, root: &Path) {
             wf.stage = stage;
         }
     }
+    // 失败阶段与错误摘要：旧版 state 没有这两个键，按空值兼容。
+    wf.failed_stage = state
+        .get("failed_stage")
+        .and_then(|v| serde_json::from_value::<Stage>(v.clone()).ok());
+    wf.last_error = state
+        .get("last_error")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
     if let Some(done) = state.get("done") {
         let get = |k: &str| done.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
         // 旧版四段之外的状态（preprocess / partition）读取时忽略，只恢复四环节里程碑
@@ -370,6 +378,9 @@ pub fn write_state(
         "updated_at": now_text(),
         "stage": stage_str,
         "stage_label": wf.stage.label(),
+        // 失败证据：失败发生的有效阶段 + 一行错误摘要；无失败时写 null。
+        "failed_stage": wf.failed_stage.and_then(|stage| serde_json::to_value(stage).ok()),
+        "last_error": wf.last_error.as_deref(),
         "done": {
             "geometry": wf.geometry_done,
             "mesh": wf.mesh_done,
@@ -386,6 +397,8 @@ pub fn write_state(
             "note": s.note,
         })).collect::<Vec<_>>(),
         "files": inventory(root),
+        // 复用指纹由 reuse::save 维护；此处透传，避免中途写状态时丢失。
+        "reuse": old.get("reuse").cloned().unwrap_or(Value::Null),
         "last_user": last_user,
         "last_assistant": last_assistant,
     });
@@ -543,6 +556,32 @@ mod tests {
         assert_eq!(items[0].stage, "几何建模");
         assert!(case.join(DIR_AGENT).join(SUMMARY_FILE).is_file());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// P1-D1：失败阶段与错误摘要必须随 case_state.json 往返；成功清除后不再保留。
+    #[test]
+    fn failure_evidence_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("qfa-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(DIR_AGENT)).unwrap();
+        let mut wf = Workflow::default();
+        wf.reset(dir.to_string_lossy().to_string());
+        wf.stage = Stage::Failed;
+        wf.record_failure(Stage::Solve, "残差未收敛");
+        write_state(&dir, &wf, None, None).unwrap();
+        let text = std::fs::read_to_string(dir.join(DIR_AGENT).join(STATE_FILE)).unwrap();
+        let state: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(state["failed_stage"], json!("solve"));
+        assert_eq!(state["last_error"], json!("残差未收敛"));
+
+        let mut restored = Workflow::default();
+        load_state_into(&mut restored, &dir);
+        assert_eq!(restored.failed_stage, Some(Stage::Solve));
+        assert_eq!(restored.last_error.as_deref(), Some("残差未收敛"));
+        restored.clear_failure();
+        assert!(restored.failed_stage.is_none());
+        assert!(restored.last_error.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

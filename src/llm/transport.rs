@@ -2,12 +2,28 @@
 use anyhow::{bail, Context, Result};
 use std::{
     future::Future,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        OnceLock,
+    },
     time::{Duration, Instant},
 };
 
 const CONTROL_POLL_MS: u64 = 80;
 const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
+
+/// 进程内复用 tokio runtime：每次请求重建线程池与计时器会重复付费。
+pub(super) fn runtime() -> &'static tokio::runtime::Runtime {
+    static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            // 计时器只在多线程 runtime 下工作：controlled() 每 80 ms 轮询都依赖它。
+            .enable_all()
+            .build()
+            .expect("tokio runtime 初始化失败")
+    })
+}
 
 /// 取消与网络故障分别处理，用户中断不触发自动重试。
 #[derive(Debug)]
@@ -54,11 +70,7 @@ pub fn lines(
     stream_idle: Duration,
     mut on_line: impl FnMut(&str) -> Result<bool>,
 ) -> Result<()> {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()?;
-    runtime.block_on(async {
+    runtime().block_on(async {
         let first_data_message = "等待模型首段数据超时，已中止本次请求；可精简上下文或检查模型服务";
         let mut response = controlled(request.send(), cancel, first_data_idle, first_data_message)
             .await?
@@ -109,4 +121,15 @@ pub fn lines(
         }
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// runtime 必须进程内复用：地址相同即证明没有重建线程池与计时器。
+    #[test]
+    fn runtime_is_reused_across_calls() {
+        assert!(std::ptr::eq(runtime(), runtime()));
+    }
 }

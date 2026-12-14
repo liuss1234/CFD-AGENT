@@ -40,10 +40,21 @@ fn exec_scope_switches_between_workspace_and_case() {
 fn qflux_live_cancelled_external_command_does_not_start() {
     let (mut cfg,mut wf,cancel) = ctx_setup();
     let marker = PathBuf::from(&cfg.workspace).join(format!("must-not-run-{}", crate::run_store::unique_id()));
+    // 受限模式禁止解释器内联代码（-c / -m），这里改用磁盘脚本保持原测试意图：
+    // 取消信号必须在子进程启动前生效。
+    let script = PathBuf::from(&cfg.workspace).join("must_not_run.py");
+    std::fs::write(
+        &script,
+        format!(
+            "from pathlib import Path\nPath({:?}).write_text('unexpected')\n",
+            marker.to_string_lossy()
+        ),
+    )
+    .unwrap();
     cancel.store(true, Ordering::SeqCst);
     let mut emit = |_e: ToolEv| {};
     let mut ctx = ToolCtx { cfg:&mut cfg,wf:&mut wf,cancel:&cancel,emit:&mut emit };
-    let command = json!({"program":"python","args":["-c",format!("from pathlib import Path; Path({:?}).write_text('unexpected')",marker.to_string_lossy())]});
+    let command = json!({"program":"python","args":[script.to_string_lossy()]});
     let out = execute("run_command", &command.to_string(), &mut ctx);
     assert!(!out.ok && out.content.contains("取消"));
     assert!(!marker.exists());
@@ -64,6 +75,41 @@ fn qflux_live_guard_blocks_background_routes_and_preserves_mesh_scripts() {
     cfg.qflux.live_gui = false;
     assert!(guard_live_qflux_command("pyQFlux.exe", &["wrapper.py".into()], Some(&root), &cfg).is_ok());
     for file in ["api_helper.py", "wrapper.py", "mesh.py"] { std::fs::remove_file(root.join(file)).unwrap(); }
+    std::fs::remove_dir(root).unwrap();
+}
+
+/// 守卫需覆盖 TenFong 实际发布的 TF-QFLUX.exe；注释、字符串与路径里的
+/// 接口名不得再造成误拦，真实内联调用仍必须拦截。
+#[test]
+fn qflux_live_guard_matches_renamed_host_and_ignores_notes_and_paths() {
+    let cfg = Config::default();
+    let root = std::env::temp_dir().join(format!("qflux-live-noise-{}", crate::run_store::unique_id()));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("notes.py"),
+        "# 这里只是说明 pyqflux 的用法\nprint('pyqflux')\nimport gmsh\n",
+    )
+    .unwrap();
+    // 改名后的宿主程序必须拦截
+    assert!(guard_live_qflux_command("TF-QFLUX.exe", &[], Some(&root), &cfg).is_err());
+    // 注释、字符串与含 pyqflux 的路径/文件名不再误拦
+    assert!(guard_live_qflux_command("python", &["notes.py".into()], Some(&root), &cfg).is_ok());
+    assert!(guard_live_qflux_command(
+        "python",
+        &[root.join("pyqflux_file.bat").to_string_lossy().into()],
+        Some(&root),
+        &cfg,
+    )
+    .is_ok());
+    // 真实内联调用仍要拦截
+    assert!(guard_live_qflux_command(
+        "python",
+        &["-c".into(), "from pyqflux import qxapp".into()],
+        Some(&root),
+        &cfg,
+    )
+    .is_err());
+    std::fs::remove_file(root.join("notes.py")).unwrap();
     std::fs::remove_dir(root).unwrap();
 }
 
@@ -101,6 +147,48 @@ fn whitelist_honors_extra_programs() {
     assert!(is_allowed_program("MY_TOOL.exe", &cfg));
 }
 
+/// 全局完全访问模式放行 PowerShell / cmd 等命令解释器；受限模式仍拒绝
+#[test]
+fn whitelist_allows_shells_only_in_global_scope() {
+    let (mut cfg, _wf, _cancel) = ctx_setup();
+    cfg.exec_scope = ExecScope::Case;
+    assert!(!is_allowed_program("powershell", &cfg));
+    assert!(!is_allowed_program("pwsh", &cfg));
+    assert!(!is_allowed_program("cmd", &cfg));
+
+    cfg.exec_scope = ExecScope::Global;
+    assert!(is_allowed_program("powershell", &cfg));
+    assert!(is_allowed_program("pwsh", &cfg));
+    assert!(is_allowed_program("cmd", &cfg));
+    // 绝对路径同样放行（Windows 自带 PowerShell）
+    assert!(is_allowed_program(
+        "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        &cfg
+    ));
+    // 命令解释器之外的系统工具在全局模式下仍拒绝
+    assert!(!is_allowed_program("regedit", &cfg));
+    assert!(!is_allowed_program("notepad", &cfg));
+}
+
+/// 放行 shell 的同时，破坏性 PowerShell 命令仍被危险命令拦截
+#[test]
+fn shell_dangerous_commands_still_blocked() {
+    let (mut cfg, _wf, _cancel) = ctx_setup();
+    cfg.exec_scope = ExecScope::Global;
+    assert!(is_dangerous(
+        "powershell",
+        &json!(["-Command", "Stop-Computer"])
+    ));
+    assert!(is_dangerous(
+        "powershell",
+        &json!(["-Command", "Format-Volume -DriveLetter D"])
+    ));
+    assert!(!is_dangerous(
+        "powershell",
+        &json!(["-Command", "Get-ChildItem"])
+    ));
+}
+
 /// run_command 对未列入白名单的程序返回可读拒绝，而不是执行
 #[test]
 fn run_command_blocks_unlisted_program() {
@@ -121,6 +209,92 @@ fn run_command_blocks_unlisted_program() {
     assert!(
         out.content.contains("不在允许清单"),
         "拒绝信息应说明原因，实际：{}",
+        out.content
+    );
+    // 策略拒绝不是执行失败：阶段标签保持原样，不能显示「已失败」
+    assert_ne!(
+        wf.stage,
+        crate::workflow::Stage::Failed,
+        "策略拒绝不应把工作流阶段置为已失败"
+    );
+}
+
+/// 实时模式拦截独立 QFLUX：标记为策略拒绝，且不污染阶段与「最近失败」
+#[test]
+fn live_mode_reject_is_policy_and_keeps_stage() {
+    let (mut cfg, mut wf, cancel) = ctx_setup();
+    cfg.qflux.live_gui = true;
+    let error = guard_live_qflux_command(
+        "TF-QFLUX.exe",
+        &["--lc".to_string()],
+        None,
+        &cfg,
+    )
+    .unwrap_err();
+    assert!(
+        is_policy_reject(&error),
+        "实时模式拦截应标记为策略拒绝：{error:#}"
+    );
+
+    let mut emit = |_e: ToolEv| {};
+    let mut ctx = ToolCtx {
+        cfg: &mut cfg,
+        wf: &mut wf,
+        cancel: &cancel,
+        emit: &mut emit,
+    };
+    let out = execute(
+        "run_command",
+        r#"{"program":"TF-QFLUX.exe","args":["--lc"]}"#,
+        &mut ctx,
+    );
+    assert!(!out.ok);
+    // 白名单在实时路由之前，测试环境没有真实安装目录，这里只验证「策略拒绝」的共性行为
+    assert!(out.content.contains("执行失败"), "{}", out.content);
+    assert_ne!(
+        wf.stage,
+        crate::workflow::Stage::Failed,
+        "策略拒绝不应把工作流阶段置为已失败"
+    );
+    assert!(
+        wf.failed_stage.is_none(),
+        "策略拒绝不应写入失败阶段：{:?}",
+        wf.failed_stage
+    );
+}
+
+/// 受限模式禁止解释器内联代码，堵住 `python -c` 同时绕过白名单与路径沙箱的路径
+#[test]
+fn restricted_mode_rejects_inline_interpreter_code() {
+    let (mut cfg, mut wf, cancel) = ctx_setup();
+    let mut emit = |_e: ToolEv| {};
+    let mut ctx = ToolCtx {
+        cfg: &mut cfg,
+        wf: &mut wf,
+        cancel: &cancel,
+        emit: &mut emit,
+    };
+    for args in [
+        json!(["-c", "print(1)"]),
+        json!(["-cprint(1)"]),
+        json!(["-m", "pip"]),
+    ] {
+        let command = json!({"program":"python","args":args});
+        let out = execute("run_command", &command.to_string(), &mut ctx);
+        assert!(!out.ok, "应拒绝：{}", out.content);
+        assert!(
+            out.content.contains("内联代码"),
+            "拒绝信息应说明原因，实际：{}",
+            out.content
+        );
+    }
+    // 全局模式是用户显式选择的完全访问，保留原语义（不因内联代码被拦）
+    ctx.cfg.exec_scope = ExecScope::Global;
+    let command = json!({"program":"python","args":["-c","print(1)"]});
+    let out = execute("run_command", &command.to_string(), &mut ctx);
+    assert!(
+        !out.content.contains("内联代码"),
+        "全局模式不应触发内联代码拦截：{}",
         out.content
     );
 }

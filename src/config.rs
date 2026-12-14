@@ -229,11 +229,15 @@ pub struct QFluxConfig {
     pub data_time: f64,
     /// 收敛判据：残差最大值上限，超过则不视为求解完成
     pub residual_tolerance: f64,
-    /// 求解阶段墙钟超时（分钟），0 表示不限时（默认，适配长时运算）
+    /// 求解阶段墙钟超时（分钟），0 表示不限时。
+    /// 默认 120 分钟：既覆盖常规中小案例，又避免无人值守时无限挂起。
     pub solve_timeout_mins: u64,
-    /// 无可用宿主时自动拉起 GUI（优先 QFLUX.exe --lc，兼容 qfxConsole.exe ui），必须回读注册状态；
+    /// 无可用宿主时自动拉起 GUI（QFlux.exe / TF-QFLUX.exe --lc，兼容 qfxConsole.exe ui），必须回读注册状态；
     /// 默认开启，避免未启动 QFLUX 时直接报错中断
     pub auto_host: bool,
+    /// 宿主 GUI 可执行文件：绝对路径或安装根下的文件名；留空自动探测
+    /// （依次查找 QFlux.exe、TF-QFLUX.exe、qfxConsole.exe）
+    pub host_exe: String,
     /// GUI 工程操作默认走已绑定宿主；关闭后才允许通用命令直接运行离线 QFLUX API。
     pub live_gui: bool,
     /// 与 qfxPyApi ABI 匹配的外部 Python，用于独立读取末场；不在 Agent 内加载厂商 DLL。
@@ -256,8 +260,9 @@ impl Default for QFluxConfig {
             extra_solve_args: String::new(),
             data_time: 0.0,
             residual_tolerance: 1e-4,
-            solve_timeout_mins: 0,
+            solve_timeout_mins: 120,
             auto_host: true,
+            host_exe: String::new(),
             live_gui: true,
             check_exe: String::new(),
             check_args_template: String::new(),
@@ -300,26 +305,34 @@ impl Default for McpServer {
 // ---------------------------------------------------------------------------
 // 顶层配置
 // ---------------------------------------------------------------------------
-/// 命令默认执行目录的范围
+/// 目录访问权限范围（同时决定命令的默认执行目录）
 ///
-/// - `Case`：当前案例目录（未创建案例时回退到案例根目录）
-/// - `Global`：全局工作目录（即案例根目录，跨案例操作时使用）
+/// - `Case`：只允许案例目录与软件安装目录（受限，默认）
+/// - `Global`：完全访问所有目录
+///
+/// `run_command` 未指定 cwd 时：受限模式跟随当前案例，
+/// 全局模式固定在案例根目录（`workspace`）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExecScope {
-    /// 当前案例目录（默认）
+    /// 案例目录 + 软件安装目录（默认，受限）
     #[default]
     Case,
-    /// 全局工作目录
+    /// 全局：完全访问所有目录
     Global,
 }
 
 impl ExecScope {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Case => "当前案例目录",
-            Self::Global => "全局工作目录（案例根目录）",
+            Self::Case => "案例与软件目录（受限）",
+            Self::Global => "全局（完全访问所有目录）",
         }
+    }
+
+    /// 是否放开全部目录限制
+    pub fn unrestricted(self) -> bool {
+        matches!(self, Self::Global)
     }
 }
 
@@ -333,7 +346,7 @@ pub struct Config {
     pub qflux: QFluxConfig,
     /// 工作目录：案例都创建在这里
     pub workspace: String,
-    /// run_command 未指定 cwd 时的默认执行目录范围
+    /// 文件与命令的目录访问权限范围；同时决定 run_command 未指定 cwd 时的默认执行目录
     pub exec_scope: ExecScope,
     /// 悬浮窗是否置顶
     pub always_on_top: bool,
@@ -348,12 +361,20 @@ pub struct Config {
     pub extra_programs: Vec<String>,
     /// 通用命令墙钟超时（分钟），0 表示不限时；默认 30
     pub command_timeout_mins: u64,
+    /// 本地知识库总开关；关闭时不注入提示词、不下发检索工具
+    pub kb_enabled: bool,
+    /// 参与检索的知识库文档（相对 knowledge 目录）；为空表示全部文档
+    pub kb_docs: Vec<String>,
     /// 配置解析失败时保留错误状态，阻止默认值自动覆盖原文件；不写入 JSON。
     #[serde(skip)]
     pub(crate) load_error: Option<String>,
     /// 最近成功加载/保存时的 JSON 基线，用于只合并内存中实际修改的字段；不写入 JSON。
     #[serde(skip)]
     baseline_json: Option<serde_json::Value>,
+    /// 测试桩/临时会话：禁止把内存配置写回文件与凭据库；不写入 JSON。
+    /// 否则 Mock 覆盖（临时工作区、假模型）会污染用户真实配置。
+    #[serde(skip)]
+    pub(crate) ephemeral: bool,
 }
 
 /// 配置调试输出显式省略原始 JSON 基线，避免其中的 API Key 被 `Debug` 意外打印。
@@ -373,6 +394,8 @@ impl std::fmt::Debug for Config {
             .field("mcp_servers", &self.mcp_servers)
             .field("extra_programs", &self.extra_programs)
             .field("command_timeout_mins", &self.command_timeout_mins)
+            .field("kb_enabled", &self.kb_enabled)
+            .field("kb_docs", &self.kb_docs)
             .field("load_error", &self.load_error)
             .field("baseline_loaded", &self.baseline_json.is_some())
             .finish()
@@ -394,8 +417,11 @@ impl Default for Config {
             mcp_servers: Vec::new(),
             extra_programs: Vec::new(),
             command_timeout_mins: 30,
+            kb_enabled: false,
+            kb_docs: Vec::new(),
             load_error: None,
             baseline_json: None,
+            ephemeral: false,
         }
     }
 }
@@ -543,6 +569,11 @@ impl Config {
     }
 
     fn save_to_path_inner(&mut self, path: &std::path::Path, recover_invalid: bool) -> Result<()> {
+        // 测试桩的 Mock 覆盖只存在于本次进程：任何保存都必须是空操作，
+        // 否则临时工作区、假模型会写回用户真实配置。
+        if self.ephemeral {
+            return Ok(());
+        }
         if self.load_error.is_some() && !recover_invalid {
             anyhow::bail!(
                 "配置加载失败，为防止覆盖原文件已禁用保存；请确认备份后再覆盖，或先修复配置文件"
@@ -666,6 +697,10 @@ impl Config {
         path: &std::path::Path,
         keys: &impl crate::credentials::KeyStore,
     ) -> Result<()> {
+        // 凭据库同样不能写：测试桩的假模型 Key 不应覆盖用户真实 Key。
+        if self.ephemeral {
+            return Ok(());
+        }
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -686,6 +721,9 @@ impl Config {
         path: &std::path::Path,
         keys: &impl crate::credentials::KeyStore,
     ) -> Result<()> {
+        if self.ephemeral {
+            return Ok(());
+        }
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -718,6 +756,7 @@ impl Config {
              - 工作目录: {}\n\
              - 命令默认执行目录: {}\n\
              - 交付目录: 01_geometry / 02_mesh / 03_project / 04_results\n\
+             - 知识库: {}\n\
              - 已启用技能: {}；已启用 MCP: {}",
             self.llm.provider.label(),
             self.llm.active_model(),
@@ -739,6 +778,13 @@ impl Config {
             blank(&self.qflux.env_script, "无"),
             self.workspace,
             self.exec_scope.label(),
+            if !self.kb_enabled {
+                "未启用".to_string()
+            } else if self.kb_docs.is_empty() {
+                "已启用（全部文档）".to_string()
+            } else {
+                format!("已启用（{} 篇文档）", self.kb_docs.len())
+            },
             if self.enabled_skills.is_empty() {
                 "无".to_string()
             } else {
@@ -878,6 +924,49 @@ pub fn default_workspace() -> PathBuf {
     home_dir().join("QFluxCases")
 }
 
+/// 启动时只读检测：配置与常见正确用法明显偏离时给出提示，不自动修改任何字段。
+///
+/// 检查项：
+/// - env_script 指向疑似求解器启动器（emag / solver / mpi / run_，且不含 env / setup / license）；
+/// - residual_tolerance 比默认 1e-4 放宽 100 倍以上；
+/// - exec_scope 为全局完全访问。
+pub fn drift_warnings(cfg: &Config) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let env = cfg.qflux.env_script.trim();
+    if !env.is_empty() {
+        let name = std::path::Path::new(env)
+            .file_name()
+            .map(|s| s.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        let looks_solver = ["emag", "solver", "mpi", "run_"]
+            .iter()
+            .any(|k| name.contains(k));
+        let looks_env = ["env", "setup", "license", "setvars"]
+            .iter()
+            .any(|k| name.contains(k));
+        if looks_solver && !looks_env {
+            warnings.push(format!(
+                "配置漂移：环境脚本指向疑似求解器启动器「{}」。该字段用于设置环境变量，命令前置执行时可能因缺参报错或提前启动求解器；请改为 setvars/环境脚本，或留空（本次未自动修改）。",
+                name
+            ));
+        }
+    }
+    let tolerance = cfg.qflux.residual_tolerance;
+    let default_tolerance = QFluxConfig::default().residual_tolerance;
+    if tolerance.is_finite() && tolerance > default_tolerance * 100.0 {
+        warnings.push(format!(
+            "配置漂移：残差阈值 {tolerance} 比默认 {default_tolerance} 放宽超过 100 倍，可能把未收敛结果判为通过；请确认它符合当前算例（本次未自动修改）。"
+        ));
+    }
+    if cfg.exec_scope.unrestricted() {
+        warnings.push(
+            "配置漂移：命令与文件访问范围为「全局（完全访问所有目录）」。若不需要跨目录访问，建议改为案例目录受限模式（本次未自动修改）。"
+                .to_string(),
+        );
+    }
+    warnings
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -893,6 +982,25 @@ mod tests {
         assert_eq!(back.qflux.data_time, 0.0);
         assert_eq!(back.qflux.residual_tolerance, 1e-4);
         assert!(back.always_on_top);
+        // ephemeral 是运行时开关，不能出现在 JSON 中，反序列化后必须回到 false。
+        assert!(!back.ephemeral);
+    }
+
+    /// 测试桩会话的配置不得写回磁盘：临时工作区与假模型只能存在于内存。
+    #[test]
+    fn ephemeral_config_never_writes_disk() {
+        let dir = std::env::temp_dir().join(format!(
+            "qfa-ephemeral-{}",
+            crate::run_store::unique_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let mut cfg = Config::default();
+        cfg.ephemeral = true;
+        cfg.workspace = "C:/should-not-be-written".into();
+        cfg.save_to_path(&path).unwrap();
+        assert!(!path.exists(), "ephemeral 配置不应创建文件");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -906,6 +1014,26 @@ mod tests {
         assert_eq!(cfg.qflux.data_time, 0.0);
         assert_eq!(cfg.qflux.residual_tolerance, 1e-4);
         assert_eq!(cfg.geometry.name, "FreeCAD");
+    }
+
+    /// P1-E：启动漂移检测只提示，不修改配置；默认配置不应产生噪音。
+    #[test]
+    fn drift_warnings_are_read_only() {
+        let mut cfg = Config::default();
+        assert!(drift_warnings(&cfg).is_empty(), "默认配置不应有漂移提示");
+
+        cfg.qflux.env_script =
+            r"C:\Program Files\TenFong\TenFong\TF-QFLUX\Core\run_emag_solver.bat".into();
+        cfg.qflux.residual_tolerance = 0.02;
+        cfg.exec_scope = ExecScope::Global;
+        let warnings = drift_warnings(&cfg);
+        assert!(warnings.iter().any(|w| w.contains("环境脚本")), "{warnings:?}");
+        assert!(warnings.iter().any(|w| w.contains("残差阈值")), "{warnings:?}");
+        assert!(warnings.iter().any(|w| w.contains("全局")), "{warnings:?}");
+
+        // 只读：检测过程不修改任何字段。
+        assert_eq!(cfg.qflux.residual_tolerance, 0.02);
+        assert_eq!(cfg.exec_scope, ExecScope::Global);
     }
 }
 

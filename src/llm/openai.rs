@@ -6,11 +6,12 @@ use super::{ChatOut, Msg, ToolCall, ToolDef, Usage};
 use crate::config::LlmConfig;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    OnceLock,
+};
 use std::time::Duration;
 
-/// 请求整体超时（秒），推理模型首字可能较慢
-const REQUEST_TIMEOUT_SECS: u64 = 600;
 const CONNECT_TIMEOUT_SECS: u64 = 20;
 /// 慢模型首段数据等待上限，覆盖本地模型较长的上下文预填充。
 const FIRST_DATA_TIMEOUT_SECS: u64 = 300;
@@ -20,6 +21,21 @@ const STREAM_IDLE_TIMEOUT_SECS: u64 = 90;
 const MODELS_TIMEOUT_SECS: u64 = 20;
 /// 模型列表最多保留条数，避免异常服务端返回超大数组拖慢下拉。
 const MAX_MODELS: usize = 500;
+
+/// 聊天客户端进程内复用：每轮重建会重复 TLS 握手与连接池初始化。
+fn chat_client() -> Result<&'static reqwest::Client> {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client);
+    }
+    // 不设 client 级总超时：流式响应可能持续数十分钟且数据仍在流动，
+    // 卡死判定交给 transport::controlled() 的首段超时与空闲超时。
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
+        .build()
+        .context("创建 HTTP 客户端失败")?;
+    Ok(CLIENT.get_or_init(|| client))
+}
 
 pub fn chat(
     cfg: &LlmConfig,
@@ -49,11 +65,7 @@ pub fn chat(
         body["tools"] = Value::Array(tools.iter().map(tool_json).collect());
     }
 
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
-        .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
-        .build()
-        .context("创建 HTTP 客户端失败")?;
+    let client = chat_client()?;
 
     let mut last_err: Option<anyhow::Error> = None;
     // 记录已上屏字符数：重试时若已有文本流出，则不再重放，避免内容重复
@@ -66,7 +78,7 @@ pub fn chat(
             emitted += s.chars().count();
             on_delta(s);
         };
-        match request_once(&client, &url, cfg, &body, cancel, &mut emit) {
+        match request_once(client, &url, cfg, &body, cancel, &mut emit) {
             Ok(out) => return Ok(out),
             Err(e) => {
                 // 非瞬时错误、或已流出文本时不重试
@@ -380,6 +392,14 @@ fn tool_json(t: &ToolDef) -> Value {
 #[cfg(test)]
 mod usage_tests {
     use super::*;
+
+    /// 聊天客户端必须进程内复用：地址相同即证明没有重复建连池。
+    #[test]
+    fn chat_client_is_reused_across_calls() {
+        let first = chat_client().unwrap();
+        let second = chat_client().unwrap();
+        assert!(std::ptr::eq(first, second));
+    }
 
     /// DeepSeek：prompt_tokens 是全量，命中数单独给，必须相减
     #[test]

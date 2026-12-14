@@ -1,0 +1,600 @@
+//! 本地知识库（轻量 RAG）
+//!
+//! - 目录：%APPDATA%\QFluxAgent\knowledge（其他平台回退到 XDG 配置目录）
+//! - 支持 .md / .markdown / .txt，递归扫描，跳过隐藏文件与超大文件
+//! - 检索采用字符二元组打分（与技能经验检索一致），不引入向量库与额外依赖
+//! - 仅当 Config::kb_enabled 打开时才注入提示词并下发 search_kb / read_kb
+
+use crate::config::{home_dir, Config};
+use anyhow::{Context, Result};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+/// 可检索的文本扩展名（小写）
+const SUPPORTED_EXTS: [&str; 3] = ["md", "markdown", "txt"];
+/// 单篇文档最大字节数，避免把超大日志纳入检索
+const MAX_DOC_BYTES: u64 = 2 * 1024 * 1024;
+/// 单条命中片段最大字符数
+const MAX_SNIPPET_CHARS: usize = 600;
+/// 一次检索结果的总字符预算
+const MAX_RESULT_CHARS: usize = 4000;
+/// 注入系统提示词的知识库说明上限（只放固定说明，不列文档清单）
+const MAX_HINT_CHARS: usize = 400;
+/// read_kb 单次返回的字符预算
+const MAX_READ_CHARS: usize = 6000;
+/// 检索命中要求：至少命中的二元组数量
+const MIN_OVERLAP: usize = 2;
+/// 检索命中要求：查询二元组覆盖率下限
+const MIN_COVERAGE: f64 = 0.2;
+/// 片段去重阈值：与已保留片段的二元组 Jaccard 相似度达到该值即视为重复
+const DEDUP_THRESHOLD: f64 = 0.6;
+/// 结果缓存有效期
+const CACHE_TTL_SECS: u64 = 600;
+/// 结果缓存条数上限
+const CACHE_MAX_ENTRIES: usize = 32;
+/// 递归扫描深度上限
+const MAX_SCAN_DEPTH: usize = 4;
+
+/// 知识库文档元信息
+#[derive(Clone, Debug)]
+pub struct DocMeta {
+    /// 相对知识库根目录的路径，统一使用正斜杠，作为文档标识
+    pub name: String,
+    /// 展示用标题（取首个一级标题，否则取文件名）
+    pub title: String,
+    /// 绝对路径
+    pub path: PathBuf,
+    /// 文件大小（字节）
+    pub size: u64,
+    /// 修改时间（Unix 秒），用于检索缓存失效判定
+    pub modified: u64,
+}
+
+/// 检索结果缓存条目
+struct CacheEntry {
+    key: String,
+    at: Instant,
+    value: String,
+}
+
+static SEARCH_CACHE: OnceLock<Mutex<Vec<CacheEntry>>> = OnceLock::new();
+
+/// 知识库根目录
+pub fn knowledge_root() -> PathBuf {
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        return PathBuf::from(appdata).join("QFluxAgent").join("knowledge");
+    }
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".config"));
+    base.join("qflux-agent").join("knowledge")
+}
+
+/// 列出知识库中的全部文档（按相对路径排序）
+pub fn list_docs() -> Vec<DocMeta> {
+    list_docs_in(&knowledge_root())
+}
+
+fn list_docs_in(root: &Path) -> Vec<DocMeta> {
+    let mut out = Vec::new();
+    collect(root, root, 0, &mut out);
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+fn collect(root: &Path, dir: &Path, depth: usize, out: &mut Vec<DocMeta>) {
+    if depth > MAX_SCAN_DEPTH {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let file_name = entry.file_name().to_string_lossy().to_string();
+        if file_name.starts_with('.') {
+            continue;
+        }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() {
+            collect(root, &path, depth + 1, out);
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !SUPPORTED_EXTS.contains(&ext.as_str()) {
+            continue;
+        }
+        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        if size == 0 || size > MAX_DOC_BYTES {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let name = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let title = title_of(&path).unwrap_or_else(|| name.clone());
+        out.push(DocMeta {
+            name,
+            title,
+            path,
+            size,
+            modified,
+        });
+    }
+}
+
+/// 取文档首个一级标题作为展示名；没有标题时用文件名
+fn title_of(path: &Path) -> Option<String> {
+    use std::io::Read;
+    // 只读前 4 KB，避免每轮刷新提示词时把大文档整体载入
+    let file = std::fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    file.take(4096).read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    for line in text.lines().take(20) {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("# ") {
+            let title = rest.trim();
+            if !title.is_empty() {
+                return Some(title.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// 当前配置下参与检索的文档；kb_docs 为空表示全部文档
+fn enabled_docs(root: &Path, cfg: &Config) -> Vec<DocMeta> {
+    list_docs_in(root)
+        .into_iter()
+        .filter(|meta| doc_enabled(cfg, &meta.name))
+        .collect()
+}
+
+/// 判断某篇文档是否参与检索（空清单 = 全部）
+pub fn doc_enabled(cfg: &Config, name: &str) -> bool {
+    cfg.kb_docs.is_empty() || cfg.kb_docs.iter().any(|item| item == name)
+}
+
+/// 检索知识库并返回带来源与行号的片段（进程内缓存，命中时零磁盘扫描）
+pub fn search(cfg: &Config, query: &str, limit: usize) -> String {
+    let root = knowledge_root();
+    let query = query.trim();
+    if query.is_empty() {
+        return "检索内容为空：请提供关键词或问题描述。".to_string();
+    }
+    let docs = enabled_docs(&root, cfg);
+    // 文档指纹：任一文档增删或改动都会改变 key，避免返回过期结果
+    let mut fingerprint = String::new();
+    for meta in &docs {
+        fingerprint.push_str(&format!("{}:{}:{};", meta.name, meta.size, meta.modified));
+    }
+    let key = format!(
+        "{}|{}|{}|{}",
+        root.display(),
+        limit,
+        normalize(query),
+        fingerprint
+    );
+    if let Some(cached) = cache_get(&key) {
+        return cached;
+    }
+    let value = search_docs(&root, &docs, query, limit);
+    cache_put(&key, value.clone());
+    value
+}
+
+/// 清理过期缓存并读取命中项
+fn cache_get(key: &str) -> Option<String> {
+    let cache = SEARCH_CACHE.get_or_init(|| Mutex::new(Vec::new()));
+    let mut guard = cache.lock().ok()?;
+    let ttl = Duration::from_secs(CACHE_TTL_SECS);
+    guard.retain(|entry| entry.at.elapsed() < ttl);
+    guard
+        .iter()
+        .find(|entry| entry.key == key)
+        .map(|entry| entry.value.clone())
+}
+
+/// 写入缓存；超过条数上限时淘汰最早写入的条目
+fn cache_put(key: &str, value: String) {
+    let cache = SEARCH_CACHE.get_or_init(|| Mutex::new(Vec::new()));
+    let Ok(mut guard) = cache.lock() else {
+        return;
+    };
+    let ttl = Duration::from_secs(CACHE_TTL_SECS);
+    guard.retain(|entry| entry.at.elapsed() < ttl && entry.key != key);
+    guard.push(CacheEntry {
+        key: key.to_string(),
+        at: Instant::now(),
+        value,
+    });
+    if guard.len() > CACHE_MAX_ENTRIES {
+        let drop_count = guard.len() - CACHE_MAX_ENTRIES;
+        guard.drain(0..drop_count);
+    }
+}
+
+/// 清空检索缓存：文档变动、重新扫描或开关切换后调用
+pub fn invalidate_cache() {
+    if let Some(cache) = SEARCH_CACHE.get() {
+        if let Ok(mut guard) = cache.lock() {
+            guard.clear();
+        }
+    }
+}
+
+/// 实际检索：覆盖率与最小命中数过滤 → 排序 → 片段去重 → 预算截断
+fn search_docs(root: &Path, docs: &[DocMeta], query: &str, limit: usize) -> String {
+    if docs.is_empty() {
+        return format!(
+            "知识库中没有可用文档：请把 .md/.txt 资料放入 {}，并在设置页开启知识库。",
+            root.display()
+        );
+    }
+    let query_tokens = ngrams(&normalize(query));
+    if query_tokens.len() < MIN_OVERLAP {
+        return "检索内容过短：请提供 2 个以上有效字符的关键词。".to_string();
+    }
+    // (覆盖率, 命中数, 文档, 行号, 片段)
+    let mut hits: Vec<(f64, usize, String, usize, String)> = Vec::new();
+    for meta in docs {
+        let Ok(text) = std::fs::read_to_string(&meta.path) else {
+            continue;
+        };
+        for (line_no, block) in blocks(&text) {
+            let block_tokens = ngrams(&normalize(&block));
+            let score = overlap(&query_tokens, &block_tokens);
+            if score < MIN_OVERLAP {
+                continue;
+            }
+            let coverage = score as f64 / query_tokens.len() as f64;
+            if coverage < MIN_COVERAGE {
+                continue;
+            }
+            hits.push((
+                coverage,
+                score,
+                meta.name.clone(),
+                line_no,
+                truncate(&block, MAX_SNIPPET_CHARS),
+            ));
+        }
+    }
+    hits.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+
+    let mut per_doc: HashSet<String> = HashSet::new();
+    let mut kept: Vec<HashSet<String>> = Vec::new();
+    let mut out = String::new();
+    let mut used = 0usize;
+    for (_, _, doc, line_no, snippet) in hits {
+        // 每篇文档只保留最佳片段，避免同一文件占满结果
+        if per_doc.contains(&doc) {
+            continue;
+        }
+        // 片段去重：高相似片段不再重复下发
+        let signature = ngrams(&normalize(&snippet));
+        if kept
+            .iter()
+            .any(|other| jaccard(&signature, other) >= DEDUP_THRESHOLD)
+        {
+            continue;
+        }
+        let entry = format!("\n[{}，第 {} 行]\n{}\n", doc, line_no, snippet);
+        if used + entry.chars().count() > MAX_RESULT_CHARS {
+            break;
+        }
+        used += entry.chars().count();
+        out.push_str(&entry);
+        per_doc.insert(doc);
+        kept.push(signature);
+        if per_doc.len() >= limit {
+            break;
+        }
+    }
+    if out.trim().is_empty() {
+        format!("未在知识库中检索到与「{query}」相关的内容。可换用更短的关键词，或用 read_kb 直接读取文档。")
+    } else {
+        format!("知识库检索结果（{query}）：\n{out}")
+    }
+}
+
+/// 读取知识库文档原文，按行分段
+pub fn read_doc(cfg: &Config, doc: &str, offset: usize, max_lines: usize) -> Result<String> {
+    read_doc_in(&knowledge_root(), cfg, doc, offset, max_lines)
+}
+
+fn read_doc_in(
+    root: &Path,
+    cfg: &Config,
+    doc: &str,
+    offset: usize,
+    max_lines: usize,
+) -> Result<String> {
+    let doc = doc.trim();
+    let meta = enabled_docs(root, cfg)
+        .into_iter()
+        .find(|meta| meta.name == doc || meta.title == doc || stem_eq(&meta.name, doc))
+        .with_context(|| format!("知识库中未找到文档：{doc}（可用 search_kb 查看来源）"))?;
+    let text = std::fs::read_to_string(&meta.path)
+        .with_context(|| format!("读取文档失败：{}", meta.path.display()))?;
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.is_empty() {
+        return Ok(format!("文档：{}\n（空文件）", meta.name));
+    }
+    let max_lines = max_lines.clamp(1, 400);
+    let start = offset.min(lines.len());
+    if start >= lines.len() {
+        return Ok(format!("文档：{}（共 {} 行，已到末尾）\n", meta.name, lines.len()));
+    }
+    // 字符预算：即使行数未超限，累计字符达到上限也停止，避免一次拉入大段原文
+    let mut body = String::new();
+    let mut used = 0usize;
+    let mut emitted = 0usize;
+    for (index, line) in lines[start..].iter().enumerate() {
+        if emitted >= max_lines {
+            break;
+        }
+        let mut text = line.to_string();
+        // "1234| " 前缀约 6 字符，再加换行，预留 8 字符
+        let cost = text.chars().count() + 8;
+        if used + cost > MAX_READ_CHARS {
+            let remain = MAX_READ_CHARS.saturating_sub(used + 8);
+            if remain < 16 {
+                break;
+            }
+            text = truncate(&text, remain);
+        }
+        let rendered = format!("{:>4}| {}\n", start + index + 1, text);
+        used += rendered.chars().count();
+        body.push_str(&rendered);
+        emitted += 1;
+    }
+    let next = start + emitted;
+    let mut out = format!(
+        "文档：{}（共 {} 行，返回第 {}-{} 行）\n",
+        meta.name,
+        lines.len(),
+        start + 1,
+        next
+    );
+    out.push_str(&body);
+    if next < lines.len() {
+        out.push_str(&format!(
+            "…（还有 {} 行，可指定 offset_lines={} 继续读取）\n",
+            lines.len() - next,
+            next
+        ));
+    }
+    Ok(out)
+}
+
+/// 注入系统提示词的知识库说明；关闭时返回空串
+///
+/// 只放固定说明，不列文档清单：说明文本保持字节稳定以命中前缀缓存，
+/// 且不会随知识库文档数量增长而持续占用输入 token。
+pub fn prompt_hint(cfg: &Config) -> String {
+    hint_in(&knowledge_root(), cfg)
+}
+
+fn hint_in(root: &Path, cfg: &Config) -> String {
+    if !cfg.kb_enabled {
+        return String::new();
+    }
+    let mut out = String::from(
+        "可用工具：search_kb、read_kb。\n\
+         仅在：软件操作（QFLUX/FreeCAD/Gmsh）、CFD 参数术语、报错处置、内部作业规范、手册标准查询时调用。\n\
+         常识、推理、代码、本地文件使用 read_file / list_files。\n\
+         search_kb 获取相关片段，不足才调用 read_kb；检索无结果直接说明证据不足，禁止编造。",
+    );
+    if enabled_docs(root, cfg).is_empty() {
+        out.push_str("\n当前知识库中没有可检索文档。");
+    }
+    out.chars().take(MAX_HINT_CHARS).collect()
+}
+
+/// 字符二元组，用于无分词依赖的相似度计算
+fn ngrams(text: &str) -> HashSet<String> {
+    let chars: Vec<char> = text.chars().collect();
+    chars.windows(2).map(|pair| pair.iter().collect()).collect()
+}
+
+fn normalize(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn overlap(a: &HashSet<String>, b: &HashSet<String>) -> usize {
+    a.intersection(b).count()
+}
+
+/// 二元组集合的 Jaccard 相似度，用于片段去重
+fn jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    let inter = a.intersection(b).count() as f64;
+    let union = a.union(b).count() as f64;
+    if union == 0.0 {
+        0.0
+    } else {
+        inter / union
+    }
+}
+
+/// 按空行或标题切分文本块，返回（起始行号，块内容）
+fn blocks(text: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut start = 0usize;
+    let mut line_no = 0usize;
+    for line in text.lines() {
+        line_no += 1;
+        let is_heading = line.trim_start().starts_with('#');
+        let is_blank = line.trim().is_empty();
+        if !current.is_empty() && (is_heading || (is_blank && current.chars().count() > 300)) {
+            out.push((start, std::mem::take(&mut current)));
+        }
+        if current.is_empty() {
+            if is_blank {
+                continue;
+            }
+            start = line_no;
+        }
+        current.push_str(line);
+        current.push('\n');
+        if current.chars().count() >= 2000 {
+            out.push((start, std::mem::take(&mut current)));
+        }
+    }
+    if !current.trim().is_empty() {
+        out.push((start, current));
+    }
+    out
+}
+
+fn truncate(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.trim().to_string();
+    }
+    let mut out: String = text.chars().take(max).collect();
+    out.push_str("…（片段已截断）");
+    out
+}
+
+/// 允许用户用文件名（不含扩展名）读取
+fn stem_eq(name: &str, doc: &str) -> bool {
+    Path::new(name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|stem| stem == doc)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn setup(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "qfa-kb-{}-{name}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn lists_supported_documents_only() {
+        let root = setup("list");
+        std::fs::write(root.join("a.md"), "# 边界条件\n入口速度 5 m/s\n").unwrap();
+        std::fs::write(root.join("b.txt"), "网格质量检查\n").unwrap();
+        std::fs::write(root.join("c.log"), "ignored\n").unwrap();
+        let docs = list_docs_in(&root);
+        assert_eq!(docs.len(), 2);
+        assert_eq!(docs[0].title, "边界条件");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn search_hits_relevant_document() {
+        let root = setup("search");
+        std::fs::write(
+            root.join("solver.md"),
+            "# 求解设置\n残差收敛阈值默认 1e-4，发散时先减小时间步长。\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("mesh.md"), "# 网格划分\n边界层首层高度影响 y+。\n").unwrap();
+        let cfg = Config::default();
+        let docs = enabled_docs(&root, &cfg);
+        let result = search_docs(&root, &docs, "残差收敛阈值", 5);
+        assert!(result.contains("solver.md"));
+        assert!(!result.contains("mesh.md"));
+        assert!(result.contains("第 2 行") || result.contains("第 1 行"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn prompt_hint_is_static_and_never_lists_documents() {
+        let root = setup("hint");
+        std::fs::write(root.join("secret-manual.md"), "# 手册\n内容\n").unwrap();
+        std::fs::write(root.join("other-notes.txt"), "备注\n").unwrap();
+        let mut cfg = Config::default();
+        assert!(hint_in(&root, &cfg).is_empty(), "关闭时不得注入任何提示词");
+        cfg.kb_enabled = true;
+        let hint = hint_in(&root, &cfg);
+        assert!(hint.contains("search_kb") && hint.contains("禁止编造"));
+        assert!(!hint.contains("secret-manual.md") && !hint.contains("other-notes.txt"));
+        assert!(
+            hint.chars().count() <= MAX_HINT_CHARS,
+            "固定说明必须受字符预算约束"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn read_doc_respects_line_and_character_budgets() {
+        let root = setup("budget");
+        let long_line = "边界条件 ".repeat(50);
+        let mut text = String::new();
+        for index in 1..=300 {
+            text.push_str(&format!("第 {index} 行 {long_line}\n"));
+        }
+        std::fs::write(root.join("big.md"), text).unwrap();
+        let cfg = Config::default();
+        let result = read_doc_in(&root, &cfg, "big.md", 0, 100_000).unwrap();
+        let returned = result.lines().filter(|line| line.contains('|')).count();
+        assert!(returned <= 400, "单次返回行数需受 400 行上限约束");
+        assert!(
+            result.chars().count() <= MAX_READ_CHARS + 200,
+            "单次返回字符数需受预算约束，实际 {}",
+            result.chars().count()
+        );
+        assert!(result.contains("offset_lines="), "截断时应提示继续读取的偏移");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn search_cache_hits_and_can_be_invalidated() {
+        let key = format!("cache-test-{}", crate::run_store::unique_id());
+        cache_put(&key, "cached-value".into());
+        assert_eq!(cache_get(&key).as_deref(), Some("cached-value"));
+        invalidate_cache();
+        assert!(cache_get(&key).is_none());
+    }
+
+    #[test]
+    fn read_doc_rejects_unknown_path() {
+        let root = setup("read");
+        std::fs::write(root.join("manual.md"), "# 手册\n内容\n").unwrap();
+        let cfg = Config::default();
+        assert!(read_doc_in(&root, &cfg, "manual.md", 0, 10).is_ok());
+        // 不允许通过相对路径越界读取
+        assert!(read_doc_in(&root, &cfg, "../manual.md", 0, 10).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}

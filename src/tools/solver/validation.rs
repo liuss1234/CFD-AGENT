@@ -186,7 +186,8 @@ pub(super) fn read_log_residuals(log_dirs: &[&Path]) -> Option<ResidualSeries> {
     });
     // 新日志优先；只尝试最近 8 个，避免扫描过多历史日志
     for path in logs.iter().rev().take(8) {
-        let Ok(text) = std::fs::read_to_string(path) else {
+        // 求解日志可达数百 MB；残差表在末尾持续刷新，只读尾部即可。
+        let Ok(text) = read_log_tail(path, 8 * 1024 * 1024) else {
             continue;
         };
         let label = path
@@ -199,6 +200,29 @@ pub(super) fn read_log_residuals(log_dirs: &[&Path]) -> Option<ResidualSeries> {
         }
     }
     None
+}
+
+/// 只读文件末尾 `limit` 字节，并对齐到首个完整行。
+///
+/// `collect_series` 只保留「最后一次出现的表头」与其后的数据行，
+/// 因此截掉更早的部分不影响结果。
+fn read_log_tail(path: &Path, limit: u64) -> Result<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let start = len.saturating_sub(limit);
+    file.seek(SeekFrom::Start(start))?;
+    let mut buffer = Vec::with_capacity((len - start) as usize);
+    file.read_to_end(&mut buffer)?;
+    if start == 0 {
+        return Ok(String::from_utf8_lossy(&buffer).into_owned());
+    }
+    // 丢掉被截断的首行，避免把半个数字当成残差值。
+    let offset = buffer
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .map_or(0, |i| i + 1);
+    Ok(String::from_utf8_lossy(&buffer[offset..]).into_owned())
 }
 
 /// 工程案例中按方程给出的残差门槛（来自 `case-*.json` 的 `monitor[].criterion`）。
