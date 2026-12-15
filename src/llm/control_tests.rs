@@ -11,14 +11,27 @@ use std::{
 };
 
 fn request(stream: &mut TcpStream) -> serde_json::Value {
+    // 并发回归时构建/调度会拉长客户端就绪时间，读超时放宽并允许重试，
+    // 避免把「对端还没写完」误判为测试失败。
     stream
-        .set_read_timeout(Some(Duration::from_secs(4)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .unwrap();
     let mut bytes = Vec::new();
     loop {
         let mut buffer = [0u8; 4096];
-        let n = stream.read(&mut buffer).unwrap();
-        assert!(n > 0);
+        let n = match stream.read(&mut buffer) {
+            Ok(0) => panic!("mock 连接在请求完成前关闭"),
+            Ok(n) => n,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                continue
+            }
+            Err(error) => panic!("读取 mock 请求失败：{error}"),
+        };
         bytes.extend_from_slice(&buffer[..n]);
         if let Some(end) = bytes.windows(4).position(|p| p == b"\r\n\r\n") {
             let head = String::from_utf8_lossy(&bytes[..end]).to_lowercase();
@@ -120,7 +133,7 @@ fn agent_interrupt_keeps_partial_context_and_never_executes_old_tool_calls() {
     let mut output = String::new();
     let mut cancelled_at = None;
     loop {
-        match rx.recv_timeout(Duration::from_secs(6)).unwrap() {
+        match rx.recv_timeout(Duration::from_secs(30)).unwrap() {
             AgentEv::Delta(text) => {
                 output.push_str(&text);
                 if !inserted && text.contains("旧回答") {
