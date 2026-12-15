@@ -1,6 +1,6 @@
 # qflux-agent 模块依赖与调用关系清单
 
-> 版本基准：v0.1.58　｜　统计口径：`src/**/*.rs`，行数为非空行
+> 版本基准：v0.1.58（HEAD 实测，`wc -l` 过滤空行）　｜　统计口径：`src/**/*.rs`，行数为非空行
 > 生成方式：扫描全部 `mod` 声明与 `use crate::` 依赖，并抽取关键函数调用点核对
 
 ---
@@ -10,7 +10,7 @@
 | 指标 | 数值 |
 |---|---|
 | Rust 源文件 | 87 个（含测试文件） |
-| 非空代码行 | 38,025 |
+| 非空代码行 | 38,902 |
 | 顶层模块 | 31 个（main.rs 声明） |
 | 对外工具 | 21 个（`tools::defs()`；`qflux_job` 7 个动作） |
 | 界面视图 | 4 个（Chat / History / Results / Settings） |
@@ -69,8 +69,8 @@
 
 | 文件 | 非空行 | 职责 |
 |---|---:|---|
-| `main.rs` | 220 | 参数解析（`--fake-mcp` / `--preview-job` / `--check-config` / `--test-harness` 等）、自动探测接线、窗口构建 |
-| `config.rs` | 949 | `Config` 及子结构、加载/保存/恢复、模型列表缓存、漂移告警 |
+| `main.rs` | 245 | 参数解析（`--fake-mcp` / `--preview-job` / `--check-config` / `--test-harness` 等）、自动探测接线、窗口构建 |
+| `config.rs` | 989 | `Config` 及子结构、加载/保存/恢复、模型列表缓存、漂移告警 |
 | `credentials.rs` | 152 | Windows 凭据管理器封装（API Key 加密存储） |
 | `builtin_skill.rs` | 5 | 内嵌技能清单的编译期引用 |
 
@@ -86,47 +86,47 @@
 | `agent/gui_job.rs` | 448 | 实时 GUI 单次执行任务与宿主会话 |
 | `agent/recovery.rs` | 71 | 宿主恢复状态机 |
 | `llm/mod.rs` | 162 | `Msg` / `ToolCall` 定义，按 `Provider` 分发 |
-| `llm/openai.rs` | 423 | OpenAI 兼容协议（SSE 流式、工具调用、用量归一化） |
+| `llm/openai.rs` | 441 | OpenAI 兼容协议（SSE 流式、工具调用、用量归一化） |
 | `llm/ollama.rs` | 150 | Ollama 协议适配 |
-| `llm/transport.rs` | 108 | HTTP 传输与取消令牌 |
-| `prompt.rs` | 233 | 系统提示词三段拼装：`stable`（稳定前缀）/ `context`（动态上下文）/ `build` |
+| `llm/transport.rs` | 128 | HTTP 传输与取消令牌 |
+| `prompt.rs` | 252 | 系统提示词三段拼装：`stable`（稳定前缀）/ `context`（动态上下文）/ `build` |
 
 ### 3.3 工具与工作流
 
 | 文件 | 非空行 | 职责 |
 |---|---:|---|
 | `tools/mod.rs` | 436 | 工具注册表 `defs()`、`execute` / `execute_configured` 入口、`dispatch` 路由、结果持久化包装 |
-| `tools/commands.rs` | 367 | `run_command`、程序白名单、超时、策略拒绝判定 |
-| `tools/files.rs` | 567 | `write_file` / `write_files` / `read_file` / `list_files` |
+| `tools/commands.rs` | 386 | `run_command`、程序白名单、超时、策略拒绝判定 |
+| `tools/files.rs` | 615 | `write_file` / `write_files` / `read_file` / `list_files` |
 | `tools/geometry.rs` | 152 | `run_geometry`（FreeCAD 驱动） |
 | `tools/mesh.rs` | 79 | `run_mesh`（Gmsh 驱动） |
-| `tools/solver.rs` | 571 | `qflux_validate` / `qflux_run` / `qflux_verify` |
-| `tools/solver/validation.rs` | 617 | 求解前置与收敛判据 |
+| `tools/solver.rs` | 606 | `qflux_validate` / `qflux_run` / `qflux_verify` |
+| `tools/solver/validation.rs` | 641 | 求解前置与收敛判据 |
 | `tools/knowledge.rs` | 73 | `search_kb` / `read_kb`（PDF 走抽取文本） |
-| `tools/common.rs` + `common/paths.rs` | 268 + 133 | `ToolCtx`、案例根目录与越界校验 |
+| `tools/common.rs` + `common/paths.rs` | 268 + 167 | `ToolCtx`、案例根目录与越界校验 |
 | `tools/outcome.rs` | 181 | `ToolOutcome` 结构化结果与 JSON 落盘 |
-| `workflow.rs` | 224 | 四阶段状态机 `Workflow`、步骤记录、失败记录 |
-| `workflow_config.rs` + `post.rs` | 555 + 178 | 声明式阶段配置、前置条件、glob 越界校验、阶段推进与回退 |
-| `progress.rs` | 239 | 依据命令/工具特征推断阶段 |
-| `run_store.rs` | 117 | run 目录、唯一 ID、当前 run 检索 |
-| `solver_job.rs` | 1,233 | 离线 QSolver 任务：提交、状态派生、监控、校验、中止 `stop`、异常处置 `inspect` / `resolve_failed` |
-| `pdf.rs` | 1,052 | PDF 文本层抽取、页标记、失败分级、SHA256 缓存与 `read_pdf` 工具 |
+| `workflow.rs` | 226 | 四阶段状态机 `Workflow`、步骤记录、失败记录 |
+| `workflow_config.rs` + `post.rs` | 555 + 173 | 声明式阶段配置、前置条件、glob 越界校验、阶段推进与回退 |
+| `progress.rs` | 245 | 依据命令/工具特征推断阶段 |
+| `run_store.rs` | 131 | run 目录、唯一 ID、当前 run 检索 |
+| `solver_job.rs` | 1,612 | 离线 QSolver 任务：提交、状态派生、监控、校验、中止 `stop`、异常处置 `inspect` / `resolve_failed` |
+| `pdf.rs` | 1,177 | PDF 文本层抽取、页标记、失败分级、SHA256 缓存与 `read_pdf` 工具 |
 
 ### 3.4 宿主与外部程序
 
 | 文件 | 非空行 | 职责 |
 |---|---:|---|
 | `mcp.rs` | 601 | MCP 客户端：stdio JSON-RPC、工具注册、超时、重连、自动发现 QFLUX MCP |
-| `adapters.rs` | 1,646 | 外部程序探测（FreeCAD/Gmsh/QFLUX/Python）、参数模板配对、运行时匹配、阶段解析 |
-| `process.rs` | 384 | 子进程执行、超时、整棵进程树结束（含按记录 PID 结束）、输出截断 |
+| `adapters.rs` | 1,663 | 外部程序探测（FreeCAD/Gmsh/QFLUX/Python）、参数模板配对、运行时匹配、阶段解析 |
+| `process.rs` | 437 | 子进程执行、超时、整棵进程树结束（含按记录 PID 结束）、输出截断 |
 
 ### 3.5 持久化与数据
 
 | 文件 | 非空行 | 职责 |
 |---|---:|---|
-| `store.rs` | 607 | 案例目录约定、`state` / `session` / `summary` 读写、历史索引 |
+| `store.rs` | 619 | 案例目录约定、`state` / `session` / `summary` 读写、历史索引 |
 | `case_history.rs` | 317 | 历史案例浏览与删除 |
-| `reuse.rs` | 355 | 案例复用与时间前缀 |
+| `reuse.rs` | 472 | 案例复用与时间前缀 |
 | `validation.rs` | 261 | SHA256、文件戳 `Stamp`、快照比对（判断产物是否变化） |
 | `telemetry.rs` | 171 | Token 用量、耗时统计 |
 | `media.rs` | 178 | 应用图标、图片加载 |
@@ -138,8 +138,8 @@
 | 文件 | 非空行 | 职责 |
 |---|---:|---|
 | `skill.rs` | 904 | 技能扫描、GitHub 安装/删除（支持多技能仓库 `#子路径` 定位）、升级合并、提示词注入 |
-| `experience.rs` | 464 | 任务经验生成、索引、检索（最多 3 条 / 1800 字） |
-| `kb.rs` + `kb/index.rs` | 901 + 180 | 知识库目录、文档索引与检索（md/txt/pdf，页码与 PDF 状态） |
+| `experience.rs` | 444 | 任务经验生成、索引、检索（最多 3 条 / 1800 字） |
+| `kb.rs` + `kb/index.rs` | 1,018 + 180 | 知识库目录、文档索引与检索（md/txt/pdf，页码与 PDF 状态） |
 | `markdown.rs` + `assets.rs` | 798 + 774 | 消息 Markdown 渲染、代码块、表格、图片资源 |
 | `preview.rs` | 254 | `--preview-job` 离线预览执行 |
 
@@ -147,16 +147,16 @@
 
 | 文件 | 非空行 | 职责 |
 |---|---:|---|
-| `ui.rs` | 1,333 | `App` 状态字段（约 100 个）、`update` 主循环、`pump` 事件泵、`dispatch_text`、`raw_input_hook` |
+| `ui.rs` | 1,346 | `App` 状态字段（约 100 个）、`update` 主循环、`pump` 事件泵、`dispatch_text`、`raw_input_hook` |
 | `ui/chat.rs` | 2,136 | 对话页：气泡、工具卡片、工作流进度、输入区、结果页与任务面板入口 |
-| `ui/jobs.rs` | 557 | 结果页「求解任务」面板：只读列表、自动刷新、中止与异常处置弹窗 |
-| `ui/settings.rs` | 1,373 | 设置页：基础 / 工作流 / 扩展（技能·MCP·知识库）/ 关于 |
+| `ui/jobs.rs` | 619 | 结果页「求解任务」面板：只读列表、自动刷新、中止与异常处置弹窗 |
+| `ui/settings.rs` | 1,391 | 设置页：基础 / 工作流 / 扩展（技能·MCP·知识库）/ 关于 |
 | `ui/shell.rs` | 446 | 无边框标题栏、导航页签、折叠栏、窗口按钮 |
-| `ui/widgets.rs` | 937 | 通用控件：按钮、卡片、输入框、配色 |
+| `ui/widgets.rs` | 946 | 通用控件：按钮、卡片、输入框、配色 |
 | `ui/theme.rs` | 210 | 亮/暗配色令牌 |
 | `ui/history.rs` | 217 | 历史案例页 |
 | `ui/experience_ui.rs` | 236 | 经验整理弹窗 |
-| `ui/queue.rs` | 263 | 待发送消息队列 |
+| `ui/queue.rs` | 267 | 待发送消息队列 |
 | `ui/snapshot.rs` | 285 | 状态树快照（测试桩数据源） |
 | `ui/picker.rs` | 80 | 文件选择器封装 |
 
@@ -164,9 +164,9 @@
 
 | 文件 | 非空行 | 职责 |
 |---|---:|---|
-| `harness/mod.rs` | 677 | 语义 ID 注册表、帧同步、事件注入、截图、快照 |
+| `harness/mod.rs` | 692 | 语义 ID 注册表、帧同步、事件注入、截图、快照 |
 | `harness/mcp.rs` | 159 | stdio MCP 服务、8 个工具定义 |
-| `harness/mock.rs` | 224 | Mock LLM（SSE）、假宿主 `--fake-mcp` |
+| `harness/mock.rs` | 239 | Mock LLM（SSE）、假宿主 `--fake-mcp` |
 
 ---
 
