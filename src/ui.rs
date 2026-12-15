@@ -329,6 +329,15 @@ pub struct App {
     jobs_refresh_count: usize,
     jobs_error: Option<String>,
     jobs_expanded: Option<String>,
+    /// 中止/标记失败的后台任务
+    jobs_task: Option<Receiver<Result<String, String>>>,
+    /// 待二次确认的中止任务
+    jobs_pending_stop: Option<String>,
+    /// 待二次确认的标记失败任务与原因输入
+    jobs_pending_resolve: Option<String>,
+    jobs_resolve_reason: String,
+    /// 异常任务的只读核查详情
+    jobs_inspect: Option<(String, Result<serde_json::Value, String>)>,
     /// 连接结果常驻设置页，避免浮层消失后找不到失败原因。
     connection_result: Option<Result<String, String>>,
     /// 结果校验运行时的导入测试结果（后台线程执行，避免阻塞界面）
@@ -449,6 +458,11 @@ impl App {
             jobs_refresh_count: 0,
             jobs_error: None,
             jobs_expanded: None,
+            jobs_task: None,
+            jobs_pending_stop: None,
+            jobs_pending_resolve: None,
+            jobs_resolve_reason: String::new(),
+            jobs_inspect: None,
             connection_result: None,
             runtime_test_rx: None,
             runtime_test_result: None,
@@ -505,6 +519,7 @@ impl App {
             }
         }
         self.poll_history_job();
+        self.poll_jobs_task();
         self.dispatch_pending();
         if let Some(rx) = &self.test_rx {
             match rx.try_recv() {
@@ -1336,6 +1351,8 @@ impl eframe::App for App {
         }
 
         self.history_delete_dialog(ctx);
+        self.stop_confirm_dialog(ctx);
+        self.resolve_confirm_dialog(ctx);
         self.experience_review_dialog(ctx);
         self.about_dialog(ctx);
         self.notice_overlay(ctx);
