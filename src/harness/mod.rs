@@ -435,7 +435,7 @@ fn guard_destructive(id: &str, reply: &mpsc::Sender<Result<Value, String>>) -> b
     }
     // 破坏性控件按 ID 关键词拦截，避免测试脚本误触停止/删除/清空。
     let lower = id.to_ascii_lowercase();
-    let hit = ["delete", "remove", "clear", "stop", "cancel", "reset"]
+    let hit = ["delete", "remove", "clear", "stop", "cancel", "reset", "resolve"]
         .iter()
         .any(|k| lower.contains(k));
     if hit {
