@@ -512,6 +512,26 @@ pub(crate) fn qflux_script_source(raw: &str, ctx: &ToolCtx) -> Result<String> {
     Ok(text)
 }
 
+/// 中止记录是否仍然阻止核验：只有中止时间之后没有更新的末场才阻止。
+///
+/// 时间不可判定（记录缺 `cancelled_at`、产物不可读）时保守阻止，避免把旧产物当成完成结果。
+fn cancel_blocks_verify(state: &Value, field: Option<&std::path::Path>) -> bool {
+    let cancelled = state["cancelled_at"]
+        .as_str()
+        .and_then(|text| chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S").ok())
+        .and_then(|naive| naive.and_local_timezone(chrono::Local).single())
+        .map(|time| time.timestamp());
+    let modified = field
+        .and_then(|path| std::fs::metadata(path).ok())
+        .and_then(|meta| meta.modified().ok())
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|delta| delta.as_secs() as i64);
+    match (cancelled, modified) {
+        (Some(cancelled), Some(modified)) => modified <= cancelled + 2,
+        _ => true,
+    }
+}
+
 /// 核验当前案例的求解产物，并在通过时回填求解完成状态。
 ///
 /// 依次检查：案例目录、03_project、已验收的运行目录、核心 CASE、残差收敛、
@@ -523,15 +543,6 @@ pub(super) fn tool_qflux_verify(ctx: &mut ToolCtx) -> Result<String> {
     let root = case_root(ctx);
     if !root.is_dir() {
         bail!("案例目录不存在：{}", root.display());
-    }
-    // 已中止的离线任务不能作为「求解完成」的核验依据：先拒绝，避免回填 solve_done。
-    if let Some(state) = crate::solver_job::latest_status(&root) {
-        if state["state"] == json!("cancelled") {
-            bail!(
-                "最近一次离线任务 {} 已中止（cancelled），不能通过求解完成核验，也不会回填 solve_done；请重新提交并等待正常结束，或先用 qflux_job 核查产物。",
-                state["job_id"].as_str().unwrap_or("unknown")
-            );
-        }
     }
     let project = root.join(DIR_PROJECT);
     if !project.is_dir() {
@@ -556,10 +567,26 @@ pub(super) fn tool_qflux_verify(ctx: &mut ToolCtx) -> Result<String> {
                 .count()
         })
         .unwrap_or(0);
-    let field = match final_field(&dir) {
+    let final_field_result = final_field(&dir);
+    let final_path = final_field_result
+        .as_ref()
+        .ok()
+        .map(|(_, path)| path.clone());
+    let field = match &final_field_result {
         Ok((iteration, path)) => format!("迭代 {iteration}，{}", path.display()),
         Err(error) => format!("未找到完整末场（{error}）"),
     };
+    // 最近一次离线任务中止时默认不核验（避免把中止前的旧产物当成完成结果）；
+    // 但中止之后若出现了更新的末场（例如改用 GUI 重算），按产物时间为准放行。
+    if let Some(state) = crate::solver_job::latest_status(&root) {
+        if state["state"] == json!("cancelled") && cancel_blocks_verify(&state, final_path.as_deref())
+        {
+            bail!(
+                "最近一次离线任务 {} 已中止（cancelled），且中止后没有更新的求解产物，不能通过求解完成核验，也不会回填 solve_done；请重新提交并等待正常结束，或先用 qflux_job 核查产物。",
+                state["job_id"].as_str().unwrap_or("unknown")
+            );
+        }
+    }
     let report = format!(
         "求解核验（只读检查，不启动进程；通过后回填求解完成状态）\n\
          运行目录：{}\n\
