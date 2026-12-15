@@ -400,3 +400,49 @@ fn qflux_run_is_blocked_only_in_live_gui_mode() {
     assert!(!allowed.content.contains("实时操作 QFLUX 窗口"), "{}", allowed.content);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// 中止后的任务不得被 qflux_verify 当作求解完成，也不能回填 solve_done
+#[test]
+fn qflux_verify_refuses_after_cancelled_job() {
+    let (root, mut cfg, mut wf, cancel) = setup_verify_case("cancelled");
+    let data = root
+        .join(DIR_PROJECT)
+        .join(adapters::CORE_SUBDIR)
+        .join("data");
+    std::fs::write(
+        data.join("fluid-Residual.dat"),
+        "#iter continuity U.x\n1 1.0 1.0\n2 3.0e-6 2.0e-6\n",
+    )
+    .unwrap();
+    std::fs::write(data.join("case-00002.dat"), b"field").unwrap();
+    // 合成一条已中止的离线任务记录，并指向 latest_job.json。
+    let runs = root.join(DIR_PROJECT).join("qflux_runs");
+    let job = runs.join("job-stop1");
+    std::fs::create_dir_all(&job).unwrap();
+    std::fs::write(
+        job.join("state.json"),
+        serde_json::json!({
+            "job_id": "stop1",
+            "directory": job,
+            "state": "cancelled",
+            "cancel_reason": "用户中止",
+            "pid": 4294967294u32,
+            "worker_pid": 4294967293u32,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(runs.join("latest_job.json"), r#"{"job_id":"stop1"}"#).unwrap();
+    let mut emit = |_event: ToolEv| {};
+    let mut ctx = ToolCtx {
+        cfg: &mut cfg,
+        wf: &mut wf,
+        cancel: &cancel,
+        emit: &mut emit,
+    };
+    let out = execute("qflux_verify", "{}", &mut ctx);
+    assert!(!out.ok, "中止任务不得通过核验：{}", out.content);
+    assert!(out.content.contains("已中止"), "{}", out.content);
+    assert!(!ctx.wf.solve_done, "中止任务不得回填 solve_done");
+    let _ = std::fs::remove_dir_all(&root);
+}
