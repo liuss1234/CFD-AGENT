@@ -36,8 +36,23 @@ pub fn start_llm() -> Result<String, String> {
     std::thread::Builder::new()
         .name("harness-mock-llm".into())
         .spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let _ = handle_http(stream);
+            // 显式 accept 循环：Windows 偶发 WSAEWOULDBLOCK(10035)/中断时重试，
+            // 不让单个异常连接终止整个 Mock 服务。
+            loop {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let _ = handle_http(stream);
+                    }
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                        ) || error.raw_os_error() == Some(10035) =>
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                }
             }
         })
         .map_err(|e| format!("启动 Mock LLM 线程失败：{e}"))?;
@@ -45,7 +60,7 @@ pub fn start_llm() -> Result<String, String> {
 }
 
 fn handle_http(mut stream: TcpStream) -> std::io::Result<()> {
-    stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(15)))?;
     let mut reader = std::io::BufReader::new(stream.try_clone()?);
     let mut request_line = String::new();
     if reader.read_line(&mut request_line)? == 0 {
