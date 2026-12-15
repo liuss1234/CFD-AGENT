@@ -19,7 +19,7 @@ const SUPPORTED_EXTS: [&str; 4] = ["md", "markdown", "txt", "pdf"];
 /// 单篇文本文档最大字节数，避免把超大日志纳入检索
 const MAX_DOC_BYTES: u64 = 2 * 1024 * 1024;
 /// 单篇 PDF 参与索引的抽取文本上限
-const MAX_PDF_TEXT_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_PDF_TEXT_BYTES: usize = 2 * 1024 * 1024;
 /// 设置页预热 PDF 抽取的时间与数量预算，避免界面长时间无响应
 const WARM_BUDGET: Duration = Duration::from_secs(2);
 const WARM_MAX_DOCS: usize = 8;
@@ -52,6 +52,8 @@ pub struct PdfInfo {
     pub note: Option<String>,
     /// 是否已有抽取缓存（未缓存时列表不做解析）
     pub indexed: bool,
+    /// 抽取文本超过单篇 2 MiB 上限：只索引前 2 MiB
+    pub truncated: bool,
 }
 
 /// 知识库文档元信息
@@ -106,17 +108,28 @@ pub fn knowledge_root() -> PathBuf {
 
 /// 列出知识库中的全部文档（按相对路径排序）
 pub fn list_docs() -> Vec<DocMeta> {
-    list_docs_in(&knowledge_root())
+    list_docs_in_with_status(&knowledge_root())
 }
 
+/// 轻量列表：不计算 PDF 抽取状态（不读缓存、不哈希源文件），
+/// 供检索与提示词路径使用；PDF 状态按「可检索」处理，实际失败在抽取时给出。
 fn list_docs_in(root: &Path) -> Vec<DocMeta> {
+    list_docs_meta(root, false)
+}
+
+/// 带 PDF 状态的列表：按源文件 SHA256 匹配缓存，供设置页展示。
+fn list_docs_in_with_status(root: &Path) -> Vec<DocMeta> {
+    list_docs_meta(root, true)
+}
+
+fn list_docs_meta(root: &Path, with_status: bool) -> Vec<DocMeta> {
     let mut out = Vec::new();
-    collect(root, root, 0, &mut out);
+    collect(root, root, 0, &mut out, with_status);
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
 }
 
-fn collect(root: &Path, dir: &Path, depth: usize, out: &mut Vec<DocMeta>) {
+fn collect(root: &Path, dir: &Path, depth: usize, out: &mut Vec<DocMeta>, with_status: bool) {
     if depth > MAX_SCAN_DEPTH {
         return;
     }
@@ -133,7 +146,7 @@ fn collect(root: &Path, dir: &Path, depth: usize, out: &mut Vec<DocMeta>) {
             continue;
         };
         if file_type.is_dir() {
-            collect(root, &path, depth + 1, out);
+            collect(root, &path, depth + 1, out, with_status);
             continue;
         }
         // 符号链接不索引：避免把知识库外的文件带进检索。
@@ -167,11 +180,23 @@ fn collect(root: &Path, dir: &Path, depth: usize, out: &mut Vec<DocMeta>) {
             .to_string_lossy()
             .replace('\\', "/");
         let (title, pdf) = if ext == "pdf" {
-            let (status, cached_title, note, indexed) = crate::pdf::kb_status(root, &path);
+            let (status, cached_title, note, indexed, truncated) = if with_status {
+                crate::pdf::kb_status(root, &path)
+            } else {
+                (crate::pdf::Status::Ok, None, None, false, false)
+            };
             let title = cached_title
                 .filter(|value| !value.trim().is_empty())
                 .unwrap_or_else(|| file_name.clone());
-            (title, Some(PdfInfo { status, note, indexed }))
+            (
+                title,
+                Some(PdfInfo {
+                    status,
+                    note,
+                    indexed,
+                    truncated,
+                }),
+            )
         } else {
             (
                 index::title(&path, size, modified).unwrap_or_else(|| name.clone()),
@@ -213,6 +238,7 @@ fn title_of(path: &Path) -> Option<String> {
 pub fn pdf_status_text(info: &PdfInfo) -> String {
     use crate::pdf::Status;
     let label = match info.status {
+        Status::Ok if info.truncated => "可检索（已截断至前 2 MiB）",
         Status::Ok if info.indexed => "可检索",
         Status::Ok => "待索引（首次检索时抽取）",
         Status::Encrypted => "已加密，未索引",
@@ -234,7 +260,7 @@ pub fn pdf_status_text(info: &PdfInfo) -> String {
 /// 只在用户进入设置页时调用；提示词刷新与检索路径都不得触发批量解析。
 pub fn list_docs_warm() -> Vec<DocMeta> {
     let root = knowledge_root();
-    let docs = list_docs_in(&root);
+    let docs = list_docs_in_with_status(&root);
     let start = Instant::now();
     let mut done = 0usize;
     for meta in docs
@@ -253,7 +279,7 @@ pub fn list_docs_warm() -> Vec<DocMeta> {
     if done == 0 {
         docs
     } else {
-        list_docs_in(&root)
+        list_docs_in_with_status(&root)
     }
 }
 
@@ -845,7 +871,7 @@ mod tests {
             ]),
         )
         .unwrap();
-        let docs = list_docs_in(&root);
+        let docs = list_docs_in_with_status(&root);
         assert_eq!(docs.len(), 1);
         assert!(docs[0].is_pdf() && docs[0].searchable());
         assert!(!docs[0].pdf.as_ref().unwrap().indexed, "列表不做解析");
@@ -859,7 +885,7 @@ mod tests {
             .flatten()
             .any(|entry| entry.path().extension().is_some_and(|ext| ext == "txt")));
         // 再次列表：已缓存、标题来自抽取文本首行
-        let docs = list_docs_in(&root);
+        let docs = list_docs_in_with_status(&root);
         assert!(docs[0].pdf.as_ref().unwrap().indexed);
         assert!(docs[0].title.contains("PDF manual"), "{}", docs[0].title);
         let cfg = Config::default();
@@ -886,7 +912,7 @@ mod tests {
         for name in ["locked.pdf", "garbled.pdf"] {
             let _ = crate::pdf::kb_extract(&root, &root.join(name));
         }
-        let docs = list_docs_in(&root);
+        let docs = list_docs_in_with_status(&root);
         assert_eq!(docs.len(), 4, "失败与超限 PDF 仍要出现在列表");
         let failed: Vec<_> = docs.iter().filter(|meta| meta.is_pdf()).collect();
         assert_eq!(failed.len(), 3);
@@ -906,6 +932,62 @@ mod tests {
         let error = read_doc_in(&root, &cfg, "locked.pdf", 0, 10).unwrap_err();
         assert!(error.to_string().contains("未索引"), "{error}");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 缓存有效期按源文件 SHA256：同尺寸、同修改时间的内容替换也必须失效。
+    #[test]
+    fn pdf_cache_invalidates_by_sha256_not_size_or_mtime() {
+        let root = setup("pdf-sha");
+        let path = root.join("same-size.pdf");
+        let first = crate::pdf::tests::text_pdf(&["alpha unique body one"]);
+        let second = crate::pdf::tests::text_pdf(&["bravo unique body two"]);
+        assert_eq!(first.len(), second.len(), "样本必须同尺寸才能验证哈希失效");
+        std::fs::write(&path, &first).unwrap();
+        let stamp = std::fs::File::open(&path)
+            .unwrap()
+            .metadata()
+            .unwrap()
+            .modified()
+            .unwrap();
+        let _ = crate::pdf::kb_extract(&root, &path);
+        let docs = list_docs_in_with_status(&root);
+        assert!(docs[0].pdf.as_ref().unwrap().indexed, "首次抽取后应有缓存");
+        // 写入同尺寸的新内容，并把修改时间恢复成原值。
+        std::fs::write(&path, &second).unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_times(std::fs::FileTimes::new().set_modified(stamp))
+            .unwrap();
+        drop(file);
+        let docs = list_docs_in_with_status(&root);
+        assert!(
+            !docs[0].pdf.as_ref().unwrap().indexed,
+            "内容变化后必须按 SHA256 判定缓存失效"
+        );
+        let cfg = Config::default();
+        let enabled = enabled_docs(&root, &cfg);
+        let result = search_docs(&root, &enabled, "bravo unique", 5);
+        assert!(result.contains("same-size.pdf"), "{result}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 抽取文本超过 2 MiB 时列表必须标明已截断，而不是笼统显示「可检索」。
+    #[test]
+    fn oversized_index_text_is_marked_truncated_in_settings_list() {
+        let info = PdfInfo {
+            status: crate::pdf::Status::Ok,
+            note: None,
+            indexed: true,
+            truncated: true,
+        };
+        let label = pdf_status_text(&info);
+        assert!(label.contains("已截断"), "{label}");
+        let normal = PdfInfo {
+            status: crate::pdf::Status::Ok,
+            note: None,
+            indexed: true,
+            truncated: false,
+        };
+        assert!(!pdf_status_text(&normal).contains("已截断"));
     }
 
     #[test]
