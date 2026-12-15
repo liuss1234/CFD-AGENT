@@ -726,6 +726,7 @@
     "stop_process",
     "get_output",
     "search_kb",
-    "read_kb"
+    "read_kb",
+    "read_pdf"
   ]
 }
