@@ -178,60 +178,64 @@ impl App {
                     .max_height(132.0)
                     .show(ui, |ui| {
                         for (index, message) in self.pending.iter_mut().enumerate() {
+                            let row_key = pending_row_key(message, index);
                             ui.horizontal(|ui| {
                                 ui.label(if message.immediate {
                                     "优先".into()
                                 } else {
                                     format!("{}", index + 1)
                                 });
-                                let width = (ui.available_width() - 100.0).max(60.0);
-                                let row_key = pending_row_key(message, index);
-                                let resp = ui.add_sized(
-                                    [width, 24.0],
-                                    TextEdit::singleline(&mut message.text)
-                                        .hint_text("可编辑待发送消息"),
-                                );
-                                crate::harness::on_val(
-                                    &format!("h:queue.row.text.{row_key}"),
-                                    crate::harness::Role::Input,
-                                    &resp,
-                                    "可编辑待发送消息",
-                                    message.text.as_str(),
-                                );
-                                let resp = ui
-                                    .small_button("↪")
-                                    .on_hover_text("立即插入：中断当前操作，优先按此消息继续");
-                                crate::harness::on(
-                                    &format!("h:queue.row.promote.{row_key}"),
-                                    crate::harness::Role::Button,
-                                    &resp,
-                                    "立即插入",
-                                );
-                                if resp.clicked() {
-                                    promote = Some(index);
-                                }
-                                let resp = ui
-                                    .add_enabled(index > 0, egui::Button::new("↑").small())
-                                    .on_hover_text("上移");
-                                crate::harness::on(
-                                    &format!("h:queue.row.move_up.{row_key}"),
-                                    crate::harness::Role::Button,
-                                    &resp,
-                                    "上移",
-                                );
-                                if resp.clicked() {
-                                    move_up = Some(index);
-                                }
-                                let resp = ui.small_button("×").on_hover_text("删除待发送消息");
-                                crate::harness::on(
-                                    &format!("h:queue.row.delete.{row_key}"),
-                                    crate::harness::Role::Button,
-                                    &resp,
-                                    "删除待发送消息",
-                                );
-                                if resp.clicked() {
-                                    remove = Some(index);
-                                }
+                                // 尾部按钮先按从右到左布局占位，输入框再使用剩余宽度，
+                                // 保证 440px 最小宽度下「×」不会越出窗口。
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let resp = ui.small_button("×").on_hover_text("删除待发送消息");
+                                    crate::harness::on(
+                                        &format!("h:queue.row.delete.{row_key}"),
+                                        crate::harness::Role::Button,
+                                        &resp,
+                                        "删除待发送消息",
+                                    );
+                                    if resp.clicked() {
+                                        remove = Some(index);
+                                    }
+                                    let resp = ui
+                                        .add_enabled(index > 0, egui::Button::new("↑").small())
+                                        .on_hover_text("上移");
+                                    crate::harness::on(
+                                        &format!("h:queue.row.move_up.{row_key}"),
+                                        crate::harness::Role::Button,
+                                        &resp,
+                                        "上移",
+                                    );
+                                    if resp.clicked() {
+                                        move_up = Some(index);
+                                    }
+                                    let resp = ui
+                                        .small_button("↪")
+                                        .on_hover_text("立即插入：中断当前操作，优先按此消息继续");
+                                    crate::harness::on(
+                                        &format!("h:queue.row.promote.{row_key}"),
+                                        crate::harness::Role::Button,
+                                        &resp,
+                                        "立即插入",
+                                    );
+                                    if resp.clicked() {
+                                        promote = Some(index);
+                                    }
+                                    let width = (ui.available_width() - 4.0).max(60.0);
+                                    let resp = ui.add_sized(
+                                        [width, 24.0],
+                                        TextEdit::singleline(&mut message.text)
+                                            .hint_text("可编辑待发送消息"),
+                                    );
+                                    crate::harness::on_val(
+                                        &format!("h:queue.row.text.{row_key}"),
+                                        crate::harness::Role::Input,
+                                        &resp,
+                                        "可编辑待发送消息",
+                                        message.text.as_str(),
+                                    );
+                                });
                             });
                             if !message.files.is_empty() {
                                 ui.label(
