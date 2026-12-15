@@ -68,6 +68,11 @@ pub(super) fn fixture() -> (App, Receiver<AgentCmd>, Sender<AgentEv>) {
         jobs_refresh_count: 0,
         jobs_error: None,
         jobs_expanded: None,
+        jobs_task: None,
+        jobs_pending_stop: None,
+        jobs_pending_resolve: None,
+        jobs_resolve_reason: String::new(),
+        jobs_inspect: None,
         connection_result: None,
         runtime_test_rx: None,
         runtime_test_result: None,
@@ -1199,6 +1204,69 @@ fn jobs_auto_refresh_stops_after_leaving_results_page() {
         app.jobs_refresh_count, left,
         "离开结果页后不得继续自动刷新"
     );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn abnormal_jobs_show_warning_inspect_detail_and_reason_validation() {
+    let (mut app, _, _) = fixture();
+    let root = job_workspace("ghost", "unknown", false);
+    app.case_dir = Some(root.clone());
+    app.view = View::Results;
+    app.refresh_jobs(true);
+    assert_eq!(app.jobs[0].state, "unknown");
+    let ctx = context();
+    let size = Vec2::new(440.0, 700.0);
+    let labels = render(&mut app, &ctx, size, vec![]);
+    let all = labels
+        .iter()
+        .map(|(text, _)| text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(all.contains("状态不明（需核查）"), "{all}");
+    assert!(all.contains("核查"), "{all}");
+    assert!(all.contains("标记为失败（保留产物）"), "{all}");
+    assert!(all.contains("状态异常"), "{all}");
+
+    // 核查详情只读且可展示关键字段。
+    app.jobs_inspect = Some((
+        "ghost".into(),
+        crate::solver_job::inspect(&root, "ghost").map_err(|error| format!("{error:#}")),
+    ));
+    let labels = render(&mut app, &ctx, size, vec![]);
+    let detail = labels
+        .iter()
+        .map(|(text, _)| text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(detail.contains("监督进程"), "{detail}");
+    assert!(detail.contains("stdout.log"), "{detail}");
+    assert!(!detail.contains("ui-secret-token"), "核查详情不得输出 token");
+
+    // 原因必填且限制 1-200 字。
+    assert!(!super::jobs::resolve_reason_valid(""));
+    assert!(!super::jobs::resolve_reason_valid("   "));
+    assert!(super::jobs::resolve_reason_valid("求解进程异常退出"));
+    assert!(!super::jobs::resolve_reason_valid(&"长".repeat(201)));
+    assert!(super::jobs::resolve_reason_valid(&"长".repeat(200)));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn ui_stop_action_uses_background_task_and_writes_cancelled() {
+    let (mut app, _, _) = fixture();
+    let root = job_workspace("stop1", "running", false);
+    app.case_dir = Some(root.clone());
+    app.refresh_jobs(true);
+    app.spawn_job_action("stop", "stop1".into(), String::new());
+    let rx = app.jobs_task.take().expect("应启动后台中止任务");
+    let message = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("中止任务必须有回执")
+        .expect("合成任务应可中止");
+    assert!(message.contains("已中止"), "{message}");
+    let detail = crate::solver_job::inspect(&root, "stop1").unwrap();
+    assert_eq!(detail["state"], "cancelled");
     std::fs::remove_dir_all(root).unwrap();
 }
 
