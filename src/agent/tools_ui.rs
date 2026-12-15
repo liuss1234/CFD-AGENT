@@ -27,7 +27,7 @@ pub(super) fn summarize_call(call: &llm::ToolCall) -> String {
             "{}",
             args.get("program").and_then(|v| v.as_str()).unwrap_or("-")
         ),
-        "write_file" | "read_file" | "list_files" => args
+        "write_file" | "read_file" | "list_files" | "read_pdf" => args
             .get("path")
             .and_then(|v| v.as_str())
             .unwrap_or("-")
@@ -61,6 +61,9 @@ pub(super) fn default_purpose(name: &str) -> &'static str {
         "qflux_validate" => "校验工程与网格结果",
         "qflux_execute" => "在 QFLUX GUI 中执行操作",
         "read_file" => "读取文件内容",
+        "read_pdf" => "读取 PDF 文本内容",
+        "search_kb" => "检索本地知识库",
+        "read_kb" => "读取知识库文档",
         "write_file" => "写入文件",
         "list_files" => "查看目录内容",
         "run_command" => "运行外部命令",
