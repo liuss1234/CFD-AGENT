@@ -550,6 +550,9 @@ fn read_doc_in(
         .find(|meta| meta.name == doc || meta.title == doc || stem_eq(&meta.name, doc))
         .with_context(|| format!("知识库中未找到文档：{doc}（可用 search_kb 查看来源）"))?;
     let text = doc_text(root, &meta)?;
+    // 超过单篇上限时明确告知只提供前 2 MiB，避免把截断当成全文。
+    let truncated_note = (meta.is_pdf() && text.len() >= MAX_PDF_TEXT_BYTES)
+        .then_some("（抽取文本超过 2 MiB，本版只索引与返回前 2 MiB）\n");
     let pages = if meta.is_pdf() {
         page_map(&text)
     } else {
@@ -559,11 +562,12 @@ fn read_doc_in(
     if lines.is_empty() {
         return Ok(format!("文档：{}\n（空文件）", meta.name));
     }
+    let prefix = truncated_note.unwrap_or("");
     let max_lines = max_lines.clamp(1, 400);
     let start = offset.min(lines.len());
     if start >= lines.len() {
         return Ok(format!(
-            "文档：{}（共 {} 行，已到末尾）\n",
+            "文档：{}（共 {} 行，已到末尾）\n{prefix}",
             meta.name,
             lines.len()
         ));
@@ -616,6 +620,7 @@ fn read_doc_in(
             next
         )
     };
+    out.push_str(prefix);
     out.push_str(&body);
     if next < lines.len() {
         out.push_str(&format!(
