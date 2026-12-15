@@ -1,6 +1,6 @@
 //! 多个领域共用的参数、产物核验与执行报告。
 
-use crate::adapters::self;
+use crate::adapters::{self};
 use crate::process::CmdSpec;
 use crate::workflow::{Stage, StepStatus};
 use anyhow::{bail, Result};
