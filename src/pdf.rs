@@ -481,7 +481,8 @@ fn floor_boundary(text: &str, offset: usize) -> usize {
 fn render(
     extract: &Extract,
     name: &str,
-    start: usize,
+    from: usize,
+    limit: usize,
     max_bytes: usize,
     pages: Option<(u32, u32)>,
 ) -> String {
@@ -515,8 +516,9 @@ fn render(
         head.push_str("注意：抽取文本已截断，只能读到截断位置。\n");
     }
     let total = extract.text.len();
-    let start = floor_boundary(&extract.text, start);
-    if start >= total {
+    let limit = limit.min(total);
+    let start = floor_boundary(&extract.text, from.min(limit));
+    if start >= limit {
         head.push_str(&format!(
             "位置：已到末尾（共 {total} 字节）\n---\n（没有更多内容）"
         ));
@@ -525,9 +527,9 @@ fn render(
     // 预留位置行与续读提示的最大长度，保证总长不超过单次预算。
     const RESERVE: usize = 170;
     let body_budget = budget.saturating_sub(head.len() + RESERVE).max(1);
-    let mut end = floor_boundary(&extract.text, (start + body_budget).min(total));
+    let mut end = floor_boundary(&extract.text, (start + body_budget).min(limit));
     // 优先在完整行处分段；单行超长时退回字符边界，绝不切半个字符。
-    if end < total {
+    if end < limit {
         if let Some(position) = extract.text[start..end].rfind('\n') {
             if position > 0 {
                 end = start + position + 1;
@@ -540,9 +542,15 @@ fn render(
     ));
     out.push_str(&extract.text[start..end]);
     out.push_str("\n---\n");
-    if end < total {
+    if end < limit {
         out.push_str(&format!(
             "续读：offset_bytes={end} 可继续读取剩余 {} 字节。",
+            limit - end
+        ));
+    } else if limit < total {
+        // 页范围限制先到：游标仍是全文绝对偏移，可直接续读到后面各页。
+        out.push_str(&format!(
+            "续读：offset_bytes={end} 可越过本页范围继续读取剩余 {} 字节。",
             total - end
         ));
     } else {
@@ -607,7 +615,7 @@ pub(crate) fn tool(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
         }
         None => {
             if extract.status != Status::Ok {
-                return Ok(render(&extract, &name, 0, max_bytes, None));
+                return Ok(render(&extract, &name, 0, extract.text.len(), max_bytes, None));
             }
             ensure!(
                 page_start <= extract.pages.max(1),
@@ -619,14 +627,13 @@ pub(crate) fn tool(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
             match page_offset(&extract.text, end_page) {
                 Some(end) => {
                     // 只渲染 [start, end) 范围内的内容：临时裁剪后再渲染。
-                    let slice = extract.text[start..end].to_string();
-                    let mut scoped = extract.clone();
-                    scoped.text = slice;
-                    let last = end_page.min(extract.pages.max(page_start));
+                    // 页范围只限制本次渲染窗口；游标仍按全文绝对偏移返回。
+                    let last = (page_start + page_count - 1).min(extract.pages);
                     return Ok(render(
-                        &scoped,
+                        &extract,
                         &name,
-                        0,
+                        start,
+                        end,
                         max_bytes,
                         Some((page_start, last)),
                     ));
@@ -636,6 +643,7 @@ pub(crate) fn tool(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
                         &extract,
                         &name,
                         start,
+                        extract.text.len(),
                         max_bytes,
                         Some((page_start, extract.pages.max(page_start))),
                     ))
@@ -643,7 +651,7 @@ pub(crate) fn tool(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
             }
         }
     };
-    Ok(render(&extract, &name, start, max_bytes, None))
+    Ok(render(&extract, &name, start, extract.text.len(), max_bytes, None))
 }
 
 /// 工具/界面共用的缓存目录（带案例校验）。
@@ -709,10 +717,12 @@ pub(crate) fn kb_extract(root: &Path, path: &Path) -> Extract {
     extract(path, &root.join(".qagent-pdf"))
 }
 
-/// 按「源路径 + 大小 + 修改时间」查知识库缓存元数据，不解析、不哈希源文件。
+/// 按「源路径 + 源文件 SHA256 + 抽取器版本」查知识库缓存元数据。
+///
+/// 不用大小/修改时间做有效期判定：同尺寸替换或时间戳精度不足都会读到旧文本。
+/// 只读取元数据文件，不解析 PDF。
 pub(crate) fn kb_cached(root: &Path, path: &Path) -> Option<Meta> {
-    let size = path.metadata().ok()?.len();
-    let modified = modified_nanos(path);
+    let (digest, _) = digest_and_encrypt(path).ok()?;
     for entry in std::fs::read_dir(root.join(".qagent-pdf")).ok()?.flatten() {
         if !entry
             .path()
@@ -725,8 +735,7 @@ pub(crate) fn kb_cached(root: &Path, path: &Path) -> Option<Meta> {
             continue;
         };
         if meta.extractor == EXTRACTOR_VERSION
-            && meta.size == size
-            && meta.modified == modified
+            && meta.sha256 == digest
             && Path::new(&meta.source) == path
         {
             return Some(meta);
@@ -740,7 +749,7 @@ pub(crate) fn kb_cached(root: &Path, path: &Path) -> Option<Meta> {
 pub(crate) fn kb_status(
     root: &Path,
     path: &Path,
-) -> (Status, Option<String>, Option<String>, bool) {
+) -> (Status, Option<String>, Option<String>, bool, bool) {
     let size = path.metadata().map(|meta| meta.len()).unwrap_or(0);
     if size > MAX_FILE_BYTES {
         return (
@@ -752,6 +761,7 @@ pub(crate) fn kb_status(
                 MAX_FILE_BYTES / 1048576
             )),
             true,
+            false,
         );
     }
     if let Some(meta) = kb_cached(root, path) {
@@ -766,7 +776,8 @@ pub(crate) fn kb_status(
                     .unwrap_or_else(|| status.conclusion().to_string()),
             )
         };
-        return (status, meta.title, reason, true);
+        let truncated = meta.truncated || meta.bytes > crate::kb::MAX_PDF_TEXT_BYTES;
+        return (status, meta.title, reason, true, truncated);
     }
     if size == 0 {
         return (
@@ -774,9 +785,10 @@ pub(crate) fn kb_status(
             None,
             Some(Status::Empty.conclusion().to_string()),
             true,
+            false,
         );
     }
-    (Status::Ok, None, None, false)
+    (Status::Ok, None, None, false, false)
 }
 
 #[cfg(test)]
@@ -942,7 +954,7 @@ pub(crate) mod tests {
                 text: result.text.clone(),
                 ..result.clone()
             };
-            let html = render(&scoped, "long.pdf", offset, 600, None);
+            let html = render(&scoped, "long.pdf", offset, scoped.text.len(), 600, None);
             let start = offset;
             let next = html
                 .split("续读：offset_bytes=")
@@ -960,7 +972,7 @@ pub(crate) mod tests {
             }
         }
         assert_eq!(joined, result.text, "续读拼接不得重复或遗漏");
-        assert!(render(&result, "long.pdf", result.text.len(), 600, None).contains("已到末尾"));
+        assert!(render(&result, "long.pdf", result.text.len(), result.text.len(), 600, None).contains("已到末尾"));
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1060,7 +1072,7 @@ pub(crate) mod tests {
             cached: false,
         };
         for budget in [512usize, 600, 1024, 7168] {
-            let out = render(&extract, "x.pdf", 0, budget, None);
+            let out = render(&extract, "x.pdf", 0, extract.text.len(), budget, None);
             assert!(out.len() <= budget, "输出 {} 超过预算 {budget}", out.len());
             assert!(out.is_char_boundary(out.len()), "不得切在半个字符上");
             assert!(out.contains("[[page:1]]"));
@@ -1068,9 +1080,53 @@ pub(crate) mod tests {
         // 失败状态只给结论，不返回正文。
         extract.status = Status::Encrypted;
         extract.text.clear();
-        let out = render(&extract, "x.pdf", 0, 1024, None);
+        let out = render(&extract, "x.pdf", 0, extract.text.len(), 1024, None);
         assert!(out.contains("encrypted"));
         assert!(out.contains("不支持解密"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 页范围读取返回的游标是全文绝对偏移：用它续读可无重叠拼回后续页。
+    #[test]
+    fn page_window_cursor_is_absolute_and_reassembles_pages() {
+        let root = temp();
+        let cache_root = cache(&root);
+        let pdf = write(
+            &root,
+            "window.pdf",
+            &text_pdf(&["window page one", "window page two", "window page three"]),
+        );
+        let mut cfg = crate::config::Config::default();
+        cfg.workspace = root.to_string_lossy().to_string();
+        let mut wf = crate::workflow::Workflow::default();
+        wf.reset(root.to_string_lossy().to_string());
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let name = pdf.file_name().unwrap().to_string_lossy().to_string();
+        let mut ctx = ToolCtx {
+            cfg: &mut cfg,
+            wf: &mut wf,
+            cancel: &cancel,
+            emit: &mut |_| {},
+        };
+        let first = tool(&json!({"path": name, "page_start": 1, "page_count": 1}), &mut ctx).unwrap();
+        assert!(first.contains("页范围：第 1-1 页"), "{first}");
+        assert!(!first.contains("window page two"), "只应返回第一页：{first}");
+        let cursor = first
+            .split("offset_bytes=")
+            .nth(1)
+            .and_then(|rest| {
+                let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                digits.parse::<usize>().ok()
+            })
+            .expect("页范围读取必须给出续读游标");
+        let full = extract(&pdf, &cache_root);
+        assert!(cursor > 0 && cursor <= full.text.len());
+        let rest = tool(&json!({"path": name, "offset_bytes": cursor}), &mut ctx).unwrap();
+        assert!(rest.contains("window page two"), "{rest}");
+        assert!(rest.contains("window page three"), "{rest}");
+        assert!(!rest.contains("window page one"), "续读不得重复第一页：{rest}");
+        // 绝对偏移语义：游标处就是全文该位置的字节。
+        assert_eq!(&full.text[cursor..cursor + "[[page:2]]".len()], "[[page:2]]");
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1118,7 +1174,8 @@ pub(crate) mod tests {
         };
         let ok = tool(&json!({"path": name}), &mut ctx).unwrap();
         assert!(ok.contains("[[page:1]]"), "{ok}");
-        assert!(tool(&json!({"path": "../secret.pdf"}), &mut ctx).is_err() || !ok.contains("越界"));
+        let escaped = tool(&json!({"path": "../secret.pdf"}), &mut ctx);
+        assert!(escaped.is_err(), "跨目录 .. 必须拒绝：{escaped:?}");
         assert!(tool(&json!({"path": escape_path}), &mut ctx).is_err());
         assert!(tool(&json!({"path": "doc.txt"}), &mut ctx).is_err());
         assert!(tool(&json!({"path": name, "page_start": 0}), &mut ctx).is_err());
