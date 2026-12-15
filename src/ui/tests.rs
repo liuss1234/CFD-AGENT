@@ -73,6 +73,8 @@ pub(super) fn fixture() -> (App, Receiver<AgentCmd>, Sender<AgentEv>) {
         jobs_pending_resolve: None,
         jobs_resolve_reason: String::new(),
         jobs_inspect: None,
+        jobs_rx: None,
+        kb_docs_rx: None,
         connection_result: None,
         runtime_test_rx: None,
         runtime_test_result: None,
@@ -182,6 +184,8 @@ fn frame_shapes(
                 app.stage_bar(ui);
                 example = app.chat_panel(ui, ctx);
             });
+        app.stop_confirm_dialog(ctx);
+        app.resolve_confirm_dialog(ctx);
         app.output_viewer.show_preview(
             ctx,
             &crate::markdown::MdStyle {
@@ -1080,6 +1084,18 @@ fn kb_master_switch_toggles_draft_state_on_click() {
         "未保存时不能改变已保存配置，避免点击即生效"
     );
 }
+/// 等待后台任务列表读取完成（refresh_jobs 已改为后台线程）。
+fn sync_jobs(app: &mut App) {
+    for _ in 0..500 {
+        app.poll_jobs_list();
+        if app.jobs_rx.is_none() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("任务列表后台读取超时");
+}
+
 /// 合成一个带任务记录的工作区：worker_live 决定记录是否被视为「求解中」。
 fn job_workspace(id: &str, state: &str, worker_live: bool) -> PathBuf {
     let root = std::env::temp_dir().join(format!(
@@ -1130,6 +1146,7 @@ fn results_jobs_panel_shows_empty_state_mode_hint_and_no_submit_entry() {
     app.case_dir = Some(root.clone());
     app.cfg.qflux.live_gui = true;
     app.refresh_jobs(true);
+    sync_jobs(&mut app);
     let labels = render(&mut app, &ctx, size, vec![]);
     assert!(labels
         .iter()
@@ -1157,6 +1174,7 @@ fn results_jobs_panel_lists_status_pid_and_residual() {
     app.case_dir = Some(root.clone());
     app.view = View::Results;
     app.refresh_jobs(true);
+    sync_jobs(&mut app);
     assert_eq!(app.jobs.len(), 1);
     let ctx = context();
     let size = Vec2::new(440.0, 700.0);
@@ -1187,6 +1205,7 @@ fn jobs_auto_refresh_stops_after_leaving_results_page() {
     app.case_dir = Some(root.clone());
     app.view = View::Results;
     app.refresh_jobs(true);
+    sync_jobs(&mut app);
     let ctx = context();
     let size = Vec2::new(440.0, 700.0);
     let before = app.jobs_refresh_count;
@@ -1214,6 +1233,7 @@ fn abnormal_jobs_show_warning_inspect_detail_and_reason_validation() {
     app.case_dir = Some(root.clone());
     app.view = View::Results;
     app.refresh_jobs(true);
+    sync_jobs(&mut app);
     assert_eq!(app.jobs[0].state, "unknown");
     let ctx = context();
     let size = Vec2::new(440.0, 700.0);
@@ -1258,6 +1278,7 @@ fn ui_stop_action_uses_background_task_and_writes_cancelled() {
     let root = job_workspace("stop1", "running", false);
     app.case_dir = Some(root.clone());
     app.refresh_jobs(true);
+    sync_jobs(&mut app);
     app.spawn_job_action("stop", "stop1".into(), String::new());
     let rx = app.jobs_task.take().expect("应启动后台中止任务");
     let message = rx
@@ -1278,6 +1299,7 @@ fn long_job_ids_are_truncated_and_fit_the_minimum_width() {
     app.case_dir = Some(root.clone());
     app.view = View::Results;
     app.refresh_jobs(true);
+    sync_jobs(&mut app);
     let ctx = context();
     let size = Vec2::new(440.0, 700.0);
     let labels = render(&mut app, &ctx, size, vec![]);
@@ -1291,5 +1313,43 @@ fn long_job_ids_are_truncated_and_fit_the_minimum_width() {
             "文字 {text:?} 越界: {rect:?}"
         );
     }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// 中止弹窗在后台执行期间必须显示「正在中止…」，而不是立即消失。
+#[test]
+fn stop_dialog_shows_progress_while_abort_is_running() {
+    let (mut app, _, _) = fixture();
+    let root = job_workspace("busy1", "running", false);
+    app.case_dir = Some(root.clone());
+    app.view = View::Results;
+    app.refresh_jobs(true);
+    sync_jobs(&mut app);
+    app.jobs_pending_stop = Some("busy1".into());
+    let ctx = context();
+    let size = Vec2::new(440.0, 700.0);
+    // 弹窗首帧只做布局测量，第二帧才绘制内容。
+    render(&mut app, &ctx, size, vec![]);
+    let labels = render(&mut app, &ctx, size, vec![]);
+    let all = labels
+        .iter()
+        .map(|(text, _)| text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(all.contains("确认中止任务"), "{all}");
+    assert!(all.contains("不删除结果"), "{all}");
+    assert!(!all.contains("正在中止…"), "确认前不应显示执行中：{all}");
+    // 模拟后台中止正在进行：弹窗保留并提示进度。
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.jobs_task = Some(rx);
+    let labels = render(&mut app, &ctx, size, vec![]);
+    let all = labels
+        .iter()
+        .map(|(text, _)| text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(all.contains("正在中止…"), "{all}");
+    assert_eq!(app.jobs_pending_stop.as_deref(), Some("busy1"), "执行期间保留弹窗");
+    drop(tx);
     std::fs::remove_dir_all(root).unwrap();
 }
