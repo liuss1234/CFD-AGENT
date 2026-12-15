@@ -132,7 +132,13 @@ fn agent_interrupt_keeps_partial_context_and_never_executes_old_tool_calls() {
     let mut inserted = false;
     let mut output = String::new();
     let mut cancelled_at = None;
+    // 总期限：单步都有 30 秒上限，但事件序列异常时也要让测试失败而不是挂住整套回归。
+    let hard_deadline = Instant::now() + Duration::from_secs(90);
     loop {
+        assert!(
+            Instant::now() < hard_deadline,
+            "取消用例超过总期限（90 秒），疑似卡在等待事件"
+        );
         match rx.recv_timeout(Duration::from_secs(30)).unwrap() {
             AgentEv::Delta(text) => {
                 output.push_str(&text);
@@ -159,8 +165,13 @@ fn agent_interrupt_keeps_partial_context_and_never_executes_old_tool_calls() {
 
 #[test]
 fn cancellation_closes_http_during_headers_text_and_tool_fragments() {
+    let hard_deadline = Instant::now() + Duration::from_secs(120);
     for provider in [Provider::OpenAi, Provider::Ollama] {
         for phase in ["headers", "text", "tools"] {
+            assert!(
+                Instant::now() < hard_deadline,
+                "HTTP 中断用例超过总期限（120 秒），疑似卡在 mock server 或客户端"
+            );
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let address = listener.local_addr().unwrap();
             let (ready_tx, ready_rx) = mpsc::channel();

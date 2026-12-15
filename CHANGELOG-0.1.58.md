@@ -29,7 +29,7 @@
 
 - 面板对异常任务显示醒目警示与「核查」入口。核查为只读详情：状态字段（去 token）、监督/求解 PID 是否存活、`stdout.log`/`stderr.log`/`worker.log`/`timeline.txt`/末场是否存在及大小、最近残差、提交与结束时间、`warning`/`error`。
 - 「标记为失败（保留产物）」仅对 `unknown`/`untracked` 可用，原因必填（1–200 字）。写入 `state=failed`、`resolved_by=user`、`resolved_reason`、`resolved_at`，并在 `events` 追加记录（保留最近 20 条）。
-- 写前重新读取并比对 `job_id`、`directory`、当前状态；外部修改后拒绝覆盖并提示重新核查。原子替换写入，保留原有 `.bak` 行为。
+- 写前重新读取并比对 `job_id`、`directory`、当前状态；外部修改后拒绝覆盖并提示重新核查。原子替换写入（同目录临时文件 + 替换，不保留 `.bak`）。
 - 不删除、不移动任何文件，不启动或结束进程，不改工作流阶段。`latest_job.json` 保留；新 `job_id` 可继续启动任务。
 - 工具侧同名能力：`qflux_job action=resolve_failed job_id=... reason=...`。模型不得在用户未明确要求时自动调用，也不得把标记失败当作求解成功或真实故障诊断。
 
@@ -72,16 +72,27 @@
 
 ## 审核修复（r2）
 
-- 中止：结束监督进程后确认其确实退出才写 `cancelled`（未退出直接报错、不改记录）；结束前核对进程映像名，PID 被其他程序复用时不再杀该进程，只收敛状态并写入「PID 已被其他进程复用」告警；写回基于结束进程后的最新记录，保留监督进程写入的 `exit`/`duration`/`field`/`progress`，并用整份记录的等值比对拒绝覆盖外部修改。
+- 中止：结束监督进程后确认其确实退出才写 `cancelled`（未退出直接报错、不改记录）；结束前核对进程映像名，PID 被其他程序复用时**拒绝中止并提示用 `resolve_failed` 处置**，不写终态也不结束该进程；写回基于结束进程后的最新记录（重新读取并按最新 `pid` 补杀求解进程），保留监督进程写入的 `exit`/`duration`/`field`/`progress`，并用整份记录的等值比对拒绝覆盖外部修改。
 - `qflux_verify`：最近一次离线任务为 `cancelled` 时直接失败并说明原因，不再回填 `solve_done`。
 - `read_pdf`：页范围读取的续读游标改为全文绝对偏移（此前是切片内偏移），修正页范围标注的 off-by-one。
 - 知识库：缓存有效期改用源文件 SHA256（不再用大小/修改时间）；抽取文本超过 2 MiB 时列表显示「可检索（已截断至前 2 MiB）」；列表/检索路径不再做 PDF 状态计算，只有设置页读取状态。
 - 界面：知识库扫描与 PDF 预热、结果页任务列表读取全部移到后台线程；任务列表单次最多检查 200 个任务目录、只展示 20 条；中止/标记失败弹窗在后台执行期间保持显示「正在中止…」并禁用按钮。
 - 测试：新增 PID 复用反例、字段保留、页范围绝对游标、SHA256 缓存失效、截断状态、弹窗进行中分支、`cancelled` 拒绝核验等用例。
 
+## 复核修复（r3）
+
+- N-1：`stop` 结束监督进程后重新读取记录，按最新 `pid` 补杀求解进程再落终态；不再要求当前状态与初始快照一致，queued→running 过渡窗口也能收敛，不留下孤儿 QSolver；监督进程在结束过程中自己写了终态时保留其结论。
+- N-2：`qflux_verify` 只在「中止后没有更新的末场」时拒绝；中止后改用 GUI 重算（末场晚于 `cancelled_at`）可正常核验并回填 `solve_done`。
+- N-3：启动路径改用轻量列表（不哈希 PDF）；设置页 PDF 状态改用一次性 `.qagent-pdf/` 索引，去掉逐篇扫描目录的 O(N²)。
+- N-4：后台知识库扫描与任务列表读取未就绪时每 120 ms 请求重绘，结果不再等下一次输入才出现。
+- N-5：PID 映像名不匹配一律拒绝中止（错误提示引导用 `inspect`/`resolve_failed`），不再以启发式写 `cancelled` 而把仍在运行的进程留在后台。
+- N-6：32 MiB 截断后按「文本实际覆盖到的页」判定页范围，越界时提示截断范围；页范围标注取 `covered_pages`。
+- N-7：Linux 映像名改读 `/proc/<pid>/exe`（避免 `comm` 15 字符截断）；`control_tests` 两处等待循环加 90/120 秒总期限；`.bak` 文档描述与 `atomic_file` 实现对齐。
+- 测试：新增过渡窗口收敛、监督进程终态保留、GUI 重算放行核验、`covered_pages` 用例；总数为 345。
+
 ## 回归结果
 
-- 串行 `cargo test --locked -- --test-threads=1`：**341 passed / 0 failed / 3 ignored**。
-- 并发 `cargo test --locked`：**341 passed / 0 failed / 3 ignored**。
+- 串行 `cargo test --locked -- --test-threads=1`：**345 passed / 0 failed / 3 ignored**。
+- 并发 `cargo test --locked`：**345 passed / 0 failed / 3 ignored**。
 - 3 个 ignored 均为既有显式用例（真实工具驱动、Markdown 离屏预览、历史页离屏预览），新增测试未使用 `#[ignore]`。
 - 本版未新增编译告警；`cargo build --release` 剩余 2 条均为既有项（`agent/host.rs` 仅测试使用的解析函数、`process.rs` 的 Windows 专属字段）。
