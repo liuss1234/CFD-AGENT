@@ -446,3 +446,50 @@ fn qflux_verify_refuses_after_cancelled_job() {
     assert!(!ctx.wf.solve_done, "中止任务不得回填 solve_done");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// N-2：中止后改用 GUI 重算（末场比中止时间新）时，核验应放行并回填 solve_done
+#[test]
+fn qflux_verify_allows_guiless_resolve_after_cancelled_job() {
+    let (root, mut cfg, mut wf, cancel) = setup_verify_case("cancelled-resolved");
+    let data = root
+        .join(DIR_PROJECT)
+        .join(adapters::CORE_SUBDIR)
+        .join("data");
+    std::fs::write(
+        data.join("fluid-Residual.dat"),
+        "#iter continuity U.x\n1 1.0 1.0\n2 3.0e-6 2.0e-6\n",
+    )
+    .unwrap();
+    std::fs::write(data.join("case-00002.dat"), b"field").unwrap();
+    let runs = root.join(DIR_PROJECT).join("qflux_runs");
+    let job = runs.join("job-stop2");
+    std::fs::create_dir_all(&job).unwrap();
+    // 中止发生在 2020 年：末场（刚写入）晚于中止时间，说明之后有新的求解产物。
+    std::fs::write(
+        job.join("state.json"),
+        serde_json::json!({
+            "job_id": "stop2",
+            "directory": job,
+            "state": "cancelled",
+            "cancelled_at": "2020-01-01 00:00:00",
+            "cancel_reason": "用户中止",
+            "pid": 4294967294u32,
+            "worker_pid": 4294967293u32,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(runs.join("latest_job.json"), r#"{"job_id":"stop2"}"#).unwrap();
+    let mut emit = |_event: ToolEv| {};
+    let mut ctx = ToolCtx {
+        cfg: &mut cfg,
+        wf: &mut wf,
+        cancel: &cancel,
+        emit: &mut emit,
+    };
+    let out = execute("qflux_verify", "{}", &mut ctx);
+    assert!(out.ok, "中止后有新产物应放行核验：{}", out.content);
+    assert!(out.content.contains("已回填"), "{}", out.content);
+    assert!(ctx.wf.solve_done, "放行后应回填 solve_done");
+    let _ = std::fs::remove_dir_all(&root);
+}
