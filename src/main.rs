@@ -35,6 +35,7 @@ mod llm;
 mod markdown;
 mod mcp;
 mod media;
+mod pdf;
 mod preview;
 mod process;
 mod progress;
