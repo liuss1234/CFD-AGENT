@@ -80,6 +80,20 @@ impl Agent {
                     p.display()
                 )),
             }
+            // PDF 附件：从导入后的副本抽取前几页作为预览；失败只给结论，不阻断发送。
+            if p.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+            {
+                let source = placed.clone().unwrap_or_else(|| p.clone());
+                let cache = crate::pdf::preview_cache_root(&case, &self.cfg.workspace);
+                body.push_str(&crate::pdf::preview(
+                    &source,
+                    &cache,
+                    crate::pdf::PREVIEW_PAGES,
+                    crate::pdf::PREVIEW_BYTES,
+                ));
+                continue;
+            }
             // 文本类附件（含 STEP/IGES 等文本几何）附上前段内容，便于模型理解
             if crate::media::is_text_like(p) && size <= 4 * 1024 * 1024 {
                 if let Ok(t) = std::fs::read_to_string(p) {

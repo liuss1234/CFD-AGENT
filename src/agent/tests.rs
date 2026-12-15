@@ -858,3 +858,150 @@ fn host_control_matches_native_and_prefixed_names() {
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
+/// 只组装消息的 Agent：空 MCP、无网络、无外部进程。
+fn message_fixture(case: Option<&Path>, workspace: &Path) -> Agent {
+    let mut cfg = Config::default();
+    cfg.workspace = workspace.to_string_lossy().to_string();
+    let (_, cmd_rx) = channel();
+    let (ev, _) = channel();
+    let (mcp, _) = McpRegistry::new(&[]);
+    let mut wf = Workflow::default();
+    if let Some(case) = case {
+        wf.reset(case.to_string_lossy().to_string());
+    }
+    Agent {
+        cfg,
+        wf,
+        history: vec![],
+        cancel: Arc::new(AtomicBool::new(false)),
+        ev,
+        cmd_rx,
+        mcp,
+        host_tried: false,
+        rebind_retried: false,
+        bound_gui_host: None,
+        rebind_note: None,
+        usage_in: 0,
+        usage_out: 0,
+        usage_cached: 0,
+        turn_seq: 0,
+    }
+}
+
+fn attach_dir(tag: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("qflux-pdf-msg-{tag}-{}", crate::run_store::unique_id()));
+    std::fs::create_dir_all(&root).unwrap();
+    root
+}
+
+#[test]
+fn pdf_attachment_preview_uses_case_cache_and_not_full_text() {
+    let workspace = attach_dir("ws");
+    let case = workspace.join("20261215-0900_case");
+    std::fs::create_dir_all(&case).unwrap();
+    let pdf = workspace.join("manual.pdf");
+    std::fs::write(
+        &pdf,
+        crate::pdf::tests::text_pdf(&[
+            "page one tolerance",
+            "page two mesh",
+            "page three solver",
+            "page four never previewed",
+        ]),
+    )
+    .unwrap();
+    let mut agent = message_fixture(Some(&case), &workspace);
+    let (body, images) = agent.compose_message("请看附件", &[], &[pdf]);
+    assert!(images.is_empty());
+    assert!(body.contains("内容预览（截断）"), "{body}");
+    assert!(body.contains("总页数 4"), "{body}");
+    assert!(body.contains("page one tolerance"), "{body}");
+    assert!(!body.contains("page four never previewed"), "不得把全文塞进消息");
+    assert!(body.contains("read_pdf"), "要提示按需分页读取");
+    let cache = case.join("00_agent").join("pdf_text");
+    assert!(cache.is_dir(), "有案例时缓存写入 00_agent/pdf_text");
+    assert!(std::fs::read_dir(&cache).unwrap().flatten().count() >= 2);
+    std::fs::remove_dir_all(workspace).unwrap();
+}
+
+#[test]
+fn pdf_attachment_without_case_writes_preview_cache_only() {
+    let workspace = attach_dir("nocase");
+    let pdf = workspace.join("spec.pdf");
+    std::fs::write(&pdf, crate::pdf::tests::text_pdf(&["no case preview body"])).unwrap();
+    let mut agent = message_fixture(None, &workspace);
+    let (body, _) = agent.compose_message("看这个", &[], &[pdf]);
+    assert!(body.contains("内容预览（截断）"), "{body}");
+    assert!(body.contains("no case preview body"), "{body}");
+    assert!(workspace.join("_previews").join("pdf_text").is_dir());
+    assert!(
+        !workspace.join("03_project").exists() && !workspace.join("00_agent").exists(),
+        "无案例时不得创建案例目录"
+    );
+    std::fs::remove_dir_all(workspace).unwrap();
+}
+
+#[test]
+fn failed_pdf_attachments_report_conclusion_without_blocking_others() {
+    let workspace = attach_dir("failed");
+    let encrypted = workspace.join("locked.pdf");
+    let scanned = workspace.join("scan.pdf");
+    let garbled = workspace.join("garbled.pdf");
+    std::fs::write(&encrypted, crate::pdf::tests::encrypted_pdf()).unwrap();
+    std::fs::write(&scanned, crate::pdf::tests::scanned_pdf()).unwrap();
+    std::fs::write(&garbled, crate::pdf::tests::font_missing_pdf()).unwrap();
+    std::fs::write(workspace.join("notes.txt"), "普通文本附件\n").unwrap();
+    let mut agent = message_fixture(None, &workspace);
+    let (body, _) = agent.compose_message(
+        "核对三份 PDF",
+        &[],
+        &[
+            encrypted.clone(),
+            scanned.clone(),
+            garbled.clone(),
+            workspace.join("notes.txt"),
+        ],
+    );
+    assert!(body.contains("encrypted"), "{body}");
+    assert!(body.contains("不支持解密"), "{body}");
+    assert!(body.contains("no_text_layer"), "{body}");
+    assert!(body.contains("OCR"), "{body}");
+    assert!(body.contains("font_missing"), "{body}");
+    assert!(body.contains("乱码"), "{body}");
+    // 非 PDF 附件行为不变，且失败不影响其他附件进入消息。
+    assert!(body.contains("notes.txt"), "{body}");
+    assert!(body.contains("普通文本附件"), "{body}");
+    std::fs::remove_dir_all(workspace).unwrap();
+}
+
+#[test]
+fn oversized_pdf_attachment_returns_too_large_without_parsing() {
+    let workspace = attach_dir("huge");
+    let huge = workspace.join("huge.pdf");
+    let file = std::fs::File::create(&huge).unwrap();
+    file.set_len(crate::pdf::MAX_FILE_BYTES + 1024).unwrap();
+    drop(file);
+    let mut agent = message_fixture(None, &workspace);
+    let start = std::time::Instant::now();
+    let (body, _) = agent.compose_message("大文件", &[], &[huge]);
+    assert!(body.contains("too_large"), "{body}");
+    assert!(body.contains("超过"), "{body}");
+    assert!(start.elapsed() < std::time::Duration::from_secs(10));
+    std::fs::remove_dir_all(workspace).unwrap();
+}
+
+#[test]
+fn duplicate_pdf_attachment_reuses_the_same_cache_entry() {
+    let workspace = attach_dir("duplicate");
+    let pdf = workspace.join("same.pdf");
+    std::fs::write(&pdf, crate::pdf::tests::text_pdf(&["duplicate cache body"])).unwrap();
+    let mut agent = message_fixture(None, &workspace);
+    let (first, _) = agent.compose_message("第一次", &[], std::slice::from_ref(&pdf));
+    let cache = workspace.join("_previews").join("pdf_text");
+    let count = std::fs::read_dir(&cache).unwrap().flatten().count();
+    assert_eq!(count, 2, "一篇 PDF 只写 .txt 与 .json");
+    let (second, _) = agent.compose_message("第二次", &[], std::slice::from_ref(&pdf));
+    assert_eq!(std::fs::read_dir(&cache).unwrap().flatten().count(), 2, "重复附件命中缓存");
+    assert!(first.contains("duplicate cache body") && second.contains("duplicate cache body"));
+    std::fs::remove_dir_all(workspace).unwrap();
+}
