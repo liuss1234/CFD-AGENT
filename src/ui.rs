@@ -477,7 +477,7 @@ impl App {
             attachments: Vec::new(),
             pick: None,
             skills: skill::list(),
-            kb_docs: kb::list_docs(),
+            kb_docs: kb::list_docs_light(),
             skill_install_input: String::new(),
             skill_job: None,
             polish_job: None,
@@ -1278,6 +1278,10 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // 后台扫描/列表读取未就绪时保持重绘，否则结果要等一次输入才刷新。
+        if self.jobs_rx.is_some() || self.kb_docs_rx.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
         crate::harness::frame_begin();
         self.sync_theme(ctx);
         self.pump();
