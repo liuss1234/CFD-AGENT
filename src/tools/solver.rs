@@ -524,6 +524,15 @@ pub(super) fn tool_qflux_verify(ctx: &mut ToolCtx) -> Result<String> {
     if !root.is_dir() {
         bail!("案例目录不存在：{}", root.display());
     }
+    // 已中止的离线任务不能作为「求解完成」的核验依据：先拒绝，避免回填 solve_done。
+    if let Some(state) = crate::solver_job::latest_status(&root) {
+        if state["state"] == json!("cancelled") {
+            bail!(
+                "最近一次离线任务 {} 已中止（cancelled），不能通过求解完成核验，也不会回填 solve_done；请重新提交并等待正常结束，或先用 qflux_job 核查产物。",
+                state["job_id"].as_str().unwrap_or("unknown")
+            );
+        }
+    }
     let project = root.join(DIR_PROJECT);
     if !project.is_dir() {
         bail!("尚未创建 {DIR_PROJECT}，请先完成几何建模与前处理");
