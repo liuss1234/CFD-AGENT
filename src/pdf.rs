@@ -745,10 +745,6 @@ pub(crate) fn kb_extract(root: &Path, path: &Path) -> Extract {
 ///
 /// 不用大小/修改时间做有效期判定：同尺寸替换或时间戳精度不足都会读到旧文本。
 /// 只读取元数据文件，不解析 PDF。
-pub(crate) fn kb_cached(root: &Path, path: &Path) -> Option<Meta> {
-    kb_cached_with(&KbCache::load(root), path)
-}
-
 fn kb_cached_with(cache: &KbCache, path: &Path) -> Option<Meta> {
     let (digest, _) = digest_and_encrypt(path).ok()?;
     cache.find(path, &digest).cloned()
@@ -790,13 +786,6 @@ impl KbCache {
 
 /// 知识库状态：只用缓存与文件大小判定，供列表展示；未抽取过的不做解析。
 /// 返回（状态、缓存标题、失败原因、是否已有抽取缓存）。
-pub(crate) fn kb_status(
-    root: &Path,
-    path: &Path,
-) -> (Status, Option<String>, Option<String>, bool, bool) {
-    kb_status_with(&KbCache::load(root), path)
-}
-
 /// 带缓存索引的版本：列表场景只扫描一次 `.qagent-pdf/`，避免逐篇重复读目录。
 pub(crate) fn kb_status_with(
     cache: &KbCache,
