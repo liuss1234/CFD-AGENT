@@ -108,6 +108,53 @@ pub(crate) fn kill_pid_tree(pid: u32) {
 }
 
 /// 等待 PID 消失，返回是否确认已结束。用于中止后核对残留进程。
+/// 取进程映像名（小写，不含路径），用于中止前的 PID 复用防护。
+///
+/// 只读查询；查询不到返回 None，调用方据此拒绝结束进程而不是冒险误杀。
+#[cfg(windows)]
+pub(crate) fn pid_image_name(pid: u32) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let output = Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout).to_string();
+    let line = text.lines().next()?.trim();
+    let name = line.split("\",\"").next()?.trim_matches('"').trim();
+    if name.is_empty() || name.contains("INFO") || name.contains("信息") {
+        return None;
+    }
+    Some(name.to_ascii_lowercase())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn pid_image_name(pid: u32) -> Option<String> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    let name = text.trim();
+    (!name.is_empty()).then(|| name.to_ascii_lowercase())
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+pub(crate) fn pid_image_name(pid: u32) -> Option<String> {
+    let output = Command::new("ps")
+        .args(["-o", "comm=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let name = text.trim();
+    (!name.is_empty()).then(|| {
+        std::path::Path::new(name)
+            .file_name()
+            .map(|value| value.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_else(|| name.to_ascii_lowercase())
+    })
+}
+
 pub(crate) fn wait_pid_gone(pid: u32, limit: Duration) -> bool {
     let start = Instant::now();
     while start.elapsed() < limit {
