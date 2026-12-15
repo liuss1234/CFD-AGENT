@@ -106,11 +106,6 @@ pub fn knowledge_root() -> PathBuf {
     base.join("qflux-agent").join("knowledge")
 }
 
-/// 列出知识库中的全部文档（按相对路径排序）
-pub fn list_docs() -> Vec<DocMeta> {
-    list_docs_in_with_status(&knowledge_root())
-}
-
 /// 轻量列表：不计算 PDF 抽取状态（不读缓存、不哈希源文件），
 /// 供启动、检索与提示词路径使用；PDF 状态按「可检索」处理，实际失败在抽取时给出。
 pub fn list_docs_light() -> Vec<DocMeta> {
