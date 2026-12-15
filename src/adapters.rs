@@ -882,7 +882,13 @@ fn env_script_rank(path: &Path) -> Option<u8> {
         return Some(2);
     }
     const LAUNCHERS: [&str; 6] = ["run", "solver", "emag", "mpi", "launch", "start"];
-    if LAUNCHERS.iter().any(|key| name.contains(key)) {
+    // 按词元匹配启动器：`run_emag_solver.bat` 命中，而 `runtime.sh` 这类环境脚本不误判。
+    let stem = name.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(&name);
+    let tokens = stem
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .collect::<Vec<_>>();
+    if tokens.iter().any(|token| LAUNCHERS.contains(token)) {
         return None;
     }
     Some(3)
@@ -1018,10 +1024,14 @@ fn version_matches(required: &Option<String>, actual: &Option<String>) -> Result
 
 /// 依据解释器名称推断参数模板：只有 pyQFlux 需要 `file` 子命令。
 pub fn default_check_args_template(exe: &str) -> &'static str {
-    let stem = Path::new(exe.trim())
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
+    // 配置里可能是 Windows 路径，跨平台解析时要同时认两种分隔符。
+    let trimmed = exe.trim();
+    let name = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
+    let stem = name
+        .rsplit_once('.')
+        .map(|(stem, _)| stem)
+        .unwrap_or(name)
+        .to_ascii_lowercase();
     if stem == "pyqflux" {
         RuntimeKind::PyQFlux.args_template()
     } else {
