@@ -33,6 +33,8 @@ fn stoppable(state: &str) -> bool {
 
 impl App {
     /// 刷新任务列表；`force=false` 时受 2 秒节流限制。
+    ///
+    /// 目录扫描与残差读取放在后台线程，UI 线程只取回结果，避免长案例卡顿。
     pub(super) fn refresh_jobs(&mut self, force: bool) {
         if !force
             && self
@@ -48,16 +50,66 @@ impl App {
             self.jobs_unreadable = 0;
             return;
         };
-        let list = crate::solver_job::list(&case);
-        self.jobs = list.rows;
-        self.jobs_unreadable = list.unreadable;
-        if self.jobs_expanded.is_none() {
-            self.jobs_expanded = self.jobs.first().map(|job| job.job_id.clone());
+        if self.jobs_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::solver_job::list(&case));
+        });
+        self.jobs_rx = Some(rx);
+    }
+
+    /// 取回后台任务列表（每帧调用；未就绪时保持上一份结果）。
+    pub(super) fn poll_jobs_list(&mut self) {
+        let Some(rx) = &self.jobs_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(list) => {
+                self.jobs = list.rows;
+                self.jobs_unreadable = list.unreadable;
+                if self.jobs_expanded.is_none() {
+                    self.jobs_expanded = self.jobs.first().map(|job| job.job_id.clone());
+                }
+                self.jobs_rx = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.jobs_rx = None,
+        }
+    }
+
+    /// 后台扫描知识库并按预算预热 PDF，返回后替换列表；不阻塞界面。
+    pub(super) fn start_kb_scan(&mut self) {
+        if self.kb_docs_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::kb::list_docs_warm());
+        });
+        self.kb_docs_rx = Some(rx);
+    }
+
+    /// 取回后台知识库扫描结果（每帧调用）。
+    pub(super) fn poll_kb_scan(&mut self) {
+        let Some(rx) = &self.kb_docs_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(docs) => {
+                self.kb_docs = docs;
+                self.kb_docs_rx = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.kb_docs_rx = None,
         }
     }
 
     /// 结果页顶部区块：状态、进度、模式引导与异常处置入口。
     pub(super) fn jobs_ui(&mut self, ui: &mut Ui) {
+        // 先取回后台列表，保证渲染看到的是最新一次读取结果。
+        self.poll_jobs_list();
         let pal = self.pal;
         ui.horizontal(|ui| {
             ui.heading("求解任务");
@@ -332,6 +384,9 @@ impl App {
         match rx.try_recv() {
             Ok(result) => {
                 self.jobs_task = None;
+                self.jobs_pending_stop = None;
+                self.jobs_pending_resolve = None;
+                self.jobs_resolve_reason.clear();
                 match result {
                     Ok(message) => {
                         self.jobs_error = None;
@@ -424,10 +479,11 @@ impl App {
                     }
                 });
             });
-        if confirmed {
-            self.jobs_pending_stop = None;
+        if confirmed && self.jobs_task.is_none() {
+            // 保留待确认项，弹窗在后台执行期间显示「正在中止…」并禁用按钮；
+            // poll_jobs_task 收到回执后再清除。
             self.spawn_job_action("stop", job_id, String::new());
-        } else if cancelled {
+        } else if cancelled && self.jobs_task.is_none() {
             self.jobs_pending_stop = None;
         }
     }
@@ -499,12 +555,11 @@ impl App {
                     }
                 });
             });
-        if confirmed {
+        if confirmed && self.jobs_task.is_none() {
             let reason = self.jobs_resolve_reason.trim().to_string();
-            self.jobs_pending_resolve = None;
-            self.jobs_resolve_reason.clear();
+            // 同上：执行期间保留弹窗与输入，收尾后统一清理。
             self.spawn_job_action("resolve", job_id, reason);
-        } else if cancelled {
+        } else if cancelled && self.jobs_task.is_none() {
             self.jobs_pending_resolve = None;
             self.jobs_resolve_reason.clear();
         }
