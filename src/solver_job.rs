@@ -112,9 +112,17 @@ fn record_pid(state: &Value, key: &str) -> Option<u32> {
 /// 依据任务记录派生当前状态；只读，不启动进程、不写文件。
 fn derive(mut s: Value, dir: &Path) -> Value {
     if !terminal(&s) {
-        let alive = |key: &str| record_pid(&s, key).is_some_and(crate::agent::pid_alive);
-        if !alive("worker_pid") {
-            s["state"] = if alive("pid") {
+        // PID 可能已被复用：映像名与任务记录不符时按「进程不存在」处理，把记录降级为
+        // unknown/untracked，面板出现「核查 / 标记为失败」，避免记录永久卡在运行中。
+        let worker = worker_names();
+        let solver = ["qsolver".to_string()];
+        let alive = |key: &str, expected: &[String]| {
+            record_pid(&s, key).is_some_and(|pid| {
+                crate::agent::pid_alive(pid) && matches!(identify(pid, expected), ProcMatch::Matched)
+            })
+        };
+        if !alive("worker_pid", &worker) {
+            s["state"] = if alive("pid", &solver) {
                 json!("untracked")
             } else {
                 json!("unknown")
@@ -336,7 +344,7 @@ fn terminate(pid: u32, expected: &[String], label: &str) -> Result<()> {
             Ok(())
         }
         ProcMatch::Reused => bail!(
-            "{label} {pid} 的映像名与任务记录不一致（PID 可能已被其他进程复用），已拒绝结束该进程，任务未标记中止；请用 qflux_job inspect 核查，确认原进程已结束后再用 resolve_failed 处置"
+            "{label} {pid} 的映像名与任务记录不一致（PID 可能已被其他进程复用），已拒绝结束该进程，任务未标记中止；记录会显示为「需核查」，确认原进程已结束后用「标记为失败（保留产物）」（qflux_job action=resolve_failed）收口"
         ),
         ProcMatch::Unknown => bail!("无法确认{label} {pid} 的身份，未中止；请核查进程后再试"),
     }
@@ -1375,6 +1383,68 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    /// 复制一个简单可执行文件并把映像名改成 `name`，用于模拟「同名进程仍存活」。
+    ///
+    /// 优先用 `sleep`：解释器会按自身真实路径重新执行，`/proc/<pid>/exe` 拿不到改后的名字。
+    fn spawn_named(name: &str) -> Option<std::process::Child> {
+        let dir =
+            std::env::temp_dir().join(format!("qflux-named-{}", crate::run_store::unique_id()));
+        fs::create_dir_all(&dir).ok()?;
+        let exe = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        let sleeper = cfg!(unix) && std::path::Path::new("/bin/sleep").exists();
+        let source = if sleeper {
+            "/bin/sleep".to_string()
+        } else {
+            crate::test_python()
+        };
+        fs::copy(&source, &exe).ok()?;
+        let mut command = std::process::Command::new(&exe);
+        if sleeper {
+            command.arg("30");
+        } else {
+            command.args(["-c", "import time; time.sleep(30)"]);
+        }
+        command.spawn().ok()
+    }
+
+    /// X-1：PID 被复用后 stop 必须拒绝，但记录不能让用户只能手改 state.json：
+    /// derive 降级为 unknown，resolve_failed 可收口，随后 start 不再被拦。
+    #[test]
+    fn reused_pid_degrades_to_unknown_and_can_be_resolved() {
+        let root = temp();
+        let dir = job(&root, "stuck", "running", "2026-12-15 10:00:00");
+        let mut harmless = std::process::Command::new(crate::test_python())
+            .args(["-c", "import time; time.sleep(30)"])
+            .spawn()
+            .unwrap();
+        let mut state = read(&dir.join("state.json")).unwrap();
+        state["pid"] = json!(harmless.id());
+        write_json(&dir.join("state.json"), &state).unwrap();
+        // 1) 中止被拒绝，记录仍是 running（原始记录未被改写）
+        let error = stop(&root, "stuck").unwrap_err().to_string();
+        assert!(error.contains("复用"), "{error}");
+        assert!(error.contains("resolve_failed"), "提示要给出收口动作：{error}");
+        assert_eq!(read(&dir.join("state.json")).unwrap()["state"], "running");
+        // 2) 派生状态降级为 unknown，面板因此出现「核查 / 标记为失败」
+        let derived = snapshot(&root, "stuck").unwrap();
+        assert_eq!(derived["state"], "unknown", "{derived}");
+        // 3) resolve_failed 能收口，且不需要手改 state.json
+        let resolved = resolve_failed(&root, "stuck", "原进程已被复用，人工确认结束").unwrap();
+        assert_eq!(resolved["state"], "failed");
+        assert_eq!(resolved["resolved_by"], "user");
+        let on_disk = read(&dir.join("state.json")).unwrap();
+        assert_eq!(on_disk["state"], "failed");
+        // 4) 收口后不再是「未结束任务」，可重新提交（此处只校验终态判定）
+        assert!(terminal(&on_disk));
+        assert!(
+            crate::agent::pid_alive(harmless.id()),
+            "收口过程中也不得结束无关进程"
+        );
+        let _ = harmless.kill();
+        let _ = harmless.wait();
+        fs::remove_dir_all(root).unwrap();
+    }
+
     /// 写回基于结束进程后的最新记录：保留 exit/duration/field/progress 等字段。
     #[test]
     fn stop_keeps_fields_written_by_the_supervisor() {
@@ -1416,22 +1486,36 @@ mod tests {
         }
         for id in ["unknown", "untracked"] {
             let dir = job(&root, id, id, "2026-12-15 09:00:00");
+            let mut named = None;
             if id == "untracked" {
-                // untracked = 监督进程已退出但求解进程仍存活。
-                let path = dir.join("state.json");
-                let mut state = read(&path).unwrap();
-                state["pid"] = json!(std::process::id());
-                write_json(&path, &state).unwrap();
+                // untracked = 监督进程已退出但求解进程仍存活（映像名须是 QSolver）。
+                if let Some(child) = spawn_named("qsolver") {
+                    let path = dir.join("state.json");
+                    let mut state = read(&path).unwrap();
+                    state["pid"] = json!(child.id());
+                    write_json(&path, &state).unwrap();
+                    named = Some(child);
+                }
             }
+            let expected_from = if id == "untracked" && named.is_none() {
+                // 拿不到同名进程时只能退化为 unknown，不把环境限制当成断言失败。
+                "unknown"
+            } else {
+                id
+            };
             let state = resolve_failed(&root, id, "  求解进程异常退出  ").unwrap();
             assert_eq!(state["state"], "failed");
             assert_eq!(state["resolved_by"], "user");
             assert_eq!(state["resolved_reason"], "求解进程异常退出");
             assert!(state["resolved_at"].as_str().is_some());
             assert_eq!(state["events"].as_array().unwrap().len(), 1);
-            assert_eq!(state["events"][0]["from"], id);
+            assert_eq!(state["events"][0]["from"], expected_from);
             let saved = read(&dir.join("state.json")).unwrap();
             assert_eq!(saved["resolved_reason"], "求解进程异常退出");
+            if let Some(mut child) = named {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
         }
         fs::remove_dir_all(root).unwrap();
     }
