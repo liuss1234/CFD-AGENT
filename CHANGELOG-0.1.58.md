@@ -90,9 +90,17 @@
 - N-7：Linux 映像名改读 `/proc/<pid>/exe`（避免 `comm` 15 字符截断）；`control_tests` 两处等待循环加 90/120 秒总期限；`.bak` 文档描述与 `atomic_file` 实现对齐。
 - 测试：新增过渡窗口收敛、监督进程终态保留、GUI 重算放行核验、`covered_pages` 用例；总数为 345。
 
+## 复核修复（r4）
+
+- X-1（S1）：`derive()` 改为复用 `identify()`——映像名与任务记录不符时按「进程不存在」处理，记录降级为 `unknown`/`untracked`，结果页出现「核查 / 标记为失败」。此前收紧 N-5 后，PID 被复用的记录会同时被 `stop`、`resolve_failed`、`start` 拒绝，只能手改 `state.json`。错误文案改为指向真实存在的收口动作「标记为失败（保留产物）」（`qflux_job action=resolve_failed`），不再提不存在的 `qflux_job inspect`。新增回归用例：`state=running` 且 `pid` 指向存活的非本程序进程时，`stop` 拒绝、派生为 `unknown`、`resolve_failed` 收口为 `failed`，无关进程未被结束。
+- X-3：`kb::list_docs`、`pdf::kb_cached`、`pdf::kb_status` 已无调用方，直接删除以收缩 API；`cargo check --locked --all-targets` 与 `cargo build` 全量输出均为 0 告警，未新增 `dead_code`。
+- X-4：告警快照更新——当前 `cargo build`/`cargo build --release` 均为 0 警告，此前文档中的「仅 2 条既有告警」已不成立，现改为「0 告警」。
+- X-6（未修，留给产品）：设置页 PDF 状态读取在一次刷新里对每篇 PDF 计算两遍 SHA256（`kb_status_with` 一次、预热 `extract` 一次）。修法需要把摘要从 `extract()` 透传到列表构建（或给 `Extract` 增加 `sha256` 字段并在预热后按摘要重建 DocMeta），属于跨模块改动，本版未做；当前只在打开设置页时发生，且已在后台线程执行。
+- 测试：新增 PID 复用→降级→收口用例；总数 346。
+
 ## 回归结果
 
-- 串行 `cargo test --locked -- --test-threads=1`：**345 passed / 0 failed / 3 ignored**。
-- 并发 `cargo test --locked`：**345 passed / 0 failed / 3 ignored**。
+- 串行 `cargo test --locked -- --test-threads=1`：**346 passed / 0 failed / 3 ignored**。
+- 并发 `cargo test --locked`：**346 passed / 0 failed / 3 ignored**。
 - 3 个 ignored 均为既有显式用例（真实工具驱动、Markdown 离屏预览、历史页离屏预览），新增测试未使用 `#[ignore]`。
 - 本版未新增编译告警；`cargo build --release` 剩余 2 条均为既有项（`agent/host.rs` 仅测试使用的解析函数、`process.rs` 的 Windows 专属字段）。
