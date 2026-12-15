@@ -191,11 +191,12 @@ pub fn defs() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "qflux_job".into(),
-            description: "管理本地离线 QSolver 任务。仅用户明确要求计算且工程已经回读确认后 start。必须指定唯一 job_id 和当前案例内的 qfx，核数由设置决定。同一编号只查询。切换会话后用 status 或 wait 恢复跟踪，省略编号查询最近一次。monitors 只读监控文件，不加载三维场。verify 校验工程、末场哈希和步数匹配。中断等待不停止求解。完成记录仅证明进程和末场，仍需核验收敛与物理量。".into(),
+            description: "管理本地离线 QSolver 任务。仅用户明确要求计算且工程已经回读确认后 start。必须指定唯一 job_id 和当前案例内的 qfx，核数由设置决定。同一编号只查询。切换会话后用 status 或 wait 恢复跟踪，省略编号查询最近一次。monitors 只读监控文件，不加载三维场。verify 校验工程、末场哈希和步数匹配。stop 中止排队中或求解中的任务：只结束该任务记录里的进程，保留任务目录、日志与末场，不自动重投；省略 job_id 作用于最近任务，已是终态时幂等返回。resolve_failed 仅对 unknown/untracked 生效，必须填写 reason（1-200 字），把异常记录标记为失败以便收口；不得在用户未明确要求时自动调用。中断等待不停止求解，取消等待不等于中止。完成记录仅证明进程和末场，仍需核验收敛与物理量。".into(),
             parameters: json!({"type":"object","properties":{
-                "action":{"type":"string","enum":["start","status","wait","monitors","verify"]},
-                "job_id":{"type":"string","description":"1 至 64 个英文字母、数字、横线或下划线"},
+                "action":{"type":"string","enum":["start","status","wait","monitors","verify","stop","resolve_failed"]},
+                "job_id":{"type":"string","description":"1 至 64 个英文字母、数字、横线或下划线；stop/resolve_failed 省略时作用于最近任务"},
                 "qfx":{"type":"string","description":"start 时提供案例内已复核的 .qfx 路径"},
+                "reason":{"type":"string","description":"resolve_failed 必填：标记失败的原因，1-200 字"},
                 "seconds":{"type":"integer","minimum":1,"maximum":3600,"description":"wait 单次最长等待秒数，默认 30"}
             },"required":["action"]}),
         },
