@@ -14,10 +14,15 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 mod index;
 
-/// 可检索的文本扩展名（小写）
-const SUPPORTED_EXTS: [&str; 3] = ["md", "markdown", "txt"];
-/// 单篇文档最大字节数，避免把超大日志纳入检索
+/// 可检索的文本扩展名（小写）；PDF 只取文本层，不做 OCR。
+const SUPPORTED_EXTS: [&str; 4] = ["md", "markdown", "txt", "pdf"];
+/// 单篇文本文档最大字节数，避免把超大日志纳入检索
 const MAX_DOC_BYTES: u64 = 2 * 1024 * 1024;
+/// 单篇 PDF 参与索引的抽取文本上限
+const MAX_PDF_TEXT_BYTES: usize = 2 * 1024 * 1024;
+/// 设置页预热 PDF 抽取的时间与数量预算，避免界面长时间无响应
+const WARM_BUDGET: Duration = Duration::from_secs(2);
+const WARM_MAX_DOCS: usize = 8;
 /// 单条命中片段最大字符数
 const MAX_SNIPPET_CHARS: usize = 600;
 /// 一次检索结果的总字符预算
@@ -39,12 +44,22 @@ const CACHE_MAX_ENTRIES: usize = 32;
 /// 递归扫描深度上限
 const MAX_SCAN_DEPTH: usize = 4;
 
+/// PDF 文档在知识库中的抽取状态。
+#[derive(Clone, Debug)]
+pub struct PdfInfo {
+    pub status: crate::pdf::Status,
+    /// 失败或超限原因；可检索时为 None
+    pub note: Option<String>,
+    /// 是否已有抽取缓存（未缓存时列表不做解析）
+    pub indexed: bool,
+}
+
 /// 知识库文档元信息
 #[derive(Clone, Debug)]
 pub struct DocMeta {
     /// 相对知识库根目录的路径，统一使用正斜杠，作为文档标识
     pub name: String,
-    /// 展示用标题（取首个一级标题，否则取文件名）
+    /// 展示用标题（取首个一级标题，PDF 取元数据标题，否则取文件名）
     pub title: String,
     /// 绝对路径
     pub path: PathBuf,
@@ -52,6 +67,21 @@ pub struct DocMeta {
     pub size: u64,
     /// 修改时间（Unix 纳秒），用于检索缓存失效判定
     pub modified: u128,
+    /// PDF 专有状态；文本类文档为 None
+    pub pdf: Option<PdfInfo>,
+}
+
+impl DocMeta {
+    pub fn is_pdf(&self) -> bool {
+        self.pdf.is_some()
+    }
+
+    /// 是否参与检索与 read_kb；失败/超限的 PDF 仍出现在列表，但不参与检索。
+    pub fn searchable(&self) -> bool {
+        self.pdf
+            .as_ref()
+            .is_none_or(|info| info.status == crate::pdf::Status::Ok)
+    }
 }
 
 /// 检索结果缓存条目
@@ -106,6 +136,10 @@ fn collect(root: &Path, dir: &Path, depth: usize, out: &mut Vec<DocMeta>) {
             collect(root, &path, depth + 1, out);
             continue;
         }
+        // 符号链接不索引：避免把知识库外的文件带进检索。
+        if !file_type.is_file() {
+            continue;
+        }
         let ext = path
             .extension()
             .and_then(|e| e.to_str())
@@ -118,7 +152,7 @@ fn collect(root: &Path, dir: &Path, depth: usize, out: &mut Vec<DocMeta>) {
             continue;
         };
         let size = meta.len();
-        if size == 0 || size > MAX_DOC_BYTES {
+        if ext != "pdf" && (size == 0 || size > MAX_DOC_BYTES) {
             continue;
         }
         let modified = meta
@@ -132,13 +166,25 @@ fn collect(root: &Path, dir: &Path, depth: usize, out: &mut Vec<DocMeta>) {
             .unwrap_or(&path)
             .to_string_lossy()
             .replace('\\', "/");
-        let title = index::title(&path, size, modified).unwrap_or_else(|| name.clone());
+        let (title, pdf) = if ext == "pdf" {
+            let (status, cached_title, note, indexed) = crate::pdf::kb_status(root, &path);
+            let title = cached_title
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| file_name.clone());
+            (title, Some(PdfInfo { status, note, indexed }))
+        } else {
+            (
+                index::title(&path, size, modified).unwrap_or_else(|| name.clone()),
+                None,
+            )
+        };
         out.push(DocMeta {
             name,
             title,
             path,
             size,
             modified,
+            pdf,
         });
     }
 }
@@ -161,6 +207,115 @@ fn title_of(path: &Path) -> Option<String> {
         }
     }
     None
+}
+
+/// PDF 在设置页的状态文案：失败与超限必须可见，不能静默消失。
+pub fn pdf_status_text(info: &PdfInfo) -> String {
+    use crate::pdf::Status;
+    let label = match info.status {
+        Status::Ok if info.indexed => "可检索",
+        Status::Ok => "待索引（首次检索时抽取）",
+        Status::Encrypted => "已加密，未索引",
+        Status::NoTextLayer => "疑似扫描件，未索引",
+        Status::FontMissing => "字体缺少映射，未索引",
+        Status::Corrupt => "文件损坏，未索引",
+        Status::Empty => "空文档，未索引",
+        Status::TooLarge => "超限未索引",
+        Status::Unsupported => "结构不支持，未索引",
+    };
+    match &info.note {
+        Some(note) if !note.trim().is_empty() => format!("{label}：{note}"),
+        _ => label.to_string(),
+    }
+}
+
+/// 设置页预热：对尚未抽取的 PDF 做一次有预算的抽取，让状态与标题可见。
+///
+/// 只在用户进入设置页时调用；提示词刷新与检索路径都不得触发批量解析。
+pub fn list_docs_warm() -> Vec<DocMeta> {
+    let root = knowledge_root();
+    let docs = list_docs_in(&root);
+    let start = Instant::now();
+    let mut done = 0usize;
+    for meta in docs
+        .iter()
+        .filter(|meta| meta.is_pdf() && meta.searchable())
+    {
+        if done >= WARM_MAX_DOCS || start.elapsed() > WARM_BUDGET {
+            break;
+        }
+        if meta.pdf.as_ref().is_some_and(|info| info.indexed) {
+            continue;
+        }
+        let _ = crate::pdf::kb_extract(&root, &meta.path);
+        done += 1;
+    }
+    if done == 0 {
+        docs
+    } else {
+        list_docs_in(&root)
+    }
+}
+
+/// 文档正文：文本类直接读文件，PDF 读抽取缓存（必要时抽取），统一限制 2 MiB。
+pub(super) fn doc_text(root: &Path, meta: &DocMeta) -> Result<String> {
+    let mut text = if meta.is_pdf() {
+        let extract = crate::pdf::kb_extract(root, &meta.path);
+        if extract.status != crate::pdf::Status::Ok {
+            return Err(anyhow::anyhow!(
+                "PDF 未索引：{}",
+                extract
+                    .warnings
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| extract.status.conclusion().to_string())
+            ));
+        }
+        extract.text
+    } else {
+        std::fs::read_to_string(&meta.path)
+            .with_context(|| format!("读取文档失败：{}", meta.path.display()))?
+    };
+    if meta.is_pdf() {
+        cap_pdf_text(&mut text);
+    }
+    Ok(text)
+}
+
+/// 单篇 PDF 参与索引与读取的文本上限（2 MiB），按字符边界截断。
+fn cap_pdf_text(text: &mut String) {
+    if text.len() <= MAX_PDF_TEXT_BYTES {
+        return;
+    }
+    let mut end = MAX_PDF_TEXT_BYTES;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    text.push_str("\n…（PDF 抽取文本超过 2 MiB，已截断用于索引）\n");
+}
+
+/// PDF 文本中 `[[page:N]]` 标记所在的行号（1 起），用于检索命中标注页码。
+fn page_map(text: &str) -> Vec<(usize, u32)> {
+    let mut out = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("[[page:") else {
+            continue;
+        };
+        let Some(number) = rest.strip_suffix("]]").and_then(|v| v.parse::<u32>().ok()) else {
+            continue;
+        };
+        out.push((index + 1, number));
+    }
+    out
+}
+
+fn page_at(map: &[(usize, u32)], line: usize) -> Option<u32> {
+    map.iter()
+        .rev()
+        .find(|(start, _)| *start <= line)
+        .map(|(_, page)| *page)
 }
 
 /// 当前配置下参与检索的文档；kb_docs 为空表示全部文档
@@ -260,7 +415,7 @@ pub fn invalidate_cache() {
 fn search_docs(root: &Path, docs: &[DocMeta], query: &str, limit: usize) -> String {
     if docs.is_empty() {
         return format!(
-            "知识库中没有可用文档：请把 .md/.txt 资料放入 {}，并在设置页开启知识库。",
+            "知识库中没有可用文档：请把 .md/.txt/.pdf 资料放入 {}，并在设置页开启知识库。",
             root.display()
         );
     }
@@ -271,12 +426,14 @@ fn search_docs(root: &Path, docs: &[DocMeta], query: &str, limit: usize) -> Stri
     if query_tokens.len() < MIN_OVERLAP {
         return "检索内容过短：请提供 2 个以上有效字符的关键词。".to_string();
     }
-    // (覆盖率, 命中数, 文档, 行号, 片段)
-    let mut hits: Vec<(f64, usize, String, usize, String)> = Vec::new();
-    for meta in docs {
+    // (覆盖率, 命中数, 文档, 行号, 页码, 片段)
+    let mut hits: Vec<(f64, usize, String, usize, Option<u32>, String)> = Vec::new();
+    for meta in docs.iter().filter(|meta| meta.searchable()) {
         let Some(index) = index::get(root, meta) else {
             continue;
         };
+        // PDF 命中需要标注页码；只在出现命中时才读一次抽取文本建映射。
+        let mut pages: Option<Vec<(usize, u32)>> = None;
         for (line_no, block, block_tokens) in index.iter() {
             let score = query_tokens.intersection(block_tokens).count();
             if score < MIN_OVERLAP {
@@ -286,7 +443,21 @@ fn search_docs(root: &Path, docs: &[DocMeta], query: &str, limit: usize) -> Stri
             if coverage < MIN_COVERAGE {
                 continue;
             }
-            hits.push((coverage, score, meta.name.clone(), *line_no, block.clone()));
+            let page = if meta.is_pdf() {
+                let map = pages
+                    .get_or_insert_with(|| doc_text(root, meta).map(|t| page_map(&t)).unwrap_or_default());
+                page_at(map, *line_no)
+            } else {
+                None
+            };
+            hits.push((
+                coverage,
+                score,
+                meta.name.clone(),
+                *line_no,
+                page,
+                block.clone(),
+            ));
         }
     }
     hits.sort_by(|a, b| {
@@ -300,7 +471,7 @@ fn search_docs(root: &Path, docs: &[DocMeta], query: &str, limit: usize) -> Stri
     let mut kept: Vec<HashSet<String>> = Vec::new();
     let mut out = String::new();
     let mut used = 0usize;
-    for (_, _, doc, line_no, snippet) in hits {
+    for (_, _, doc, line_no, page, snippet) in hits {
         // 每篇文档只保留最佳片段，避免同一文件占满结果
         if per_doc.contains(&doc) {
             continue;
@@ -313,7 +484,10 @@ fn search_docs(root: &Path, docs: &[DocMeta], query: &str, limit: usize) -> Stri
         {
             continue;
         }
-        let entry = format!("\n[{}，第 {} 行]\n{}\n", doc, line_no, snippet);
+        let entry = match page {
+            Some(page) => format!("\n[{doc}，第 {line_no} 行，第 {page} 页]\n{snippet}\n"),
+            None => format!("\n[{doc}，第 {line_no} 行]\n{snippet}\n"),
+        };
         if used + entry.chars().count() > MAX_RESULT_CHARS {
             break;
         }
@@ -349,8 +523,12 @@ fn read_doc_in(
         .into_iter()
         .find(|meta| meta.name == doc || meta.title == doc || stem_eq(&meta.name, doc))
         .with_context(|| format!("知识库中未找到文档：{doc}（可用 search_kb 查看来源）"))?;
-    let text = std::fs::read_to_string(&meta.path)
-        .with_context(|| format!("读取文档失败：{}", meta.path.display()))?;
+    let text = doc_text(root, &meta)?;
+    let pages = if meta.is_pdf() {
+        page_map(&text)
+    } else {
+        Vec::new()
+    };
     let lines: Vec<&str> = text.lines().collect();
     if lines.is_empty() {
         return Ok(format!("文档：{}\n（空文件）", meta.name));
@@ -388,13 +566,30 @@ fn read_doc_in(
         emitted += 1;
     }
     let next = start + emitted;
-    let mut out = format!(
-        "文档：{}（共 {} 行，返回第 {}-{} 行）\n",
-        meta.name,
-        lines.len(),
-        start + 1,
-        next
-    );
+    let mut out = if pages.is_empty() {
+        format!(
+            "文档：{}（共 {} 行，返回第 {}-{} 行）\n",
+            meta.name,
+            lines.len(),
+            start + 1,
+            next
+        )
+    } else {
+        let from = page_at(&pages, start + 1);
+        let to = page_at(&pages, next.max(start + 1));
+        let page_note = match (from, to) {
+            (Some(from), Some(to)) if from == to => format!("，第 {from} 页"),
+            (Some(from), Some(to)) => format!("，第 {from}-{to} 页"),
+            _ => String::new(),
+        };
+        format!(
+            "文档：{}（共 {} 行{page_note}，返回第 {}-{} 行；PDF 仅文本层）\n",
+            meta.name,
+            lines.len(),
+            start + 1,
+            next
+        )
+    };
     out.push_str(&body);
     if next < lines.len() {
         out.push_str(&format!(
@@ -638,5 +833,147 @@ mod tests {
         // 不允许通过相对路径越界读取
         assert!(read_doc_in(&root, &cfg, "../manual.md", 0, 10).is_err());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+    #[test]
+    fn pdf_documents_are_listed_indexed_searched_with_pages_and_readable() {
+        let root = setup("pdf-search");
+        std::fs::write(
+            root.join("manual.pdf"),
+            crate::pdf::tests::text_pdf(&[
+                "PDF manual residual tolerance defaults to 1e-4",
+                "second page boundary layer height notes",
+            ]),
+        )
+        .unwrap();
+        let docs = list_docs_in(&root);
+        assert_eq!(docs.len(), 1);
+        assert!(docs[0].is_pdf() && docs[0].searchable());
+        assert!(!docs[0].pdf.as_ref().unwrap().indexed, "列表不做解析");
+        let result = search_docs(&root, &docs, "residual tolerance", 5);
+        assert!(result.contains("manual.pdf"), "{result}");
+        assert!(result.contains("第 1 页"), "PDF 命中要标注页码：{result}");
+        // 抽取缓存写知识库根目录 .qagent-pdf/
+        assert!(root.join(".qagent-pdf").is_dir());
+        assert!(std::fs::read_dir(root.join(".qagent-pdf"))
+            .unwrap()
+            .flatten()
+            .any(|entry| entry.path().extension().is_some_and(|ext| ext == "txt")));
+        // 再次列表：已缓存、标题来自抽取文本首行
+        let docs = list_docs_in(&root);
+        assert!(docs[0].pdf.as_ref().unwrap().indexed);
+        assert!(docs[0].title.contains("PDF manual"), "{}", docs[0].title);
+        let cfg = Config::default();
+        let read = read_doc_in(&root, &cfg, "manual.pdf", 0, 40).unwrap();
+        assert!(read.contains("PDF 仅文本层"), "{read}");
+        assert!(read.contains("第 1-2 页"), "{read}");
+        // 续读：读取后半部分仍有内容
+        let tail = read_doc_in(&root, &cfg, "manual.pdf", 2, 40).unwrap();
+        assert!(tail.contains("boundary layer"), "{tail}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_and_oversized_pdfs_are_visible_but_not_searchable() {
+        let root = setup("pdf-fail");
+        std::fs::write(root.join("plain.md"), "# 正常文档\n残差收敛阈值 1e-4\n").unwrap();
+        std::fs::write(root.join("locked.pdf"), crate::pdf::tests::encrypted_pdf()).unwrap();
+        std::fs::write(root.join("garbled.pdf"), crate::pdf::tests::font_missing_pdf()).unwrap();
+        let huge = root.join("huge.pdf");
+        let file = std::fs::File::create(&huge).unwrap();
+        file.set_len(crate::pdf::MAX_FILE_BYTES + 1).unwrap();
+        drop(file);
+        // 预热（设置页行为）：对未缓存的 PDF 做一次有预算抽取。
+        for name in ["locked.pdf", "garbled.pdf"] {
+            let _ = crate::pdf::kb_extract(&root, &root.join(name));
+        }
+        let docs = list_docs_in(&root);
+        assert_eq!(docs.len(), 4, "失败与超限 PDF 仍要出现在列表");
+        let failed: Vec<_> = docs.iter().filter(|meta| meta.is_pdf()).collect();
+        assert_eq!(failed.len(), 3);
+        for meta in &failed {
+            assert!(!meta.searchable(), "{} 不应参与检索", meta.name);
+            assert!(
+                meta.pdf.as_ref().unwrap().note.is_some(),
+                "{} 必须有可见原因",
+                meta.name
+            );
+        }
+        let cfg = Config::default();
+        let enabled = enabled_docs(&root, &cfg);
+        let result = search_docs(&root, &enabled, "残差收敛阈值", 5);
+        assert!(result.contains("plain.md"), "单篇 PDF 失败不影响其他文档：{result}");
+        assert!(!result.contains("locked.pdf"));
+        let error = read_doc_in(&root, &cfg, "locked.pdf", 0, 10).unwrap_err();
+        assert!(error.to_string().contains("未索引"), "{error}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn pdf_reindexes_after_source_change_and_skips_symlinks() {
+        let root = setup("pdf-reindex");
+        let path = root.join("case.pdf");
+        std::fs::write(&path, crate::pdf::tests::text_pdf(&["alphaunique geometry note"])).unwrap();
+        let cfg = Config::default();
+        let first = search_docs(&root, &enabled_docs(&root, &cfg), "alphaunique geometry", 5);
+        assert!(first.contains("case.pdf"), "{first}");
+        // 内容未变时重复检索必须命中缓存，不重写抽取文件。
+        let cache_dir = root.join(".qagent-pdf");
+        let mut cached: Vec<(PathBuf, std::time::SystemTime)> = std::fs::read_dir(&cache_dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| {
+                let path = entry.path();
+                let time = path.metadata().unwrap().modified().unwrap();
+                (path, time)
+            })
+            .collect();
+        cached.sort();
+        assert!(!cached.is_empty());
+        let again = search_docs(&root, &enabled_docs(&root, &cfg), "alphaunique geometry", 5);
+        assert!(again.contains("case.pdf"), "{again}");
+        let mut after: Vec<(PathBuf, std::time::SystemTime)> = std::fs::read_dir(&cache_dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| {
+                let path = entry.path();
+                let time = path.metadata().unwrap().modified().unwrap();
+                (path, time)
+            })
+            .collect();
+        after.sort();
+        assert_eq!(cached, after, "同一内容重复检索不得重新抽取或重写缓存");
+        std::fs::write(&path, crate::pdf::tests::text_pdf(&["betadifferent mesh note"])).unwrap();
+        let docs = list_docs_in(&root);
+        let second = search_docs(&root, &docs, "betadifferent", 5);
+        assert!(second.contains("case.pdf"), "源变化后应重新抽取并命中：{second}");
+        let stale = search_docs(&root, &docs, "alphaunique", 5);
+        assert!(!stale.contains("case.pdf"), "旧内容不应继续命中：{stale}");
+        // 符号链接不参与索引（平台不支持时跳过）。
+        #[cfg(unix)]
+        {
+            let link = root.join("linked.pdf");
+            if std::os::unix::fs::symlink(&path, &link).is_ok() {
+                let names: Vec<String> = list_docs_in(&root)
+                    .into_iter()
+                    .map(|meta| meta.name)
+                    .collect();
+                assert!(!names.iter().any(|name| name == "linked.pdf"), "{names:?}");
+                std::fs::remove_file(link).unwrap();
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn pdf_index_text_is_capped_at_two_mib() {
+        let mut text = "边界层参数说明\n".repeat(400_000);
+        assert!(text.len() > MAX_PDF_TEXT_BYTES);
+        cap_pdf_text(&mut text);
+        assert!(text.len() <= MAX_PDF_TEXT_BYTES + 128);
+        assert!(text.ends_with("已截断用于索引）\n"));
+        assert!(text.is_char_boundary(text.len()));
+        let mut small = "短文本".to_string();
+        cap_pdf_text(&mut small);
+        assert_eq!(small, "短文本");
     }
 }
