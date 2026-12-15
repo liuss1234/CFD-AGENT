@@ -112,7 +112,11 @@ pub fn list_docs() -> Vec<DocMeta> {
 }
 
 /// 轻量列表：不计算 PDF 抽取状态（不读缓存、不哈希源文件），
-/// 供检索与提示词路径使用；PDF 状态按「可检索」处理，实际失败在抽取时给出。
+/// 供启动、检索与提示词路径使用；PDF 状态按「可检索」处理，实际失败在抽取时给出。
+pub fn list_docs_light() -> Vec<DocMeta> {
+    list_docs_in(&knowledge_root())
+}
+
 fn list_docs_in(root: &Path) -> Vec<DocMeta> {
     list_docs_meta(root, false)
 }
@@ -124,12 +128,21 @@ fn list_docs_in_with_status(root: &Path) -> Vec<DocMeta> {
 
 fn list_docs_meta(root: &Path, with_status: bool) -> Vec<DocMeta> {
     let mut out = Vec::new();
-    collect(root, root, 0, &mut out, with_status);
+    // 每帧只建一次缓存索引：避免对每篇 PDF 重复扫描 `.qagent-pdf/`。
+    let cache = with_status.then(|| crate::pdf::KbCache::load(root));
+    collect(root, root, 0, &mut out, with_status, cache.as_ref());
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
 }
 
-fn collect(root: &Path, dir: &Path, depth: usize, out: &mut Vec<DocMeta>, with_status: bool) {
+fn collect(
+    root: &Path,
+    dir: &Path,
+    depth: usize,
+    out: &mut Vec<DocMeta>,
+    with_status: bool,
+    cache: Option<&crate::pdf::KbCache>,
+) {
     if depth > MAX_SCAN_DEPTH {
         return;
     }
@@ -146,7 +159,7 @@ fn collect(root: &Path, dir: &Path, depth: usize, out: &mut Vec<DocMeta>, with_s
             continue;
         };
         if file_type.is_dir() {
-            collect(root, &path, depth + 1, out, with_status);
+            collect(root, &path, depth + 1, out, with_status, cache);
             continue;
         }
         // 符号链接不索引：避免把知识库外的文件带进检索。
@@ -180,8 +193,8 @@ fn collect(root: &Path, dir: &Path, depth: usize, out: &mut Vec<DocMeta>, with_s
             .to_string_lossy()
             .replace('\\', "/");
         let (title, pdf) = if ext == "pdf" {
-            let (status, cached_title, note, indexed, truncated) = if with_status {
-                crate::pdf::kb_status(root, &path)
+            let (status, cached_title, note, indexed, truncated) = if let Some(cache) = cache {
+                crate::pdf::kb_status_with(cache, &path)
             } else {
                 (crate::pdf::Status::Ok, None, None, false, false)
             };
