@@ -304,6 +304,22 @@ fn decode_text(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// 文本实际覆盖到第几页：按页标记最大值，没有标记时为 0。
+fn covered_pages(text: &str) -> u32 {
+    text.lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            trimmed
+                .strip_prefix("[[page:")?
+                .strip_suffix("]]")?
+                .trim()
+                .parse()
+                .ok()
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 /// 抽取文本首个非空行（跳过页标记），用作没有元数据标题时的文档名。
 fn first_text_line(text: &str) -> Option<String> {
     for line in text.lines() {
@@ -617,10 +633,18 @@ pub(crate) fn tool(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
             if extract.status != Status::Ok {
                 return Ok(render(&extract, &name, 0, extract.text.len(), max_bytes, None));
             }
+            let covered = covered_pages(&extract.text).max(1);
             ensure!(
-                page_start <= extract.pages.max(1),
-                "page_start={page_start} 超出总页数（共 {} 页）",
-                extract.pages
+                page_start <= covered,
+                if extract.truncated {
+                    format!(
+                        "page_start={page_start} 超出已抽取范围（文档共 {} 页，但文本在 {} MiB 处截断，只覆盖到第 {covered} 页；可用 offset_bytes 续读到文本末尾）",
+                        extract.pages,
+                        MAX_TEXT_BYTES / 1048576
+                    )
+                } else {
+                    format!("page_start={page_start} 超出总页数（共 {} 页）", extract.pages)
+                }
             );
             let end_page = page_start.saturating_add(page_count);
             let start = page_offset(&extract.text, page_start).unwrap_or(0);
@@ -628,7 +652,7 @@ pub(crate) fn tool(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
                 Some(end) => {
                     // 只渲染 [start, end) 范围内的内容：临时裁剪后再渲染。
                     // 页范围只限制本次渲染窗口；游标仍按全文绝对偏移返回。
-                    let last = (page_start + page_count - 1).min(extract.pages);
+                    let last = (page_start + page_count - 1).min(covered);
                     return Ok(render(
                         &extract,
                         &name,
@@ -722,32 +746,60 @@ pub(crate) fn kb_extract(root: &Path, path: &Path) -> Extract {
 /// 不用大小/修改时间做有效期判定：同尺寸替换或时间戳精度不足都会读到旧文本。
 /// 只读取元数据文件，不解析 PDF。
 pub(crate) fn kb_cached(root: &Path, path: &Path) -> Option<Meta> {
+    kb_cached_with(&KbCache::load(root), path)
+}
+
+fn kb_cached_with(cache: &KbCache, path: &Path) -> Option<Meta> {
     let (digest, _) = digest_and_encrypt(path).ok()?;
-    for entry in std::fs::read_dir(root.join(".qagent-pdf")).ok()?.flatten() {
-        if !entry
-            .path()
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
-        {
-            continue;
+    cache.find(path, &digest).cloned()
+}
+
+/// 知识库 PDF 缓存索引：一次读取 `.qagent-pdf/` 下全部元数据。
+pub(crate) struct KbCache {
+    metas: Vec<Meta>,
+}
+
+impl KbCache {
+    pub(crate) fn load(root: &Path) -> Self {
+        let mut metas = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(root.join(".qagent-pdf")) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+                {
+                    continue;
+                }
+                if let Some(meta) = load_meta(&path) {
+                    metas.push(meta);
+                }
+            }
         }
-        let Some(meta) = load_meta(&entry.path()) else {
-            continue;
-        };
-        if meta.extractor == EXTRACTOR_VERSION
-            && meta.sha256 == digest
-            && Path::new(&meta.source) == path
-        {
-            return Some(meta);
-        }
+        Self { metas }
     }
-    None
+
+    fn find(&self, path: &Path, digest: &str) -> Option<&Meta> {
+        self.metas.iter().find(|meta| {
+            meta.extractor == EXTRACTOR_VERSION
+                && meta.sha256 == digest
+                && Path::new(&meta.source) == path
+        })
+    }
 }
 
 /// 知识库状态：只用缓存与文件大小判定，供列表展示；未抽取过的不做解析。
 /// 返回（状态、缓存标题、失败原因、是否已有抽取缓存）。
 pub(crate) fn kb_status(
     root: &Path,
+    path: &Path,
+) -> (Status, Option<String>, Option<String>, bool, bool) {
+    kb_status_with(&KbCache::load(root), path)
+}
+
+/// 带缓存索引的版本：列表场景只扫描一次 `.qagent-pdf/`，避免逐篇重复读目录。
+pub(crate) fn kb_status_with(
+    cache: &KbCache,
     path: &Path,
 ) -> (Status, Option<String>, Option<String>, bool, bool) {
     let size = path.metadata().map(|meta| meta.len()).unwrap_or(0);
@@ -764,7 +816,7 @@ pub(crate) fn kb_status(
             false,
         );
     }
-    if let Some(meta) = kb_cached(root, path) {
+    if let Some(meta) = kb_cached_with(cache, path) {
         let status = Status::parse(&meta.status);
         let reason = if status == Status::Ok {
             None
@@ -935,6 +987,14 @@ pub(crate) mod tests {
         assert!(result.text.contains("page two beta"));
         assert!(result.text.find("[[page:1]]") < result.text.find("[[page:2]]"));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 页范围标注以「文本实际覆盖到的页」为准，截断后不会把范围标到未抽取的页。
+    #[test]
+    fn covered_pages_uses_the_last_page_marker() {
+        assert_eq!(covered_pages("[[page:1]]\na\n[[page:3]]\nc\n"), 3);
+        assert_eq!(covered_pages("没有页标记的纯文本"), 0);
+        assert_eq!(covered_pages("[[page:7]]\n"), 7);
     }
 
     #[test]
