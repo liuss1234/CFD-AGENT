@@ -17,6 +17,7 @@ use theme::{apply_style, setup_fonts};
 mod chat;
 mod history;
 mod experience_ui;
+mod jobs;
 use experience_ui::ExperienceDialog;
 use history::{HistoryAction, HistoryJob};
 mod queue;
@@ -320,6 +321,14 @@ pub struct App {
     case_dir: Option<PathBuf>,
     output_viewer: crate::markdown::Viewer,
     result_files: Vec<PathBuf>,
+    /// 结果页「求解任务」面板：只读列表与刷新状态
+    jobs: Vec<crate::solver_job::JobRow>,
+    jobs_unreadable: usize,
+    jobs_refreshed: Option<Instant>,
+    /// 本次进入结果页后的刷新次数（用于验证离开页面不再自动刷新）
+    jobs_refresh_count: usize,
+    jobs_error: Option<String>,
+    jobs_expanded: Option<String>,
     /// 连接结果常驻设置页，避免浮层消失后找不到失败原因。
     connection_result: Option<Result<String, String>>,
     /// 结果校验运行时的导入测试结果（后台线程执行，避免阻塞界面）
@@ -434,6 +443,12 @@ impl App {
             case_dir: None,
             output_viewer: crate::markdown::Viewer::default(),
             result_files: Vec::new(),
+            jobs: Vec::new(),
+            jobs_unreadable: 0,
+            jobs_refreshed: None,
+            jobs_refresh_count: 0,
+            jobs_error: None,
+            jobs_expanded: None,
             connection_result: None,
             runtime_test_rx: None,
             runtime_test_result: None,
@@ -1283,6 +1298,9 @@ impl eframe::App for App {
                         });
                 }
                 View::Results => {
+                    if self.prev_view != View::Results {
+                        self.refresh_jobs(true);
+                    }
                     egui::Frame::NONE
                         .inner_margin(Margin::symmetric(16, 8))
                         .show(ui, |ui| self.results_ui(ui));
