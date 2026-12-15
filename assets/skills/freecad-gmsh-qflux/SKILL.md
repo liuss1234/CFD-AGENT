@@ -2,7 +2,7 @@
 name: freecad-gmsh-qflux
 description: "使用 FreeCAD/OCC 与 Gmsh 完成 CFD 几何清理、流体域及旋转区建立、分区网格和米制导出，并在本机 QFlux 验证全部网格区、边界名称与工程回读。用于 CAD 到 QFlux 的前处理、Gmsh 导入兼容和分区丢失问题；附七叶风扇可复现示例，不包含 CFD 求解或气动设计优化。"
 metadata:
-  version: "1.2.5"
+  version: "1.2.6"
 ---
 
 # FreeCAD → Gmsh → QFlux CFD 前处理
