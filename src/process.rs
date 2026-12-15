@@ -134,6 +134,15 @@ pub(crate) fn pid_image_name(pid: u32) -> Option<String> {
 
 #[cfg(target_os = "linux")]
 pub(crate) fn pid_image_name(pid: u32) -> Option<String> {
+    // 优先读 exe 链接：comm 只有 15 字符，长文件名会被截断而误判为「无法确认身份」。
+    if let Ok(target) = std::fs::read_link(format!("/proc/{pid}/exe")) {
+        if let Some(name) = target.file_name() {
+            let name = name.to_string_lossy().trim().to_ascii_lowercase();
+            if !name.is_empty() {
+                return Some(name);
+            }
+        }
+    }
     let text = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
     let name = text.trim();
     (!name.is_empty()).then(|| name.to_ascii_lowercase())
