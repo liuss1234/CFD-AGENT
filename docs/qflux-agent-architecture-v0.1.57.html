@@ -1,0 +1,1317 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QFLUX Agent 功能清单与软件架构（源码版 v0.1.57）</title>
+<style>
+  :root{
+    --ink:#0f172a; --muted:#475569; --faint:#64748b; --line:#dbe3ee;
+    --bg:#f6f8fc; --card:#ffffff; --blue:#0369a1; --teal:#0f766e;
+    --amber:#b45309; --purple:#6d28d9; --red:#b91c1c;
+    --shadow:0 10px 30px rgba(15,23,42,.07);
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0; background:var(--bg); color:var(--ink);
+    font-family:"Microsoft YaHei","PingFang SC","Noto Sans SC","Segoe UI",sans-serif;
+    font-size:14.5px; line-height:1.72;
+  }
+  a{color:var(--blue); text-decoration:none; border-bottom:1px solid rgba(3,105,161,.25)}
+  a:hover{border-bottom-color:var(--blue)}
+  code{font-family:"Cascadia Mono","JetBrains Mono",Consolas,monospace; font-size:.9em;
+    background:#eef3f9; border:1px solid #e2e8f0; border-radius:5px; padding:1px 5px}
+  .hero{
+    padding:44px 28px 30px; color:#eaf3ff;
+    background:
+      radial-gradient(900px 280px at 12% -10%, rgba(56,189,248,.28), transparent 65%),
+      radial-gradient(700px 260px at 92% 0%, rgba(52,211,153,.16), transparent 60%),
+      linear-gradient(135deg,#0b1220 0%,#111c31 58%,#0e2436 100%);
+  }
+  .hero-inner{max-width:1280px;margin:0 auto}
+  .eyebrow{font-size:11.5px;letter-spacing:.18em;text-transform:uppercase;color:#7dd3fc;font-weight:700}
+  h1{font-size:32px;line-height:1.28;margin:12px 0 10px;letter-spacing:-.01em}
+  .lede{max-width:920px;color:#bed2e8;margin:0 0 18px}
+  .meta{display:flex;flex-wrap:wrap;gap:8px 18px;color:#94a9c4;font-size:12.5px}
+  .meta b{color:#e2eefc;font-weight:600}
+  .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:24px;max-width:1120px}
+  .kpi{background:rgba(255,255,255,.07);border:1px solid rgba(148,163,184,.22);border-radius:12px;padding:12px 14px}
+  .kpi strong{display:block;font-size:22px;color:#fff;line-height:1.25}
+  .kpi span{font-size:11.5px;color:#9fb6d1}
+  nav.toc{
+    position:sticky;top:0;z-index:20;background:rgba(246,248,252,.94);
+    backdrop-filter:blur(10px);border-bottom:1px solid var(--line);
+  }
+  nav.toc .inner{max-width:1280px;margin:0 auto;padding:10px 20px;display:flex;gap:8px;flex-wrap:wrap}
+  nav.toc a{font-size:12.5px;color:#334155;border:1px solid var(--line);background:#fff;
+    border-radius:999px;padding:4px 12px;border-bottom:1px solid var(--line)}
+  nav.toc a:hover{border-color:#93c5fd;color:var(--blue)}
+  main{max-width:1280px;margin:0 auto;padding:26px 20px 60px}
+  section{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:26px 28px;margin:20px 0;box-shadow:var(--shadow)}
+  h2{font-size:23px;margin:0 0 6px;letter-spacing:-.01em}
+  h2 .num{color:var(--blue);font-weight:800;margin-right:8px}
+  h3{font-size:16.5px;margin:26px 0 10px;padding-left:10px;border-left:4px solid #7dd3fc}
+  h4{font-size:14.5px;margin:18px 0 8px}
+  p{margin:8px 0}
+  .sub{color:var(--muted);font-size:13px;margin:0 0 14px}
+  .callout{border:1px solid #bfdbfe;background:#eff6ff;border-radius:12px;padding:14px 16px;margin:14px 0;color:#1e3a5f}
+  .callout.warn{border-color:#fde68a;background:#fffbeb;color:#78350f}
+  .callout.ok{border-color:#a7f3d0;background:#ecfdf5;color:#065f46}
+  .callout b{font-weight:700}
+  .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;margin:12px 0}
+  .card{border:1px solid var(--line);border-radius:12px;padding:14px 16px;background:#fbfdff}
+  .card h4{margin:0 0 6px;font-size:14px}
+  .card p{margin:4px 0;color:var(--muted);font-size:13px}
+  table{width:100%;border-collapse:separate;border-spacing:0;margin:10px 0 6px;font-size:13.2px}
+  th,td{padding:10px 11px;border-bottom:1px solid #e6edf6;vertical-align:top;text-align:left}
+  th{background:#f1f6fc;color:#1e3a5f;font-size:12px;letter-spacing:.03em;position:sticky;top:52px;z-index:2}
+  tbody tr:nth-child(even) td{background:#fbfdff}
+  tbody tr:hover td{background:#f3f9ff}
+  td.id{width:58px;white-space:nowrap}
+  .chip-id{display:inline-block;min-width:40px;text-align:center;background:#0b6ea8;color:#fff;border-radius:999px;padding:2px 8px;font-size:11px;font-weight:700;letter-spacing:.02em}
+  .fn{font-weight:700;color:#0f2a43}
+  td.src{width:29%;font-size:12px;line-height:1.62;color:#52657d}
+  th:nth-child(2),td:nth-child(2){width:148px}
+  td.src a{display:inline-block;border-bottom:none;color:#28648f}
+  td.src a:hover{text-decoration:underline}
+  .scope{color:var(--muted);font-size:12.5px}
+  .diagram-wrap{overflow:auto;border:1px solid var(--line);border-radius:14px;background:#fbfdff;padding:10px;margin:14px 0}
+  .diagram-wrap svg{display:block;min-width:1500px;width:100%;height:auto}
+  .legend{display:flex;flex-wrap:wrap;gap:10px 20px;font-size:12.5px;color:var(--muted);margin-top:10px}
+  .legend i{display:inline-block;width:26px;height:0;border-top:2px solid #64748b;vertical-align:middle;margin-right:6px}
+  .legend i.dash{border-top-style:dashed}
+  .legend i.gate{border-top-color:#b45309}
+  .legend .sw{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px;border:1px solid #cbd5e1}
+  pre.flow{background:#0f172a;color:#dbeafe;border-radius:12px;padding:16px 18px;overflow:auto;font-size:12.2px;line-height:1.65;border:1px solid #1e293b}
+  pre.flow b{color:#7dd3fc;font-weight:600}
+  .tag{display:inline-block;font-size:11px;font-weight:700;border-radius:999px;padding:1px 8px;margin-right:6px;border:1px solid}
+  .tag.conf{color:#065f46;background:#ecfdf5;border-color:#a7f3d0}
+  .tag.todo{color:#92400e;background:#fffbeb;border-color:#fde68a}
+  .tag.no{color:#991b1b;background:#fef2f2;border-color:#fecaca}
+  ul.clean{margin:8px 0;padding-left:22px}
+  ul.clean li{margin:5px 0}
+  footer{max-width:1280px;margin:0 auto 40px;padding:0 20px;color:var(--faint);font-size:12px}
+  @media (max-width:900px){
+    h1{font-size:25px} section{padding:20px} th{position:static}
+    td.src{width:36%}
+  }
+  @media print{
+    body{background:#fff} nav.toc{display:none} section{box-shadow:none;break-inside:avoid}
+    .hero{background:#0b1220 !important;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  }
+</style>
+</head>
+<body>
+<header class="hero">
+  <div class="hero-inner">
+    <div class="eyebrow">CFD-AGENT · QFLUX Agent · 源码梳理</div>
+    <h1>QFLUX Agent 功能清单与软件架构</h1>
+    <p class="lede">
+      基于关联仓库当前源码（<b>v0.1.57</b>，提交 <code>5eacff1</code>）整理。软件是 Rust + egui/eframe 的桌面悬浮窗智能体，
+      用自然语言驱动 FreeCAD 建模 → Gmsh 划网格 → QFLUX 求解 → 后处理。本材料只覆盖<b>编排层</b>：
+      提示词、工具调用、工作流阶段校验、外部程序探测与命令行组装、UI、MCP 客户端、配置与凭证、测试桩。
+    </p>
+    <div class="meta">
+      <span>源码基准：<b>Cargo.toml 0.1.57</b></span>
+      <span>源码规模：<b>85 个 .rs 文件 / 约 36.5k 行（含测试）</b></span>
+      <span>内置工具：<b>20 个</b></span>
+      <span>工作流：<b>4 个对外环节 / 11 条阶段声明</b></span>
+      <span>界面：<b>4 个视图</b></span>
+      <span>测试桩：<b>8 个 MCP 工具</b></span>
+    </div>
+    <div class="kpis">
+      <div class="kpi"><strong>20</strong><span>内置工具定义（tools::defs）</span></div>
+      <div class="kpi"><strong>11</strong><span>builtin.json 阶段配置</span></div>
+      <div class="kpi"><strong>4</strong><span>几何 / 网格 / 求解 / 后处理</span></div>
+      <div class="kpi"><strong>2</strong><span>LLM 后端：OpenAI 兼容 / Ollama</span></div>
+      <div class="kpi"><strong>8</strong><span>harness 交互巡检工具</span></div>
+    </div>
+  </div>
+</header>
+
+<nav class="toc">
+  <div class="inner">
+    <a href="#overview">阅读说明</a>
+    <a href="#features">1 功能清单</a>
+    <a href="#architecture">2 架构图</a>
+    <a href="#flows">3 关键调用链</a>
+    <a href="#boundaries">4 边界与待确认</a>
+  </div>
+</nav>
+
+<main>
+<section id="overview">
+  <h2><span class="num">0</span>阅读说明与结论</h2>
+  <p class="sub">先给结论，再给细节；所有判断均以仓库当前源码为准，不把 README 中的历史描述当作已实现能力。</p>
+  <div class="callout ok">
+    <b>结论：</b>当前版本是一套“编排壳 + 外部工具适配器”。它不实现 CAD、网格或 CFD 算法，而是把自然语言请求拆成受控工具调用，
+    通过 FreeCAD/Gmsh/QFLUX 的命令行或 MCP 宿主执行，并用产物哈希、独立回读与残差核验决定阶段是否真正完成。
+  </div>
+  <div class="grid2">
+    <div class="card">
+      <h4>结构性事实</h4>
+      <p>· UI 与 Agent 分属两个线程，通过 <code>AgentCmd</code>/<code>AgentEv</code> mpsc 通道通信。</p>
+      <p>· <code>qflux_execute</code> 与 <code>mcp__*</code> 在 Agent 内直通宿主，不经过 <code>tools</code> 的普通 dispatch。</p>
+      <p>· 工作流是声明式的：阶段、工具白名单、产物 glob、前置条件写在 <code>builtin.json</code>。</p>
+      <p>· 宿主控制工具在几何/网格阶段既不下发，也会在调用入口被硬门禁拒绝。</p>
+    </div>
+    <div class="card">
+      <h4>本次梳理口径</h4>
+      <p>· 功能编号 F01–F57，与第 2 节架构图节点内的 Fxx 标号一一对应。</p>
+      <p>· 源码位置写到文件与起始行；行号基于当前工作区源码，后续改动可能偏移。</p>
+      <p>· “已确认”指源码可定位；“待确认”只列文档与代码不一致或仓库边界外事项。</p>
+      <p>· 未运行真实 CFD 求解；真实求解结论需由测试工程师在目标机器验收。</p>
+    </div>
+  </div>
+  <div class="callout warn">
+    <b>文档口径提醒：</b><code>MODULE_MAP.md</code> 标注的是 v0.1.47，README 第 6 节仍写“12 个工具”，
+    与当前 v0.1.57 源码（20 个工具、新增 <code>qflux_job</code>/<code>qflux_validate</code>/<code>qflux_verify</code> 等）不一致。
+    本材料以 <code>src/</code> 实际代码为准。
+  </div>
+</section>
+
+<section id="features">
+  <h2><span class="num">1</span>软件功能清单</h2>
+  <p class="sub">按“入口 → 界面 → 编排 → 模型接入 → 工具 → 工作流验收 → MCP/外部程序 → 支撑 → 测试桩”分组。每条给出作用与源码位置。</p>
+
+  <h3>1.1 入口与启动（F01–F04）</h3>
+  <table>
+    <thead><tr><th>ID</th><th>功能</th><th>作用与当前实现</th><th>源码位置</th></tr></thead>
+    <tbody>
+      <tr>
+        <td class="id"><span class="chip-id">F01</span></td>
+        <td><span class="fn">启动与多入口分发</span></td>
+        <td>先识别 <code>--qflux-worker</code>、<code>--version</code>、<code>--fake-mcp</code>、<code>--preview-job</code>、<code>--check-config</code>，其余进入 GUI；GUI 路径完成配置装配、自动探测、技能释放、知识库目录创建与启动提示后调用 <code>eframe::run_native</code>。不启动模型/CFD/MCP 的 <code>--check-config</code> 只输出配置状态。</td>
+        <td class="src"><a href="../src/main.rs">src/main.rs:54-107</a><br><a href="../src/main.rs">src/main.rs:176-209</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F02</span></td>
+        <td><span class="fn">配置装配与自动探测</span></td>
+        <td><code>Config::load_or_default</code> 读取配置；<code>mcp::autodetect</code> 登记 QFLUX 安装目录下的 <code>qflux-mcp.exe</code>；<code>adapters::autodetect_config</code> 探测 FreeCAD/Gmsh/QFLUX/Python；<code>skill::bootstrap_bundled</code> 释放内嵌技能；<code>drift_warnings</code> 只提示不改配置。</td>
+        <td class="src"><a href="../src/main.rs">src/main.rs:84-107</a><br><a href="../src/main.rs">src/main.rs:156-175</a><br><a href="../src/config.rs">src/config.rs:503</a><br><a href="../src/mcp.rs">src/mcp.rs:39</a><br><a href="../src/adapters.rs">src/adapters.rs:1396</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F03</span></td>
+        <td><span class="fn">无边框悬浮窗与图标</span></td>
+        <td>窗口默认 560×780、最小 440×600，无系统装饰、可缩放、默认置顶，标题“仿真助手”；图标优先读取内嵌 PNG，解码失败时回退为程序绘制的圆底图标。</td>
+        <td class="src"><a href="../src/main.rs">src/main.rs:176-209</a><br><a href="../src/ui.rs">src/ui.rs:51-67</a><br><a href="../src/media.rs">src/media.rs:25-54</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F04</span></td>
+        <td><span class="fn">验收入口与离线入口</span></td>
+        <td><code>--check-config</code> 输出配置路径、Key 是否存在、provider 与告警；<code>--preview-job</code> 执行原生窗口作业；<code>--qflux-worker</code> 作为离线 QSolver 监督进程；<code>--version</code> 打印版本。</td>
+        <td class="src"><a href="../src/main.rs">src/main.rs:55-101</a><br><a href="../src/preview.rs">src/preview.rs:144</a><br><a href="../src/solver_job.rs">src/solver_job.rs:336</a></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>1.2 界面层（F05–F10）</h3>
+  <table>
+    <thead><tr><th>ID</th><th>功能</th><th>作用与当前实现</th><th>源码位置</th></tr></thead>
+    <tbody>
+      <tr>
+        <td class="id"><span class="chip-id">F05</span></td>
+        <td><span class="fn">四视图与无边框外壳</span></td>
+        <td>对话 / 历史案例 / 结果文件 / 设置四个视图；标题栏承担拖动、收起、置顶、最小化、关闭；折叠态为 300×58；阶段条展示四环节完成情况，并区分“处于该环节”与“已通过验收”。</td>
+        <td class="src"><a href="../src/ui.rs">src/ui.rs:178-191</a><br><a href="../src/ui.rs">src/ui.rs:243-371</a><br><a href="../src/ui/shell.rs">src/ui/shell.rs:41-204</a><br><a href="../src/ui/shell.rs">src/ui/shell.rs:257</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F06</span></td>
+        <td><span class="fn">对话页与执行反馈</span></td>
+        <td>用户/助手气泡、流式增量、工具卡片与日志折叠、执行计划卡、阶段条、运行中“正在处理/停止”、附件缩略图、输入框自适应高度；发送使用 <code>Ctrl+Enter</code>，停止会取消模型请求与本地工具并等待确认。</td>
+        <td class="src"><a href="../src/ui/chat.rs">src/ui/chat.rs:9</a><br><a href="../src/ui/chat.rs">src/ui/chat.rs:202-215</a><br><a href="../src/ui/chat.rs">src/ui/chat.rs:1429</a><br><a href="../src/ui/chat.rs">src/ui/chat.rs:1501</a><br><a href="../src/ui.rs">src/ui.rs:573-874</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F07</span></td>
+        <td><span class="fn">设置页</span></td>
+        <td>“模型 · 工具 · 扩展”三块：模型后端/Base URL/Key/模型、连接测试与获取模型列表；几何/网格工具与参数模板、QFLUX 路径与命令、核数、环境脚本、结果校验 Python 与自动探测/导入测试；技能、MCP、知识库三个扩展页签。草稿保存/取消，跨页签保留。</td>
+        <td class="src"><a href="../src/ui/settings.rs">src/ui/settings.rs:9</a><br><a href="../src/ui/settings.rs">src/ui/settings.rs:311</a><br><a href="../src/ui/settings.rs">src/ui/settings.rs:560-615</a><br><a href="../src/ui/settings.rs">src/ui/settings.rs:834-845</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F08</span></td>
+        <td><span class="fn">历史案例与结果文件页</span></td>
+        <td>扫描工作目录下的案例，支持回看会话、恢复到当前上下文、归档/恢复/删除；结果页直接列出当前案例 <code>04_results</code> 文件（最多 200 个），可刷新与预览。</td>
+        <td class="src"><a href="../src/ui/chat.rs">src/ui/chat.rs:579</a><br><a href="../src/ui/chat.rs">src/ui/chat.rs:1141</a><br><a href="../src/ui/chat.rs">src/ui/chat.rs:1219</a><br><a href="../src/case_history.rs">src/case_history.rs:268</a><br><a href="../src/case_history.rs">src/case_history.rs:287</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F09</span></td>
+        <td><span class="fn">消息队列与立即插入</span></td>
+        <td>运行中可继续提交消息，最多 32 条；可编辑、删除、上移；点 ↪ 或 <code>Shift+Enter</code> 中断当前操作并优先处理；队列绑定案例，失败/停止后暂停，需手动继续。</td>
+        <td class="src"><a href="../src/ui/queue.rs">src/ui/queue.rs:4</a><br><a href="../src/ui/queue.rs">src/ui/queue.rs:38</a><br><a href="../src/ui/queue.rs">src/ui/queue.rs:58</a><br><a href="../src/ui/queue.rs">src/ui/queue.rs:103</a><br><a href="../src/ui/queue.rs">src/ui/queue.rs:132</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F10</span></td>
+        <td><span class="fn">主题、控件、Markdown 与预览</span></td>
+        <td>深色与 QFLUX 亮色两套色板、字体与全局样式；通用按钮/卡片/开关/页签/导航控件；Markdown 标题、表格、代码块、图片与文件链接渲染；本地图片缩略/放大、文本与 CSV 预览；输入润色后台任务。</td>
+        <td class="src"><a href="../src/ui/theme.rs">src/ui/theme.rs:12</a><br><a href="../src/ui/theme.rs">src/ui/theme.rs:124</a><br><a href="../src/ui/widgets.rs">src/ui/widgets.rs:87</a><br><a href="../src/markdown.rs">src/markdown.rs:185</a><br><a href="../src/ui/polish.rs">src/ui/polish.rs:80</a></td>
+      </tr>
+    </tbody>
+  </table>
+  <h3>1.3 编排层（F11–F17）</h3>
+  <table>
+    <thead><tr><th>ID</th><th>功能</th><th>作用与当前实现</th><th>源码位置</th></tr></thead>
+    <tbody>
+      <tr>
+        <td class="id"><span class="chip-id">F11</span></td>
+        <td><span class="fn">Agent 独立线程与双向通道</span></td>
+        <td>UI 通过 <code>AgentCmd</code> 发送用户消息、配置、恢复、历史管理、诊断、经验草稿；Agent 通过 <code>AgentEv</code> 回传流式文本、工具开始/结束、阶段、用量、耗时、计划、错误与队列状态。MCP 启动放在 Agent 线程，避免卡住界面。</td>
+        <td class="src"><a href="../src/agent.rs">src/agent.rs:50-135</a><br><a href="../src/agent.rs">src/agent.rs:154-193</a><br><a href="../src/agent.rs">src/agent.rs:233-350</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F12</span></td>
+        <td><span class="fn">单轮主循环 turn</span></td>
+        <td>循环“模型 → 工具 → 模型”直到模型给出最终文本；支持用户取消、HTTP 流取消、工具 panic 隔离、工具调用 300 轮安全上限、每轮结束写入会话与耗时账本，并在真实仿真操作后生成经验候选。</td>
+        <td class="src"><a href="../src/agent/turn.rs">src/agent/turn.rs:6</a><br><a href="../src/agent/turn.rs">src/agent/turn.rs:67-178</a><br><a href="../src/agent/turn.rs">src/agent/turn.rs:724-736</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F13</span></td>
+        <td><span class="fn">工具调度与宿主旁路</span></td>
+        <td>普通工具走 <code>tools::execute</code>；以 <code>mcp__</code> 开头的调用在 Agent 内直通 MCP 客户端，<code>qflux_execute</code> 被映射为 <code>mcp__qflux-mcp__run_qfx_python</code>。执行前剥离仅用于界面展示的 <code>purpose</code>，执行后统一清洗控制字符并限制工具输出为 8 KB。</td>
+        <td class="src"><a href="../src/agent/turn.rs">src/agent/turn.rs:266-268</a><br><a href="../src/agent/turn.rs">src/agent/turn.rs:387-560</a><br><a href="../src/tools/mod.rs">src/tools/mod.rs:295-438</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F14</span></td>
+        <td><span class="fn">宿主准入门禁与重连</span></td>
+        <td>以“网格已完成 / 已进入求解计算 / 03_project 存在真实 .qfx 或 .memory 工程”为放行证据；几何/网格阶段不下发宿主控制工具，调用入口也会拒绝并写入拒绝证据。求解启动前还有 GUI 求解准入门禁；已绑定窗口掉线时按配置自动拉起并改绑，不静默切到其他窗口。</td>
+        <td class="src"><a href="../src/agent.rs">src/agent.rs:370-397</a><br><a href="../src/agent/host.rs">src/agent/host.rs:4-20</a><br><a href="../src/agent/host.rs">src/agent/host.rs:548-620</a><br><a href="../src/workflow_config.rs">src/workflow_config.rs:567-591</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F15</span></td>
+        <td><span class="fn">失败熔断与工具冻结</span></td>
+        <td>按“工具 + 有效阶段 + 错误签名”累计失败；达到阈值后冻结该工具（宿主管理操作 2 次，其余 3 次），同批宿主操作直接收紧；成功一次即清零该工具本阶段计数，避免偶发失败长期累积。</td>
+        <td class="src"><a href="../src/agent/turn.rs">src/agent/turn.rs:202-233</a><br><a href="../src/agent/turn.rs">src/agent/turn.rs:585-604</a><br><a href="../src/agent/tools_ui.rs">src/agent/tools_ui.rs:150</a><br><a href="../src/agent/tools_ui.rs">src/agent/tools_ui.rs:229</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F16</span></td>
+        <td><span class="fn">上下文裁剪、附件与会话恢复</span></td>
+        <td>按约 40k token 预算与 60 条消息上限裁剪早期历史，保留系统提示与最近消息，裁剪落点避开 tool 结果；历史图片只保留最近一条；附件按类型归入四个交付目录；恢复案例时回填状态与会话并做复用判定。</td>
+        <td class="src"><a href="../src/agent/context.rs">src/agent/context.rs:99</a><br><a href="../src/agent/context.rs">src/agent/context.rs:224-253</a><br><a href="../src/agent/recovery.rs">src/agent/recovery.rs:4</a><br><a href="../src/agent/turn.rs">src/agent/turn.rs:39-56</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F17</span></td>
+        <td><span class="fn">计时账本与用量统计</span></td>
+        <td>每轮记录模型等待/生成、工具、宿主等待、产物校验等分段耗时与工具调用次数，写入 <code>00_agent/timing.jsonl</code>；不写 Key、提示词全文、回答全文与案例绝对路径。界面展示 token 用量与上下文字符数。</td>
+        <td class="src"><a href="../src/telemetry.rs">src/telemetry.rs:1-188</a><br><a href="../src/agent/turn.rs">src/agent/turn.rs:14-17</a><br><a href="../src/agent/turn.rs">src/agent/turn.rs:95-161</a><br><a href="../src/agent/turn.rs">src/agent/turn.rs:788-793</a></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>1.4 LLM 接入与提示词（F18–F22）</h3>
+  <table>
+    <thead><tr><th>ID</th><th>功能</th><th>作用与当前实现</th><th>源码位置</th></tr></thead>
+    <tbody>
+      <tr>
+        <td class="id"><span class="chip-id">F18</span></td>
+        <td><span class="fn">统一 LLM 客户端与后端分发</span></td>
+        <td><code>Msg</code>/<code>ToolCall</code>/<code>ToolDef</code>/<code>Usage</code> 统一消息与工具定义；<code>chat_with_cancel</code> 按 provider 分发到 OpenAI 兼容或 Ollama；提供连接测试与错误截断。</td>
+        <td class="src"><a href="../src/llm/mod.rs">src/llm/mod.rs:20-155</a><br><a href="../src/llm/mod.rs">src/llm/mod.rs:158</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F19</span></td>
+        <td><span class="fn">OpenAI 兼容接口</span></td>
+        <td>SSE 流式读取，文本增量实时回调；工具调用增量在结束时按 index 合并；解析并归一化 usage（未缓存输入/输出/缓存命中）；支持 <code>GET /models</code> 拉取模型列表。</td>
+        <td class="src"><a href="../src/llm/openai.rs">src/llm/openai.rs:40</a><br><a href="../src/llm/openai.rs">src/llm/openai.rs:98</a><br><a href="../src/llm/openai.rs">src/llm/openai.rs:275-325</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F20</span></td>
+        <td><span class="fn">Ollama 本地后端</span></td>
+        <td>原生 <code>/api/chat</code> 流式与工具调用适配；设置连接超时、首包超时与整体超时，兼容本地模型较长预填充。</td>
+        <td class="src"><a href="../src/llm/ollama.rs">src/llm/ollama.rs:18</a><br><a href="../src/llm/ollama.rs">src/llm/ollama.rs:112-161</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F21</span></td>
+        <td><span class="fn">可取消 HTTP 传输</span></td>
+        <td>以 80ms 轮询取消标记，取消时释放请求/响应；旧请求不能再发布文本或工具调用；单行上限 8 MB，避免异常响应撑爆内存。</td>
+        <td class="src"><a href="../src/llm/transport.rs">src/llm/transport.rs:15-66</a><br><a href="../src/llm/mod.rs">src/llm/mod.rs:144-155</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F22</span></td>
+        <td><span class="fn">系统提示词装配与扩展注入</span></td>
+        <td>稳定段 <code>stable</code> 只依赖配置（角色、QFLUX 流程知识、实时/离线模式、用户附加要求、技能正文、技能速查卡、知识库说明）；动态段 <code>context</code> 拼在本轮用户消息前（环境摘要、工作流状态、复用判定、磁盘产物摘要、最近步骤），保证系统消息字节稳定以命中前缀缓存。</td>
+        <td class="src"><a href="../src/prompt.rs">src/prompt.rs:104</a><br><a href="../src/prompt.rs">src/prompt.rs:186</a><br><a href="../src/skill.rs">src/skill.rs:528</a><br><a href="../src/kb.rs">src/kb.rs:413</a><br><a href="../src/experience.rs">src/experience.rs:426</a></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>1.5 工具层（F23–F31）</h3>
+  <table>
+    <thead><tr><th>ID</th><th>功能</th><th>作用与当前实现</th><th>源码位置</th></tr></thead>
+    <tbody>
+      <tr>
+        <td class="id"><span class="chip-id">F23</span></td>
+        <td><span class="fn">工具注册表与统一入口</span></td>
+        <td><code>defs()</code> 返回 20 个工具 JSON Schema；统一附加 <code>additionalProperties:false</code> 与 <code>purpose</code> 参数；知识库关闭时裁剪 <code>search_kb</code>/<code>read_kb</code>；<code>execute_configured</code> 负责 outcome 初始化、阶段校验、持久化与渲染。</td>
+        <td class="src"><a href="../src/tools/mod.rs">src/tools/mod.rs:42-293</a><br><a href="../src/tools/mod.rs">src/tools/mod.rs:295-331</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F24</span></td>
+        <td><span class="fn">配置、状态、案例与文件工具</span></td>
+        <td><code>configure</code> 修改几何/网格/QFLUX/核数/模型等字段；<code>get_state</code> 汇总配置、进度、文件与最近输出；<code>create_case</code> 建时间前缀目录、同名复用；<code>write_file</code>/<code>write_files</code>/<code>read_file</code>/<code>list_files</code>/<code>get_output</code> 在案例边界内读写，支持分段/尾部读取与 8 KB 输出预算。</td>
+        <td class="src"><a href="../src/tools/files.rs">src/tools/files.rs:74</a><br><a href="../src/tools/files.rs">src/tools/files.rs:201</a><br><a href="../src/tools/files.rs">src/tools/files.rs:324</a><br><a href="../src/tools/files.rs">src/tools/files.rs:396-582</a><br><a href="../src/tools/common/paths.rs">src/tools/common/paths.rs</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F25</span></td>
+        <td><span class="fn">几何与网格工具</span></td>
+        <td><code>run_geometry</code> 按模板调用 FreeCAD/自定义工具，归集 STEP/BREP/IGES/STL 等产物；<code>run_mesh</code> 按模板调用 Gmsh/自定义工具，默认 3D、2D 显式传 <code>dimension=2</code>，输出默认 <code>02_mesh/mesh.msh</code>。</td>
+        <td class="src"><a href="../src/tools/geometry.rs">src/tools/geometry.rs:88</a><br><a href="../src/tools/mesh.rs">src/tools/mesh.rs:10</a><br><a href="../src/adapters.rs">src/adapters.rs:136</a><br><a href="../src/adapters.rs">src/adapters.rs:176</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F26</span></td>
+        <td><span class="fn">QFLUX 后台阶段工具 qflux_run</span></td>
+        <td>支持 <code>preprocess</code>/<code>partition</code>/<code>solve</code>/<code>recombine</code>；MPI 留空或核数 1 时走串行链路并跳过 partition/recombine；求解后检查残差与末场；实时模式开启时入口直接拒绝 <code>qflux_run</code>。</td>
+        <td class="src"><a href="../src/tools/solver.rs">src/tools/solver.rs:109</a><br><a href="../src/tools/solver/validation.rs">src/tools/solver/validation.rs:18</a><br><a href="../src/tools/solver/validation.rs">src/tools/solver/validation.rs:589</a><br><a href="../src/tools/mod.rs">src/tools/mod.rs:377-383</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F27</span></td>
+        <td><span class="fn">QFLUX 回读与核验工具</span></td>
+        <td><code>qflux_validate</code> 用随程序内嵌的验收脚本独立回读 QFX/CGNS/MSH，核验区域、边界、单元数与尺寸；<code>qflux_verify</code> 只读检查运行目录、核心 CASE、残差、数据产物与末场，通过后回填 <code>solve_done</code>，不启动进程。</td>
+        <td class="src"><a href="../src/tools/solver.rs">src/tools/solver.rs:350</a><br><a href="../src/tools/solver.rs">src/tools/solver.rs:522</a><br><a href="../src/validation.rs">src/validation.rs:94-106</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F28</span></td>
+        <td><span class="fn">QFLUX GUI 实时执行 qflux_execute</span></td>
+        <td>在已绑定 QFLUX GUI 宿主中执行 Python，<code>code</code>/<code>script</code> 二选一；通过 <code>operation_id</code> 与 <code>op-*.json</code> 记录避免重复发送；长操作超时跟随求解设置；宿主未连接时失败且不回退独立进程。</td>
+        <td class="src"><a href="../src/agent/turn.rs">src/agent/turn.rs:387-540</a><br><a href="../src/agent/gui_job.rs">src/agent/gui_job.rs:1-60</a><br><a href="../src/tools/solver.rs">src/tools/solver.rs:481-493</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F29</span></td>
+        <td><span class="fn">离线 QSolver 任务 qflux_job</span></td>
+        <td><code>start/status/wait/monitors/verify</code> 五个动作；每个案例一个监督进程，任务目录在 <code>03_project/qflux_runs/job-&lt;id&gt;</code>；查询只读，wait 可分段，完整记录仍须另行核验收敛与物理量。</td>
+        <td class="src"><a href="../src/solver_job.rs">src/solver_job.rs:105-210</a><br><a href="../src/solver_job.rs">src/solver_job.rs:336</a><br><a href="../src/tools/mod.rs">src/tools/mod.rs:193-200</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F30</span></td>
+        <td><span class="fn">通用命令与进程控制</span></td>
+        <td><code>run_command</code> 仅允许配置中的几何/网格/QFLUX/MCP 程序、Python 等解释器与额外白名单；拦截 shell 内建与危险命令；支持超时与取消；<code>stop_process</code> 结束当前进程树。</td>
+        <td class="src"><a href="../src/tools/commands.rs">src/tools/commands.rs:177</a><br><a href="../src/tools/commands.rs">src/tools/commands.rs:251</a><br><a href="../src/tools/commands.rs">src/tools/commands.rs:281-316</a><br><a href="../src/process.rs">src/process.rs:61-131</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F31</span></td>
+        <td><span class="fn">知识库工具与计划工具</span></td>
+        <td><code>search_kb</code>/<code>read_kb</code> 仅在知识库总开关开启时下发并在入口二次校验；<code>update_plan</code> 是纯界面动作，不进入工具执行与日志，只刷新计划卡。</td>
+        <td class="src"><a href="../src/tools/knowledge.rs">src/tools/knowledge.rs:10</a><br><a href="../src/kb.rs">src/kb.rs:191-336</a><br><a href="../src/agent/turn.rs">src/agent/turn.rs:240-265</a></td>
+      </tr>
+    </tbody>
+  </table>
+  <h3>1.6 工作流状态机与阶段验收（F32–F41）</h3>
+  <table>
+    <thead><tr><th>ID</th><th>功能</th><th>作用与当前实现</th><th>源码位置</th></tr></thead>
+    <tbody>
+      <tr>
+        <td class="id"><span class="chip-id">F32</span></td>
+        <td><span class="fn">四环节状态机</span></td>
+        <td>内部阶段含 Idle/Geometry/Mesh/Preprocess/Partition/Solve/Post/Done/Failed，对外统一显示“几何建模 / 网格划分 / 求解计算 / 后处理”；前处理、分区、求解、合并都归入“求解计算”。记录步骤、最近输出 500 行、最近失败阶段与错误摘要、案例复用判定。</td>
+        <td class="src"><a href="../src/workflow.rs">src/workflow.rs:12-199</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F33</span></td>
+        <td><span class="fn">声明式内置工作流</span></td>
+        <td><code>builtin.json</code> 定义 11 条阶段：几何、网格、前处理、分区串行/并行、求解串行/并行、合并串行/并行、独立回读、后处理。每条声明工具白名单、输出 glob 与产物类型、前置条件、开始/成功/失败的状态转移、是否要求新产物与回读。</td>
+        <td class="src"><a href="../src/workflow_config.rs">src/workflow_config.rs:18-179</a><br><a href="../src/workflow_config/builtin.json">src/workflow_config/builtin.json:1-731</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F34</span></td>
+        <td><span class="fn">prepare 前置条件与输入解析</span></td>
+        <td>按工具名、operation、串行/并行匹配唯一阶段；解析脚本/网格输入/core_case/QFX；校验 glob 必须是案例内相对路径；前置产物必须存在且与历史成功记录/结构化结果的 SHA256 一致；必要时调用独立回读；隔离上次失败尝试实际生成且未被外部修改的产物。</td>
+        <td class="src"><a href="../src/workflow_config.rs">src/workflow_config.rs:305-417</a><br><a href="../src/workflow_config.rs">src/workflow_config.rs:181-233</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F35</span></td>
+        <td><span class="fn">finish 产物验收与阶段提交</span></td>
+        <td>收集阶段声明的产物并计算哈希、大小、时间戳与新鲜度；按 <code>require_outputs</code>/<code>fresh_outputs</code>/<code>require_verified</code> 判定成功；不满足则把工具结果置失败并执行 invalid 转移；每次尝试写入 <code>00_agent/workflow/attempts/&lt;run_id&gt;.json</code>。</td>
+        <td class="src"><a href="../src/workflow_config.rs">src/workflow_config.rs:431-468</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F36</span></td>
+        <td><span class="fn">阶段推断与后处理识别</span></td>
+        <td>通用命令按程序名/参数/目录特征推断几何、网格、求解或结果；MCP 工具与普通脚本共用后处理识别；只允许阶段向前推进，重跑前序不会把阶段条退回去；后处理完成必须基于成功的真实产物，不能靠出图伪造 <code>solve_done</code>。</td>
+        <td class="src"><a href="../src/workflow_config.rs">src/workflow_config.rs:492-557</a><br><a href="../src/workflow_config/post.rs">src/workflow_config/post.rs:9-139</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F37</span></td>
+        <td><span class="fn">结构化工具结果 ToolOutcome</span></td>
+        <td>记录阶段、run_id、状态、输入、产物（路径/类型/哈希/大小/是否新生成/是否回读）、进程退出信息与证据；仅几何、网格、qflux_run、qflux_validate 记录；结果写入 <code>00_agent/runs/&lt;run_id&gt;/stages/&lt;stage&gt;/result.json</code>，模型仍只接收文本。</td>
+        <td class="src"><a href="../src/tools/outcome.rs">src/tools/outcome.rs:14-196</a><br><a href="../src/tools/mod.rs">src/tools/mod.rs:303-331</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F38</span></td>
+        <td><span class="fn">运行目录隔离与结果归档</span></td>
+        <td>每次前处理在 <code>03_project/qflux_runs/&lt;ID&gt;</code> 保存源 QFX 副本与哈希、独立 core/case/data；<code>active_run.json</code> 指向当前运行；结果按版本归档到 <code>04_results/runs/&lt;ID&gt;</code>，<code>latest.json</code> 记录最新位置、哈希与来源，旧结果保留。</td>
+        <td class="src"><a href="../src/run_store.rs">src/run_store.rs:33-107</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F39</span></td>
+        <td><span class="fn">产物独立校验</span></td>
+        <td>只调度外部读取器：几何用 FreeCAD 回读 STEP/STL 等，网格用 Gmsh Python API 检查维度、单元、坐标、命名、尺寸与质量，场用与 qfxPyApi ABI 匹配的 Python 读取末场；输出 JSON 报告，包含输入哈希与真实结构信息；本模块不实现算法、不修复产物。</td>
+        <td class="src"><a href="../src/validation.rs">src/validation.rs:23-270</a><br><a href="../src/validators/geometry.py">src/validators/geometry.py</a><br><a href="../src/validators/mesh.py">src/validators/mesh.py</a><br><a href="../src/validators/field.py">src/validators/field.py</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F40</span></td>
+        <td><span class="fn">案例复用判定与验收指纹</span></td>
+        <td>打开历史案例时对比输入、工具版本与产物指纹，给出“可复用 / 需要重验 / 必须重算”；只把哈希与结论写入 <code>case_state.json</code> 的 <code>reuse</code> 段，并注入提示词与 <code>get_state</code>；每次工具执行前后做 checkpoint。</td>
+        <td class="src"><a href="../src/reuse.rs">src/reuse.rs:179-237</a><br><a href="../src/reuse.rs">src/reuse.rs:320</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F41</span></td>
+        <td><span class="fn">案例会话与状态落盘</span></td>
+        <td>每个案例的 <code>00_agent/</code> 下维护 <code>session.jsonl</code>（逐条追加对话与工具时间线）、<code>case_state.json</code>（规则提取的工作流状态）、<code>summary.md</code>（按环节与每轮结束写进展摘要）；历史列表直接扫描案例目录。</td>
+        <td class="src"><a href="../src/store.rs">src/store.rs:17-23</a><br><a href="../src/store.rs">src/store.rs:76-143</a><br><a href="../src/store.rs">src/store.rs:290-445</a></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>1.7 MCP 与外部程序（F42–F46）</h3>
+  <table>
+    <thead><tr><th>ID</th><th>功能</th><th>作用与当前实现</th><th>源码位置</th></tr></thead>
+    <tbody>
+      <tr>
+        <td class="id"><span class="chip-id">F42</span></td>
+        <td><span class="fn">MCP 客户端</span></td>
+        <td>每个启用的服务器启动一个 stdio 子进程；<code>initialize</code> → <code>notifications/initialized</code> → <code>tools/list</code> 握手；工具统一暴露为 <code>mcp__{server}__{tool}</code>；请求按 id 等待，默认 60 秒，控制类可加长，支持取消通知与宽限收尾、断线重连；自动发现 QFLUX 安装目录下的 <code>qflux-mcp.exe</code>。</td>
+        <td class="src"><a href="../src/mcp.rs">src/mcp.rs:39-71</a><br><a href="../src/mcp.rs">src/mcp.rs:90-158</a><br><a href="../src/mcp.rs">src/mcp.rs:207-287</a><br><a href="../src/mcp.rs">src/mcp.rs:439-552</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F43</span></td>
+        <td><span class="fn">MCP 资产与图片落盘</span></td>
+        <td>解析 <code>tools/call</code> 的 text/image/resource_link 内容；图片按 MIME 解码为真实文件（最多 8 张、28 MB base64 上限），不覆盖已有文件，并在回答中生成 Markdown 链接；当前案例存到 <code>04_results/mcp-images</code>，无案例时存到工作目录 <code>_previews</code>。</td>
+        <td class="src"><a href="../src/mcp.rs">src/mcp.rs:370-416</a><br><a href="../src/mcp.rs">src/mcp.rs:582-616</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F44</span></td>
+        <td><span class="fn">外部程序适配与命令组装</span></td>
+        <td>把“几何工具 / 网格软件 / QFLUX 阶段”翻译为命令行：参数模板占位符 <code>{exe}</code>、<code>{script}</code>、<code>{input}</code>、<code>{output}</code>、<code>{case_dir}</code> 替换后按引号解析为 argv（默认模板自带引号，含空格路径需在模板中加引号）；QFLUX 串行/并行命令组装、core 内存文件解析、安装目录可执行文件定位、环境脚本包装（cmd/bash）、Python ABI 探测与运行时匹配。</td>
+        <td class="src"><a href="../src/adapters.rs">src/adapters.rs:37-133</a><br><a href="../src/adapters.rs">src/adapters.rs:136-336</a><br><a href="../src/adapters.rs">src/adapters.rs:369-460</a><br><a href="../src/adapters.rs">src/adapters.rs:716-1176</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F45</span></td>
+        <td><span class="fn">子进程执行器</span></td>
+        <td>stdout/stderr 合并流式回调、UTF-8/GBK 编码容错、墙钟超时、可取消并结束整棵进程树、输出截断、Windows 不弹黑框；返回退出码与输出，供工具判断成败。</td>
+        <td class="src"><a href="../src/process.rs">src/process.rs:61-131</a><br><a href="../src/process.rs">src/process.rs:346-374</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F46</span></td>
+        <td><span class="fn">原生过程窗口</span></td>
+        <td>可选的 FreeCAD/Gmsh GUI 执行：独立工作进程运行 <code>preview/freecad.py</code> 或 <code>preview/gmsh.py</code>，显示真实阶段日志与窗口，结束后窗口可保留；产物仍走原有独立校验；自定义参数模板未适配时明确拒绝。</td>
+        <td class="src"><a href="../src/preview.rs">src/preview.rs:45-144</a><br><a href="../src/preview/freecad.py">src/preview/freecad.py</a><br><a href="../src/preview/gmsh.py">src/preview/gmsh.py</a></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>1.8 支撑与持久化（F47–F53）</h3>
+  <table>
+    <thead><tr><th>ID</th><th>功能</th><th>作用与当前实现</th><th>源码位置</th></tr></thead>
+    <tbody>
+      <tr>
+        <td class="id"><span class="chip-id">F47</span></td>
+        <td><span class="fn">配置持久化与漂移告警</span></td>
+        <td>配置覆盖 LLM、几何、网格、QFLUX、工作目录、执行范围、置顶、主题、技能、MCP、额外程序、命令超时、知识库；<code>load_or_default</code> 损坏时回退并提示；保存只合并内存中实际修改的字段；<code>summary</code> 对 Key 脱敏；<code>drift_warnings</code> 只提示不自动改配置。</td>
+        <td class="src"><a href="../src/config.rs">src/config.rs:342-430</a><br><a href="../src/config.rs">src/config.rs:503-556</a><br><a href="../src/config.rs">src/config.rs:744-816</a><br><a href="../src/config.rs">src/config.rs:938</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F48</span></td>
+        <td><span class="fn">凭证安全存储</span></td>
+        <td>Windows 下 API Key 存当前账户的系统凭据管理器，固定命名空间 <code>QFluxAgent/api-key/v1</code>，按接口地址区分条目，使用 <code>CRED_PERSIST_LOCAL_MACHINE</code> 不漫游；配置序列化跳过 Key；既不在日志/摘要输出，也不降级为明文保存。Linux 当前仍走配置文件持久化。</td>
+        <td class="src"><a href="../src/credentials.rs">src/credentials.rs:14-129</a><br><a href="../src/config.rs">src/config.rs:94-96</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F49</span></td>
+        <td><span class="fn">历史案例归档与删除</span></td>
+        <td>归档只更新工作目录的 <code>.agent-history.json</code>，不移动案例文件；删除只允许已识别的直接子案例，拒绝工作目录本身、外部/嵌套路径、链接与联接目录；删除被占用时保留“删除未完成”入口可重试。</td>
+        <td class="src"><a href="../src/case_history.rs">src/case_history.rs:14-150</a><br><a href="../src/case_history.rs">src/case_history.rs:268-310</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F50</span></td>
+        <td><span class="fn">技能（Skill）管理</span></td>
+        <td>技能目录 <code>%APPDATA%\QFluxAgent\skills\&lt;name&gt;</code>；支持 GitHub 仓库安装（含多技能仓库 <code>#子路径</code>）、删除、升级合并；启用清单存 <code>enabled_skills</code>；技能正文与速查卡注入系统提示词，正文有长度上限。</td>
+        <td class="src"><a href="../src/skill.rs">src/skill.rs:29-46</a><br><a href="../src/skill.rs">src/skill.rs:209-276</a><br><a href="../src/skill.rs">src/skill.rs:376-528</a><br><a href="../src/builtin_skill.rs">src/builtin_skill.rs</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F51</span></td>
+        <td><span class="fn">本地知识库</span></td>
+        <td>目录 <code>%APPDATA%\QFluxAgent\knowledge</code>；递归扫描 .md/.markdown/.txt，跳过隐藏与超大文件；字符二元组打分检索，不引入向量库；仅总开关开启时注入说明并下发工具；可只启用部分文档。</td>
+        <td class="src"><a href="../src/kb.rs">src/kb.rs:1-67</a><br><a href="../src/kb.rs">src/kb.rs:191-336</a><br><a href="../src/kb/index.rs">src/kb/index.rs</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F52</span></td>
+        <td><span class="fn">任务经验与 Skill 经验</span></td>
+        <td>记录真实仿真动作的观察证据；任务结束只提供“是否整理为经验”的提示，不自动调模型写 Skill；用户确认后由模型生成草稿，用户审阅保存；经验按软件文件标识与任务特征检索，最多 3 条、1800 字注入；敏感信息脱敏。</td>
+        <td class="src"><a href="../src/experience.rs">src/experience.rs:96-128</a><br><a href="../src/experience.rs">src/experience.rs:181-192</a><br><a href="../src/experience.rs">src/experience.rs:389-426</a><br><a href="../src/ui/experience_ui.rs">src/ui/experience_ui.rs</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F53</span></td>
+        <td><span class="fn">本机诊断、媒体与资源</span></td>
+        <td>用户发起的本机诊断复用进程超时，检查 Python/外部工具但不触发仿真；媒体模块提供无依赖 Base64、图片 Data URI、附件类型判断、内嵌 Logo/用户头像纹理；Markdown 资源加载与图片解码。</td>
+        <td class="src"><a href="../src/diagnostics.rs">src/diagnostics.rs:40-119</a><br><a href="../src/media.rs">src/media.rs:16-126</a><br><a href="../src/markdown/assets.rs">src/markdown/assets.rs</a></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>1.9 测试桩（F54–F57）</h3>
+  <table>
+    <thead><tr><th>ID</th><th>功能</th><th>作用与当前实现</th><th>源码位置</th></tr></thead>
+    <tbody>
+      <tr>
+        <td class="id"><span class="chip-id">F54</span></td>
+        <td><span class="fn">测试桩接线与隔离</span></td>
+        <td>仅显式 <code>--test-harness</code> 开启；<code>--profile ui</code> 使用 Mock LLM + 假宿主 + 临时工作区，<code>--profile e2e</code> 使用真实配置/宿主/求解；<code>--hidden</code> 只做状态树巡检，<code>--scenario</code> 控制回放，<code>--allow-destructive</code> 放行停止/删除控件；测试桩配置不写回用户配置。</td>
+        <td class="src"><a href="../src/main.rs">src/main.rs:108-155</a><br><a href="../src/harness/mod.rs">src/harness/mod.rs:128-151</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F55</span></td>
+        <td><span class="fn">语义 ID、事件注入、状态树与截图</span></td>
+        <td>控件显式注册 <code>h:&lt;页面&gt;.&lt;区块&gt;.&lt;控件&gt;</code> 语义 ID；事件在 <code>raw_input_hook</code> 写入 RawInput，保证指针/滚轮/键盘状态与真实输入一致；每帧收集状态树并检测重复 ID；支持点击、滚轮、输入、按键、缩放、等待与截图；破坏性控件默认拒绝。</td>
+        <td class="src"><a href="../src/harness/mod.rs">src/harness/mod.rs:157-201</a><br><a href="../src/harness/mod.rs">src/harness/mod.rs:307-363</a><br><a href="../src/harness/mod.rs">src/harness/mod.rs:432-633</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F56</span></td>
+        <td><span class="fn">测试桩 stdio MCP 服务</span></td>
+        <td>JSON-RPC 2.0、换行分隔，只做握手、列出 8 个 harness 工具、把调用转给 UI 线程并回执；20 秒超时；日志写 stderr，stdout 专供协议。</td>
+        <td class="src"><a href="../src/harness/mcp.rs">src/harness/mcp.rs:14-168</a></td>
+      </tr>
+      <tr>
+        <td class="id"><span class="chip-id">F57</span></td>
+        <td><span class="fn">Mock LLM 与假宿主</span></td>
+        <td>进程内监听 127.0.0.1 随机端口，按固定脚本回放文本或一次工具调用；假宿主 <code>--fake-mcp</code> 作为独立进程由 App 的 MCP 客户端按普通 MCP 服务拉起，用于无真实模型/CFD 的 UI 回归。</td>
+        <td class="src"><a href="../src/harness/mock.rs">src/harness/mock.rs:14-236</a><br><a href="../src/main.rs">src/main.rs:69-72</a></td>
+      </tr>
+    </tbody>
+  </table>
+  <h2 id="architecture"><span class="num">2</span>软件架构图</h2>
+  <p class="sub">节点内的 Fxx 与第 1 节功能清单一一对应。实线为调用/数据流，虚线为配置、持久化或测试桩注入；琥珀色边框表示门禁/验收相关模块。</p>
+  <div class="diagram-wrap">
+    <svg viewBox="0 0 1720 1300" role="img" aria-label="QFLUX Agent 分层架构图" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0,0 L10,5 L0,10 z" fill="#64748b"/>
+        </marker>
+        <marker id="ar-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0,0 L10,5 L0,10 z" fill="#0369a1"/>
+        </marker>
+        <marker id="ar-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0,0 L10,5 L0,10 z" fill="#b45309"/>
+        </marker>
+        <style>
+          .bg{fill:#f8fafc}
+          .band{stroke-width:1;rx:14}
+          .band-a{fill:#eef6ff;stroke:#bfdbfe}
+          .band-b{fill:#eefbf6;stroke:#a7f3d0}
+          .band-c{fill:#fff8e8;stroke:#fde68a}
+          .band-d{fill:#f4f0ff;stroke:#ddd6fe}
+          .band-e{fill:#eef4ff;stroke:#c7d2fe}
+          .band-f{fill:#fdf1f1;stroke:#fecaca}
+          .band-s{fill:#f1f5f9;stroke:#cbd5e1}
+          .labelbox{stroke-width:1}
+          .band-title{font-size:13px;font-weight:700;fill:#1e293b;text-anchor:middle}
+          .band-sub{font-size:10.5px;fill:#64748b;text-anchor:middle}
+          .node rect.box{fill:#ffffff;stroke:#cbd5e1;stroke-width:1.15}
+          .node rect.gate{stroke:#d97706;stroke-width:1.6}
+          .node rect.dash{stroke:#94a3b8;stroke-dasharray:5 4}
+          .node text.t{font-size:13px;font-weight:700;fill:#0f172a}
+          .node text.d{font-size:11.2px;fill:#475569}
+          .node text.g{font-size:11.2px;fill:#92400e}
+          .chip rect{fill:#0b6ea8}
+          .chip.amber rect{fill:#b45309}
+          .chip text{fill:#ffffff;font-size:9.8px;font-weight:700;text-anchor:middle}
+          .flow{stroke:#64748b;stroke-width:1.35;fill:none}
+          .flow-blue{stroke:#0369a1;stroke-width:1.5;fill:none}
+          .flow-dash{stroke:#94a3b8;stroke-width:1.25;fill:none;stroke-dasharray:5 4}
+          .flow-gate{stroke:#b45309;stroke-width:1.6;fill:none}
+          .note{font-size:10.5px;fill:#64748b}
+          .note-b{font-size:10.5px;fill:#0369a1;font-weight:600}
+          .group{fill:none;stroke:#94a3b8;stroke-width:1.1;stroke-dasharray:6 4}
+          .sg-title{font-size:12px;font-weight:700;fill:#334155}
+        </style>
+      </defs>
+
+      <rect class="bg" x="0" y="0" width="1720" height="1300"/>
+      <text x="24" y="34" style="font-size:16px;font-weight:700;fill:#0f172a">QFLUX Agent 运行时分层与调用关系</text>
+      <text x="24" y="52" style="font-size:11.5px;fill:#64748b">源码基准 v0.1.57 · Fxx 对应第 1 节功能清单 · 只覆盖编排层</text>
+
+      <!-- 分层底色 -->
+      <rect class="band band-a" x="128" y="64" width="1244" height="104" rx="14"/>
+      <rect class="band band-b" x="128" y="180" width="1244" height="180" rx="14"/>
+      <rect class="band band-c" x="128" y="372" width="1244" height="230" rx="14"/>
+      <rect class="band band-d" x="128" y="614" width="1244" height="142" rx="14"/>
+      <rect class="band band-e" x="128" y="768" width="1244" height="250" rx="14"/>
+      <rect class="band band-f" x="128" y="1040" width="1244" height="196" rx="14"/>
+      <rect class="band band-s" x="1392" y="64" width="304" height="1172" rx="14"/>
+
+      <!-- 左侧层名 -->
+      <rect class="labelbox band-a" x="24" y="64" width="92" height="104" rx="10"/>
+      <text class="band-title" x="70" y="108">入口层</text><text class="band-sub" x="70" y="126">main.rs</text>
+      <rect class="labelbox band-b" x="24" y="180" width="92" height="180" rx="10"/>
+      <text class="band-title" x="70" y="262">界面层</text><text class="band-sub" x="70" y="280">ui/</text>
+      <rect class="labelbox band-c" x="24" y="372" width="92" height="230" rx="10"/>
+      <text class="band-title" x="70" y="478">编排层</text><text class="band-sub" x="70" y="496">agent/</text>
+      <rect class="labelbox band-d" x="24" y="614" width="92" height="142" rx="10"/>
+      <text class="band-title" x="70" y="676">模型接入</text><text class="band-sub" x="70" y="694">llm/ · prompt</text>
+      <rect class="labelbox band-e" x="24" y="768" width="92" height="250" rx="10"/>
+      <text class="band-title" x="70" y="884">工具与</text><text class="band-title" x="70" y="902">工作流</text><text class="band-sub" x="70" y="920">tools/ · workflow*</text>
+      <rect class="labelbox band-f" x="24" y="1040" width="92" height="196" rx="10"/>
+      <text class="band-title" x="70" y="1128">MCP 与</text><text class="band-title" x="70" y="1146">外部程序</text><text class="band-sub" x="70" y="1164">mcp · adapters</text>
+
+      <!-- ============ 入口层 ============ -->
+      <g class="node">
+        <rect class="box" x="146" y="82" width="310" height="64" rx="8"/>
+        <text class="t" x="160" y="105">main.rs 启动入口</text>
+        <text class="d" x="160" y="123">GUI / CLI 分发 · 配置装配</text>
+        <text class="d" x="160" y="138">eframe::run_native</text>
+        <g class="chip"><rect x="372" y="90" width="36" height="16" rx="8"/><text x="390" y="101">F01</text></g>
+        <g class="chip"><rect x="410" y="90" width="36" height="16" rx="8"/><text x="428" y="101">F03</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="472" y="82" width="310" height="64" rx="8"/>
+        <text class="t" x="486" y="105">配置装配与自动探测</text>
+        <text class="d" x="486" y="123">Config 加载 · qflux-mcp 登记</text>
+        <text class="d" x="486" y="138">FreeCAD · Gmsh · QFLUX · Python</text>
+        <g class="chip"><rect x="736" y="90" width="36" height="16" rx="8"/><text x="754" y="101">F02</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="798" y="82" width="260" height="64" rx="8"/>
+        <text class="t" x="812" y="105">验收与离线入口</text>
+        <text class="d" x="812" y="123">--check-config</text>
+        <text class="d" x="812" y="138">--preview-job / --qflux-worker</text>
+        <g class="chip"><rect x="1012" y="90" width="36" height="16" rx="8"/><text x="1030" y="101">F04</text></g>
+      </g>
+      <g class="node">
+        <rect class="box dash" x="1074" y="82" width="280" height="64" rx="8"/>
+        <text class="t" x="1088" y="105">测试桩接线</text>
+        <text class="d" x="1088" y="123">--test-harness（ui / e2e）</text>
+        <text class="d" x="1088" y="138">临时工作区 · 不写回配置</text>
+        <g class="chip amber"><rect x="1308" y="90" width="36" height="16" rx="8"/><text x="1326" y="101">F54</text></g>
+      </g>
+
+      <!-- ============ 界面层 ============ -->
+      <g class="node">
+        <rect class="box" x="146" y="198" width="330" height="144" rx="10"/>
+        <text class="t" x="160" y="222">ui::App</text>
+        <text class="d" x="160" y="242">update / pump / on_event</text>
+        <text class="d" x="160" y="258">dispatch_text / raw_input_hook</text>
+        <text class="d" x="160" y="274">视图状态 · 100+ 字段</text>
+        <text class="d" x="160" y="290">阶段条 / 提示 / 预览 / 队列</text>
+        <g class="chip"><rect x="430" y="206" width="36" height="16" rx="8"/><text x="448" y="217">F05</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="492" y="198" width="190" height="44" rx="8"/>
+        <text class="t" x="504" y="217">对话页</text><text class="d" x="504" y="233">气泡 · 工具卡片 · 计划</text>
+        <g class="chip"><rect x="636" y="204" width="36" height="16" rx="8"/><text x="654" y="215">F06</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="698" y="198" width="190" height="44" rx="8"/>
+        <text class="t" x="710" y="217">设置页</text><text class="d" x="710" y="233">模型 · 工具 · 扩展</text>
+        <g class="chip"><rect x="842" y="204" width="36" height="16" rx="8"/><text x="860" y="215">F07</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="904" y="198" width="190" height="44" rx="8"/>
+        <text class="t" x="916" y="217">历史 / 结果</text><text class="d" x="916" y="233">案例回看 · 结果文件</text>
+        <g class="chip"><rect x="1048" y="204" width="36" height="16" rx="8"/><text x="1066" y="215">F08</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="1110" y="198" width="244" height="44" rx="8"/>
+        <text class="t" x="1122" y="217">队列 / 立即插入</text><text class="d" x="1122" y="233">最多 32 条 · ↪ 中断当前操作</text>
+        <g class="chip"><rect x="1308" y="204" width="36" height="16" rx="8"/><text x="1326" y="215">F09</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="492" y="252" width="396" height="40" rx="8"/>
+        <text class="t" x="504" y="270">无边框外壳 · 折叠 · 导航 · 阶段条</text>
+        <text class="d" x="504" y="284">标题栏拖动 / 置顶 / 最小化 / 关闭</text>
+        <g class="chip"><rect x="836" y="258" width="36" height="16" rx="8"/><text x="854" y="269">F05</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="904" y="252" width="190" height="40" rx="8"/>
+        <text class="t" x="916" y="270">Markdown / 预览</text><text class="d" x="916" y="284">表格 · 图片 · 文件链接</text>
+        <g class="chip"><rect x="1048" y="258" width="36" height="16" rx="8"/><text x="1066" y="269">F10</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="1110" y="252" width="244" height="40" rx="8"/>
+        <text class="t" x="1122" y="270">图标 / 媒体 / 附件</text><text class="d" x="1122" y="284">Data URI · 缩略图 · 剪贴板</text>
+        <g class="chip"><rect x="1308" y="258" width="36" height="16" rx="8"/><text x="1326" y="269">F53</text></g>
+      </g>
+      <g class="node">
+        <rect class="box dash" x="492" y="302" width="862" height="42" rx="8"/>
+        <text class="t" x="504" y="320">语义 ID 注册 · RawInput 注入 · 状态树 · 截图</text>
+        <text class="d" x="504" y="335">仅 --test-harness 生效；8 个 MCP 工具 + Mock LLM 回放</text>
+        <g class="chip amber"><rect x="1228" y="308" width="36" height="16" rx="8"/><text x="1246" y="319">F56</text></g>
+        <g class="chip amber"><rect x="1266" y="308" width="36" height="16" rx="8"/><text x="1284" y="319">F57</text></g>
+        <g class="chip amber"><rect x="1306" y="308" width="36" height="16" rx="8"/><text x="1324" y="319">F55</text></g>
+      </g>
+
+      <!-- ============ 编排层 ============ -->
+      <g class="node">
+        <rect class="box dash" x="146" y="382" width="330" height="30" rx="8"/>
+        <text class="d" x="160" y="402" style="font-size:11.8px;fill:#0f172a;font-weight:600">AgentCmd / AgentEv · mpsc 双向通道</text>
+      </g>
+      <rect class="group" x="146" y="424" width="1226" height="162" rx="12"/>
+      <text class="sg-title" x="160" y="444">Agent 编排线程（独立 std::thread；无 async 运行时）</text>
+      <g class="node">
+        <rect class="box" x="164" y="452" width="340" height="120" rx="8"/>
+        <text class="t" x="178" y="474">Agent 主循环</text>
+        <text class="d" x="178" y="494">turn：模型 → 工具 → 模型</text>
+        <text class="d" x="178" y="510">工具调度 · 宿主旁路 · 结果清洗</text>
+        <text class="d" x="178" y="526">取消 / panic 隔离 / 300 轮上限</text>
+        <text class="d" x="178" y="542">宿主门禁 · 失败熔断</text>
+        <g class="chip"><rect x="448" y="460" width="44" height="16" rx="8"/><text x="470" y="471">F11-13</text></g>
+      </g>
+      <g class="node">
+        <rect class="box gate" x="520" y="452" width="250" height="54" rx="8"/>
+        <text class="t" x="532" y="473">宿主门禁 / 绑定</text>
+        <text class="d" x="532" y="491">准入 · 拉起 · 重连 · 不掉线切窗</text>
+        <g class="chip amber"><rect x="726" y="459" width="36" height="16" rx="8"/><text x="744" y="470">F14</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="786" y="452" width="250" height="54" rx="8"/>
+        <text class="t" x="798" y="473">失败熔断</text>
+        <text class="d" x="798" y="491">同阶段同错误签名冻结工具</text>
+        <g class="chip"><rect x="992" y="459" width="36" height="16" rx="8"/><text x="1010" y="470">F15</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="520" y="512" width="250" height="54" rx="8"/>
+        <text class="t" x="532" y="533">GUI 操作桥</text>
+        <text class="d" x="532" y="551">operation_id · op-*.json 状态</text>
+        <g class="chip"><rect x="726" y="519" width="36" height="16" rx="8"/><text x="744" y="530">F28</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="786" y="512" width="250" height="54" rx="8"/>
+        <text class="t" x="798" y="533">上下文 / 恢复</text>
+        <text class="d" x="798" y="551">40k token 裁剪 · 会话回填</text>
+        <g class="chip"><rect x="992" y="519" width="36" height="16" rx="8"/><text x="1010" y="530">F16</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="1052" y="452" width="304" height="54" rx="8"/>
+        <text class="t" x="1064" y="473">计时账本</text>
+        <text class="d" x="1064" y="491">timing.jsonl · 模型/工具/宿主/校验分段</text>
+        <g class="chip"><rect x="1314" y="459" width="36" height="16" rx="8"/><text x="1332" y="470">F17</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="1052" y="512" width="304" height="54" rx="8"/>
+        <text class="t" x="1064" y="533">结果回写</text>
+        <text class="d" x="1064" y="551">case_state / session / summary / 经验</text>
+        <g class="chip"><rect x="1314" y="519" width="36" height="16" rx="8"/><text x="1332" y="530">F41</text></g>
+      </g>
+      <!-- ============ 连线（先画，节点覆盖端点） ============ -->
+      <path class="flow" d="M300 146 L300 198" marker-end="url(#ar)"/>
+      <text class="note" x="308" y="176">配置 + 启动提示</text>
+
+      <path class="flow-blue" d="M300 342 L300 382" marker-start="url(#ar-blue)" marker-end="url(#ar-blue)"/>
+      <text class="note-b" x="308" y="367">AgentCmd / AgentEv</text>
+      <path class="flow" d="M310 412 L310 424" marker-end="url(#ar)"/>
+
+      <path class="flow-gate" d="M504 479 L520 479" marker-end="url(#ar-amber)"/>
+      <path class="flow-dash" d="M504 538 L520 538" marker-end="url(#ar)"/>
+
+      <path class="flow-blue" d="M271 586 L271 634" marker-end="url(#ar-blue)"/>
+      <text class="note-b" x="279" y="608">chat_with_cancel</text>
+
+      <path class="flow-blue" d="M1368 500 L1382 500 L1382 820 L1372 820" marker-end="url(#ar-blue)"/>
+      <text class="note-b" x="1386" y="660" transform="rotate(-90 1386 660)" text-anchor="middle">工具执行 / 阶段校验</text>
+
+      <path class="flow" d="M146 520 L136 520 L136 1100 L146 1100" marker-end="url(#ar)"/>
+      <text class="note" x="130" y="810" transform="rotate(-90 130 810)" text-anchor="middle">mcp__* / qflux_execute 直通</text>
+
+      <path class="flow-dash" d="M476 323 L492 323" marker-end="url(#ar-amber)"/>
+      <path class="flow-dash" d="M1360 323 L1360 170 L1214 170 L1214 146" marker-end="url(#ar-amber)"/>
+      <text class="note" x="1222" y="166">仅 --test-harness</text>
+
+      <path class="flow" d="M396 660 L416 655" marker-end="url(#ar)"/>
+      <path class="flow" d="M396 700 L416 707" marker-end="url(#ar)"/>
+      <path class="flow" d="M646 655 L666 655" marker-end="url(#ar)"/>
+      <path class="flow" d="M646 707 L666 707" marker-end="url(#ar)"/>
+      <path class="flow-blue" d="M986 586 L986 634" marker-end="url(#ar-blue)"/>
+      <text class="note-b" x="994" y="610">提示词装配</text>
+      <path class="flow" d="M1116 681 L1096 681" marker-end="url(#ar)"/>
+      <text class="note" x="1106" y="674" text-anchor="middle">注入</text>
+
+      <path class="flow-blue" d="M426 830 L448 830" marker-end="url(#ar-blue)"/>
+      <path class="flow-blue" d="M569 898 L569 908" marker-end="url(#ar-blue)"/>
+      <path class="flow" d="M569 952 L569 960" marker-end="url(#ar)"/>
+      <path class="flow" d="M286 996 L286 1030 L560 1030 L560 1058" marker-end="url(#ar)"/>
+      <text class="note" x="330" y="1024">命令行组装 / 子进程</text>
+
+      <path class="flow" d="M400 1100 L470 1140" marker-end="url(#ar)"/>
+      <path class="flow" d="M578 1168 L578 1180" marker-end="url(#ar)"/>
+      <path class="flow" d="M686 1078 L710 1078" marker-end="url(#ar)"/>
+      <path class="flow" d="M578 1098 L578 1108 L800 1108 L800 1118" marker-end="url(#ar)"/>
+      <path class="flow" d="M578 1098 L578 1112 L1024 1112 L1024 1118" marker-end="url(#ar)"/>
+      <path class="flow" d="M1124 1098 L1146 1098 L1146 1199 L1134 1199" marker-end="url(#ar)"/>
+      <path class="flow" d="M1254 1098 L1254 1118" marker-end="url(#ar)"/>
+
+      <path class="flow-dash" d="M1412 143 L1372 143" marker-end="url(#ar)"/>
+      <path class="flow-dash" d="M1412 310 L1372 310" marker-end="url(#ar)"/>
+      <path class="flow-dash" d="M1412 490 L1372 490" marker-end="url(#ar)"/>
+
+      <!-- ============ 模型接入层 ============ -->
+      <g class="node">
+        <rect class="box" x="146" y="634" width="250" height="94" rx="8"/>
+        <text class="t" x="160" y="657">llm::chat_with_cancel</text>
+        <text class="d" x="160" y="677">Msg / ToolDef / 分发</text>
+        <text class="d" x="160" y="693">OpenAI 兼容 · Ollama</text>
+        <text class="d" x="160" y="709">连接测试 · 用量归一化</text>
+        <g class="chip"><rect x="340" y="642" width="44" height="16" rx="8"/><text x="362" y="653">F18-21</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="416" y="634" width="230" height="42" rx="8"/>
+        <text class="t" x="428" y="653">OpenAI 兼容 SSE</text>
+        <text class="d" x="428" y="669">tool_calls 合并 · usage</text>
+        <g class="chip"><rect x="602" y="640" width="36" height="16" rx="8"/><text x="620" y="651">F19</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="416" y="686" width="230" height="42" rx="8"/>
+        <text class="t" x="428" y="705">Ollama /api/chat</text>
+        <text class="d" x="428" y="721">流式 · tools · 本地模型</text>
+        <g class="chip"><rect x="602" y="692" width="36" height="16" rx="8"/><text x="620" y="703">F20</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="666" y="634" width="190" height="42" rx="8"/>
+        <text class="t" x="678" y="653">可取消 HTTP 流</text>
+        <text class="d" x="678" y="669">80ms 控制轮询</text>
+        <g class="chip"><rect x="812" y="640" width="36" height="16" rx="8"/><text x="830" y="651">F21</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="876" y="634" width="220" height="94" rx="8"/>
+        <text class="t" x="890" y="657">prompt.rs</text>
+        <text class="d" x="890" y="677">stable：稳定前缀</text>
+        <text class="d" x="890" y="693">context：动态上下文</text>
+        <text class="d" x="890" y="709">字节稳定以命中缓存</text>
+        <g class="chip"><rect x="1052" y="642" width="36" height="16" rx="8"/><text x="1070" y="653">F22</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="1116" y="634" width="256" height="94" rx="8"/>
+        <text class="t" x="1130" y="657">提示词注入</text>
+        <text class="d" x="1130" y="677">技能正文 + 速查卡</text>
+        <text class="d" x="1130" y="693">知识库说明 + 检索工具</text>
+        <text class="d" x="1130" y="709">经验条目（最多 3 条）</text>
+        <g class="chip"><rect x="1322" y="642" width="44" height="16" rx="8"/><text x="1344" y="653">F50-52</text></g>
+      </g>
+
+      <!-- ============ 工具与工作流层 ============ -->
+      <g class="node">
+        <rect class="box" x="146" y="788" width="280" height="208" rx="9"/>
+        <text class="t" x="160" y="812">tools/mod.rs</text>
+        <text class="d" x="160" y="832">defs()：20 个工具 Schema</text>
+        <text class="d" x="160" y="848">execute_configured → dispatch</text>
+        <text class="d" x="160" y="864">参数校验 · purpose 剥离</text>
+        <text class="d" x="160" y="880">ToolOutcome 结构化结果</text>
+        <text class="d" x="160" y="896">受 workflow_config 阶段约束</text>
+        <text class="d" x="160" y="918" style="fill:#94a3b8">dispatch 覆盖 18 个分支；</text>
+        <text class="d" x="160" y="934" style="fill:#94a3b8">qflux_execute / update_plan 旁路</text>
+        <g class="chip"><rect x="378" y="796" width="36" height="16" rx="8"/><text x="396" y="807">F23</text></g>
+      </g>
+      <g class="node">
+        <rect class="box gate" x="448" y="788" width="242" height="110" rx="9"/>
+        <text class="t" x="462" y="811">workflow_config</text>
+        <text class="d" x="462" y="831">builtin.json：11 个阶段</text>
+        <text class="d" x="462" y="847">prepare：前置条件 / 输入</text>
+        <text class="d" x="462" y="863">finish：产物验收 / 回退</text>
+        <text class="d" x="462" y="879">glob 越界 · 哈希证据</text>
+        <g class="chip amber"><rect x="620" y="796" width="60" height="16" rx="8"/><text x="650" y="807">F33-35</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="448" y="908" width="242" height="44" rx="8"/>
+        <text class="t" x="462" y="927">workflow.rs</text>
+        <text class="d" x="462" y="943">Stage / Workflow 状态机</text>
+        <g class="chip"><rect x="650" y="914" width="36" height="16" rx="8"/><text x="668" y="925">F32</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="448" y="960" width="242" height="32" rx="8"/>
+        <text class="d" x="460" y="980">progress：阶段推断 / 后处理识别</text>
+        <g class="chip"><rect x="650" y="965" width="36" height="16" rx="8"/><text x="668" y="976">F36</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="712" y="788" width="216" height="40" rx="8"/>
+        <text class="t" x="724" y="806">文件 / 案例 / 配置工具</text>
+        <text class="d" x="724" y="821">configure · get_state · read/write</text>
+        <g class="chip"><rect x="884" y="794" width="36" height="16" rx="8"/><text x="902" y="805">F24</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="712" y="836" width="216" height="40" rx="8"/>
+        <text class="t" x="724" y="854">几何 / 网格工具</text>
+        <text class="d" x="724" y="869">run_geometry · run_mesh</text>
+        <g class="chip"><rect x="884" y="842" width="36" height="16" rx="8"/><text x="902" y="853">F25</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="712" y="884" width="216" height="40" rx="8"/>
+        <text class="t" x="724" y="902">QFLUX 阶段 / 核验</text>
+        <text class="d" x="724" y="917">qflux_run · validate · verify</text>
+        <g class="chip"><rect x="884" y="890" width="44" height="16" rx="8"/><text x="906" y="901">F26-27</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="712" y="932" width="216" height="40" rx="8"/>
+        <text class="t" x="724" y="950">命令 / 进程控制</text>
+        <text class="d" x="724" y="965">run_command · stop_process</text>
+        <g class="chip"><rect x="884" y="938" width="36" height="16" rx="8"/><text x="902" y="949">F30</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="950" y="788" width="180" height="40" rx="8"/>
+        <text class="t" x="962" y="806">GUI / 离线任务</text>
+        <text class="d" x="962" y="821">qflux_execute · qflux_job</text>
+        <g class="chip"><rect x="1090" y="794" width="36" height="16" rx="8"/><text x="1108" y="805">F28</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="950" y="836" width="180" height="40" rx="8"/>
+        <text class="t" x="962" y="854">知识库 / 计划</text>
+        <text class="d" x="962" y="869">search_kb · read_kb · plan</text>
+        <g class="chip"><rect x="1090" y="842" width="36" height="16" rx="8"/><text x="1108" y="853">F31</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="950" y="884" width="180" height="40" rx="8"/>
+        <text class="t" x="962" y="902">结构化结果</text>
+        <text class="d" x="962" y="917">ToolOutcome 落盘</text>
+        <g class="chip"><rect x="1090" y="890" width="36" height="16" rx="8"/><text x="1108" y="901">F37</text></g>
+      </g>
+      <g class="node">
+        <rect class="box gate" x="950" y="932" width="180" height="40" rx="8"/>
+        <text class="t" x="962" y="950">独立产物校验</text>
+        <text class="d" x="962" y="965">FreeCAD · Gmsh · API</text>
+        <g class="chip amber"><rect x="1090" y="938" width="36" height="16" rx="8"/><text x="1108" y="949">F39</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="1152" y="788" width="198" height="40" rx="8"/>
+        <text class="t" x="1164" y="806">运行目录 / 归档</text>
+        <text class="d" x="1164" y="821">qflux_runs · 04_results/runs</text>
+        <g class="chip"><rect x="1312" y="794" width="36" height="16" rx="8"/><text x="1330" y="805">F38</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="1152" y="836" width="198" height="40" rx="8"/>
+        <text class="t" x="1164" y="854">案例复用判定</text>
+        <text class="d" x="1164" y="869">可复用 / 重验 / 重算</text>
+        <g class="chip"><rect x="1312" y="842" width="36" height="16" rx="8"/><text x="1330" y="853">F40</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="1152" y="884" width="198" height="40" rx="8"/>
+        <text class="t" x="1164" y="902">会话 / 状态落盘</text>
+        <text class="d" x="1164" y="917">00_agent/*.jsonl / *.json</text>
+        <g class="chip"><rect x="1312" y="890" width="36" height="16" rx="8"/><text x="1330" y="901">F41</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="1152" y="932" width="198" height="40" rx="8"/>
+        <text class="t" x="1164" y="950">历史归档 / 删除</text>
+        <text class="d" x="1164" y="965">.agent-history.json</text>
+        <g class="chip"><rect x="1312" y="938" width="36" height="16" rx="8"/><text x="1330" y="949">F49</text></g>
+      </g>
+
+      <!-- ============ MCP 与外部程序层 ============ -->
+      <g class="node">
+        <rect class="box" x="146" y="1058" width="300" height="104" rx="9"/>
+        <text class="t" x="160" y="1081">mcp.rs</text>
+        <text class="d" x="160" y="1100">stdio JSON-RPC 2.0 · 握手</text>
+        <text class="d" x="160" y="1116">tools/list · mcp__{server}__{tool}</text>
+        <text class="d" x="160" y="1132">超时 / 取消 / 重连</text>
+        <text class="d" x="160" y="1148">图片与 resource_link 落盘</text>
+        <g class="chip"><rect x="376" y="1066" width="62" height="16" rx="8"/><text x="407" y="1077">F42/43</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="470" y="1058" width="216" height="40" rx="8"/>
+        <text class="t" x="482" y="1076">adapters.rs</text>
+        <text class="d" x="482" y="1091">参数模板 · 程序探测</text>
+        <g class="chip"><rect x="642" y="1064" width="36" height="16" rx="8"/><text x="660" y="1075">F44</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="710" y="1058" width="180" height="40" rx="8"/>
+        <text class="t" x="722" y="1076">process.rs</text>
+        <text class="d" x="722" y="1091">流式输出 · 进程树</text>
+        <g class="chip"><rect x="852" y="1064" width="36" height="16" rx="8"/><text x="870" y="1075">F45</text></g>
+      </g>
+      <g class="node">
+        <rect class="box gate" x="914" y="1058" width="220" height="40" rx="8"/>
+        <text class="t" x="926" y="1076">validation.rs</text>
+        <text class="d" x="926" y="1091">校验调度 · SHA256</text>
+        <g class="chip amber"><rect x="1096" y="1064" width="36" height="16" rx="8"/><text x="1114" y="1075">F39</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="1158" y="1058" width="192" height="40" rx="8"/>
+        <text class="t" x="1170" y="1076">preview.rs</text>
+        <text class="d" x="1170" y="1091">原生过程窗口</text>
+        <g class="chip"><rect x="1314" y="1064" width="36" height="16" rx="8"/><text x="1332" y="1075">F46</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="470" y="1118" width="216" height="50" rx="8"/>
+        <text class="t" x="482" y="1138">QFLUX MCP 侧车</text>
+        <text class="d" x="482" y="1155">qflux-mcp.exe · 宿主控制接口</text>
+      </g>
+      <g class="node">
+        <rect class="box" x="470" y="1180" width="216" height="38" rx="8"/>
+        <text class="t" x="482" y="1197">QFLUX GUI 宿主</text>
+        <text class="d" x="482" y="1212">QFlux / TF-QFLUX</text>
+      </g>
+      <g class="node">
+        <rect class="box" x="710" y="1118" width="180" height="40" rx="8"/>
+        <text class="t" x="722" y="1136">FreeCAD</text>
+        <text class="d" x="722" y="1151">freecadcmd / GUI</text>
+      </g>
+      <g class="node">
+        <rect class="box" x="710" y="1170" width="180" height="40" rx="8"/>
+        <text class="t" x="722" y="1188">Gmsh</text>
+        <text class="d" x="722" y="1203">gmsh / FLTK Python</text>
+      </g>
+      <g class="node">
+        <rect class="box" x="914" y="1114" width="220" height="58" rx="8"/>
+        <text class="t" x="926" y="1134">QFLUX CLI</text>
+        <text class="d" x="926" y="1151">uiToCore · partition</text>
+        <text class="d" x="926" y="1166">qcore · recombine</text>
+      </g>
+      <g class="node">
+        <rect class="box" x="914" y="1180" width="220" height="38" rx="8"/>
+        <text class="t" x="926" y="1197">Python 校验脚本</text>
+        <text class="d" x="926" y="1212">geometry / mesh / field.py</text>
+      </g>
+      <g class="node">
+        <rect class="box" x="1158" y="1118" width="192" height="50" rx="8"/>
+        <text class="t" x="1170" y="1138">preview/*.py</text>
+        <text class="d" x="1170" y="1155">FreeCAD / Gmsh GUI 脚本</text>
+      </g>
+
+      <!-- ============ 支撑层 ============ -->
+      <text x="1412" y="92" style="font-size:12.5px;font-weight:700;fill:#334155">支撑层（配置 / 持久化 / 扩展）</text>
+      <g class="node">
+        <rect class="box" x="1412" y="104" width="264" height="82" rx="8"/>
+        <text class="t" x="1426" y="126">config.rs</text>
+        <text class="d" x="1426" y="145">Config / 默认值 / 合并保存</text>
+        <text class="d" x="1426" y="161">summary · drift_warnings</text>
+        <text class="d" x="1426" y="177">模型列表缓存</text>
+        <g class="chip"><rect x="1634" y="111" width="36" height="16" rx="8"/><text x="1652" y="122">F47</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="1412" y="194" width="264" height="64" rx="8"/>
+        <text class="t" x="1426" y="216">credentials.rs</text>
+        <text class="d" x="1426" y="235">Windows 凭据管理器</text>
+        <text class="d" x="1426" y="250">按接口地址隔离 · 不写配置</text>
+        <g class="chip"><rect x="1634" y="201" width="36" height="16" rx="8"/><text x="1652" y="212">F48</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="1412" y="266" width="264" height="88" rx="8"/>
+        <text class="t" x="1426" y="288">store.rs / case_history.rs</text>
+        <text class="d" x="1426" y="307">session · case_state · summary</text>
+        <text class="d" x="1426" y="323">历史索引 · 归档 / 删除</text>
+        <text class="d" x="1426" y="339">扫描工作目录案例</text>
+        <g class="chip"><rect x="1634" y="273" width="44" height="16" rx="8"/><text x="1656" y="284">F41/49</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="1412" y="362" width="264" height="94" rx="8"/>
+        <text class="t" x="1426" y="384">run_store / validation / reuse</text>
+        <text class="d" x="1426" y="403">运行隔离 · active_run.json</text>
+        <text class="d" x="1426" y="419">产物哈希 · 校验调度</text>
+        <text class="d" x="1426" y="435">复用判定 · 验收指纹</text>
+        <g class="chip"><rect x="1634" y="369" width="44" height="16" rx="8"/><text x="1656" y="380">F38-40</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="1412" y="464" width="264" height="52" rx="8"/>
+        <text class="t" x="1426" y="485">skill.rs</text>
+        <text class="d" x="1426" y="502">技能安装 / 升级 / 注入</text>
+        <g class="chip"><rect x="1634" y="471" width="36" height="16" rx="8"/><text x="1652" y="482">F50</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="1412" y="524" width="264" height="52" rx="8"/>
+        <text class="t" x="1426" y="545">kb.rs</text>
+        <text class="d" x="1426" y="562">本地知识库检索 / 分段读取</text>
+        <g class="chip"><rect x="1634" y="531" width="36" height="16" rx="8"/><text x="1652" y="542">F51</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="1412" y="584" width="264" height="52" rx="8"/>
+        <text class="t" x="1426" y="605">experience.rs</text>
+        <text class="d" x="1426" y="622">任务经验 / 审阅 / 检索</text>
+        <g class="chip"><rect x="1634" y="591" width="36" height="16" rx="8"/><text x="1652" y="602">F52</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="1412" y="644" width="264" height="64" rx="8"/>
+        <text class="t" x="1426" y="666">solver_job.rs</text>
+        <text class="d" x="1426" y="685">离线 QSolver 监督进程</text>
+        <text class="d" x="1426" y="700">--qflux-worker</text>
+        <g class="chip"><rect x="1634" y="651" width="36" height="16" rx="8"/><text x="1652" y="662">F29</text></g>
+      </g>
+      <g class="node">
+        <rect class="box" x="1412" y="716" width="264" height="76" rx="8"/>
+        <text class="t" x="1426" y="738">diagnostics / media</text>
+        <text class="d" x="1426" y="757">本机诊断 · Python 探测</text>
+        <text class="d" x="1426" y="773">图标 · 附件 · Data URI</text>
+        <g class="chip"><rect x="1634" y="723" width="36" height="16" rx="8"/><text x="1652" y="734">F53</text></g>
+      </g>
+      <g class="node">
+        <rect class="box gate" x="1412" y="800" width="264" height="150" rx="8"/>
+        <text class="t" x="1426" y="823">仓库边界</text>
+        <text class="g" x="1426" y="845">不包含 CAD / 网格 / CFD 算法本身</text>
+        <text class="g" x="1426" y="863">不携带 QFLUX 安装包、许可证、qfxPyApi</text>
+        <text class="g" x="1426" y="881">不包含 FreeCAD / Gmsh 二进制</text>
+        <text class="g" x="1426" y="899">不含超算作业调度（SLURM）</text>
+        <text class="d" x="1426" y="921">本图所有“外部程序”均为本机已安装依赖。</text>
+        <text class="d" x="1426" y="937">编排层只负责探测、组装、校验与归档。</text>
+      </g>
+      <g class="node">
+        <rect class="box" x="1412" y="958" width="264" height="170" rx="8" style="fill:#f8fbff"/>
+        <text class="t" x="1426" y="981">运行依赖</text>
+        <text class="d" x="1426" y="1003">LLM：OpenAI 兼容接口 / Ollama</text>
+        <text class="d" x="1426" y="1021">外部工具：FreeCAD · Gmsh · QFLUX</text>
+        <text class="d" x="1426" y="1039">Python：gmsh / FreeCAD / qfxPyApi</text>
+        <text class="d" x="1426" y="1057">平台：Windows x64 主目标</text>
+        <text class="d" x="1426" y="1075">Linux 可构建；原生窗口分支未实跑</text>
+        <text class="d" x="1426" y="1097" style="fill:#94a3b8">本图不表示依赖已在本机就绪；</text>
+        <text class="d" x="1426" y="1113" style="fill:#94a3b8">是否可用由自动探测与校验工具判定。</text>
+      </g>
+
+    </svg>
+  </div>
+  <div class="legend">
+    <span><i></i>调用 / 数据流</span>
+    <span><i class="dash"></i>配置 / 持久化 / 测试桩注入</span>
+    <span><i class="gate"></i>门禁 / 验收路径</span>
+    <span><span class="sw" style="background:#eef6ff"></span>入口</span>
+    <span><span class="sw" style="background:#eefbf6"></span>界面</span>
+    <span><span class="sw" style="background:#fff8e8"></span>编排</span>
+    <span><span class="sw" style="background:#f4f0ff"></span>模型接入</span>
+    <span><span class="sw" style="background:#eef4ff"></span>工具/工作流</span>
+    <span><span class="sw" style="background:#fdf1f1"></span>MCP/外部</span>
+  </div>
+  <h3>2.1 功能清单与图中节点对照</h3>
+  <table>
+    <thead><tr><th>图中区域</th><th>对应功能编号</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td>入口层</td><td>F01–F04、F54</td><td>启动分发、配置探测、窗口属性、验收入口与测试桩接线。</td></tr>
+      <tr><td>界面层</td><td>F05–F10、F53、F55</td><td>四视图、对话/设置/历史/结果、队列、主题与 Markdown、媒体资源、语义 ID 注入。</td></tr>
+      <tr><td>编排层</td><td>F11–F17、F28、F41</td><td>Agent 线程、turn、工具调度、宿主门禁、失败熔断、上下文、计时、GUI 操作桥与结果回写。</td></tr>
+      <tr><td>模型接入层</td><td>F18–F22、F50–F52</td><td>统一客户端、OpenAI/Ollama、可取消传输、提示词装配与技能/知识库/经验注入。</td></tr>
+      <tr><td>工具与工作流层</td><td>F23–F41、F49</td><td>20 个工具、11 条阶段声明、prepare/finish、阶段推断、结构化结果、运行隔离、校验、复用、落盘、历史。</td></tr>
+      <tr><td>MCP 与外部程序层</td><td>F42–F46</td><td>MCP 客户端与资产、参数模板与程序探测、子进程执行、独立校验、原生过程窗口。</td></tr>
+      <tr><td>支撑层</td><td>F29、F41、F47–F53</td><td>配置、凭证、存储、运行目录、技能/知识库/经验、离线任务、诊断与媒体。</td></tr>
+      <tr><td>测试桩</td><td>F54–F57</td><td>测试接线、语义 ID/事件注入、stdio MCP 8 工具、Mock LLM 与假宿主。</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="flows">
+  <h2><span class="num">3</span>关键调用链</h2>
+  <p class="sub">以下链路按源码实际调用顺序整理，用于代码审核与测试设计对照。</p>
+
+  <h3>3.1 启动链</h3>
+  <pre class="flow">main()
+ ├─ --qflux-worker / --version / --fake-mcp / --preview-job / --check-config ? → 对应分支后退出
+ ├─ <b>Config::load_or_default()</b>
+ ├─ <b>mcp::autodetect(&amp;mut cfg)</b>            // 登记 QFLUX 自带 qflux-mcp.exe
+ ├─ <b>adapters::autodetect_config(&amp;mut cfg)</b> // 探测 FreeCAD / Gmsh / QFLUX / Python
+ ├─ --test-harness ? <b>harness::mock::start_llm()</b> + <b>harness::mcp::spawn()</b>
+ ├─ <b>skill::bootstrap_bundled(&amp;mut cfg)</b>     // 释放内嵌技能
+ ├─ <b>kb::knowledge_root()</b> 建目录
+ ├─ cfg_changed → <b>cfg.save()</b>
+ ├─ <b>config::drift_warnings(&amp;cfg)</b>          // 只提示，不改配置
+ └─ <b>eframe::run_native</b> → ui::App::new
+      └─ <b>agent::spawn(cfg)</b> → (cmd_tx, ev_rx, cancel)</pre>
+
+  <h3>3.2 一轮对话链</h3>
+  <pre class="flow">用户点击发送
+ └─ ui::App::send_input → dispatch_text
+     └─ cmd_tx.send(<b>AgentCmd::User { text, images, files, preview }</b>)
+         └─ Agent::turn()
+             ├─ <b>prompt::context(cfg, wf)</b>             // 环境 / 进度 / 产物摘要 / 最近步骤
+             ├─ <b>experience::retrieval(cfg, text)</b>      // ≤3 条、1800 字
+             ├─ history.push(user) + <b>trim_history</b>
+             ├─ <b>llm::chat_with_cancel</b>
+             │   ├─ Provider::OpenAi → <b>llm::openai::chat</b>   // SSE 流式
+             │   └─ Provider::Ollama → <b>llm::ollama::chat</b>
+             │        └─ on_delta → <b>AgentEv::Delta</b> → ui::App::on_event
+             ├─ 解析 ToolCall 列表 → 逐个执行（见 3.3）
+             ├─ <b>store::append_session</b> / <b>write_state</b> / <b>write_summary</b>
+             └─ <b>experience::record_task</b>              // 仅提示，不自动写 Skill</pre>
+
+  <h3>3.3 工具执行链（内置与宿主分支）</h3>
+  <pre class="flow">call.name 判断
+ ├─ 以 <b>"mcp__"</b> 开头 或 等于 <b>"qflux_execute"</b>
+ │   └─ 宿主控制门禁 <b>qflux_host_ready()</b>
+ │       ├─ 未放行 → 写拒绝证据 + 失败计数 + 本批后续不执行
+ │       └─ 已放行 → <b>McpRegistry::call_controlled_timeout</b>
+ │           ├─ qflux_execute → mcp__qflux-mcp__run_qfx_python
+ │           ├─ operation_id → agent/gui_job.rs 的 op-*.json
+ │           └─ 超时 / 取消 / 图片落盘
+ └─ 其他内置工具
+     └─ <b>tools::execute(name, args, ctx)</b>
+         └─ <b>workflow_config::builtin()</b>
+             └─ <b>execute_configured</b>
+                 ├─ <b>dispatch</b>（参数 JSON 解析、旧格式兼容、live_gui 拦截 qflux_run）
+                 ├─ <b>workflow_config::prepare</b>（阶段匹配、前置条件、glob 越界、哈希证据）
+                 ├─ <b>validate_tool_args</b>
+                 ├─ tool_xxx 分支（18 个内置工具）
+                 ├─ <b>outcome.finish</b>
+                 ├─ <b>workflow_config::finish</b>（产物验收 / 阶段提交或回退）
+                 ├─ <b>outcome.persist</b>（00_agent/runs/&lt;run_id&gt;）
+                 └─ <b>outcome.render</b> → 返回模型</pre>
+
+  <h3>3.4 工作流阶段推进与验收</h3>
+  <pre class="flow">工具执行前：<b>workflow_config::prepare</b>
+ ├─ 取 StageConfig（工具白名单、operation、serial）
+ ├─ 检查前置产物（几何存在且非空 / core_case / QFX）
+ ├─ resolve_input → 路径解析 + glob 越界校验
+ └─ 记录 attempt + 输出产物基线哈希
+
+工具执行后：<b>workflow_config::finish</b>
+ ├─ 收集阶段声明的输出（大小 / SHA256 / 时间戳 / 新鲜度）
+ ├─ require_outputs / fresh_outputs / require_verified 判定
+ ├─ 成功 → stage.success.apply(wf)
+ ├─ 失败 → stage.invalid.apply(wf) + 记录原因
+ └─ 写 attempts/&lt;run_id&gt;.json
+
+非工具路径：<b>advance_tool / advance_command</b>
+ └─ progress::infer_stage(program, args) / post_tool(name, args)
+     └─ stage_rank 保证只前进不回退
+
+界面呈现：<b>AgentEv::Progress([bool;4])</b> → ui::App::display_completed_stages()</pre>
+
+  <h3>3.5 测试桩链</h3>
+  <pre class="flow">启动（--test-harness）
+ ├─ <b>harness::enable(allow_destructive)</b>
+ ├─ <b>harness::mock::set_scenario(text|tool)</b>
+ ├─ <b>harness::mcp::spawn()</b>                 // stdin/stdout JSON-RPC
+ └─ 窗口可见（默认）/ --hidden 不可见
+
+每帧
+ ├─ ui::App::update 首行 <b>harness::frame_begin()</b>
+ ├─ raw_input_hook 注入 RawInput（点击/滚轮/键盘/缩放）
+ ├─ 控件注册 <b>harness::on / on_val</b>
+ └─ <b>frame_end(ctx, view, visible)</b> → 状态树 + 同帧查重
+
+MCP 工具 → harness
+ ├─ harness_state      → ui/snapshot.rs 状态树
+ ├─ harness_click      → resolve_target + guard_destructive
+ ├─ harness_screenshot → ViewportCommand::Screenshot → PNG
+ └─ harness_resize     → ViewportCommand::InnerSize</pre>
+</section>
+
+<section id="boundaries">
+  <h2><span class="num">4</span>边界与待确认</h2>
+
+  <h3>4.1 已确认（源码可定位）</h3>
+  <ul class="clean">
+    <li><span class="tag conf">已确认</span>对外工作流固定为四个环节；前处理、分区、求解、合并都归入“求解计算”。</li>
+    <li><span class="tag conf">已确认</span>内置工具 20 个；其中 <code>qflux_execute</code> 与 <code>mcp__*</code> 不走普通 dispatch，<code>update_plan</code> 是纯 UI 动作。</li>
+    <li><span class="tag conf">已确认</span>工作流阶段是声明式的，阶段推进不是“工具成功即完成”，而要满足产物存在、新鲜、回读或残差等条件。</li>
+    <li><span class="tag conf">已确认</span>UI 与 Agent 分线程；停止会取消模型请求与本地工具，MCP 取消会通知服务端并等待宽限收尾。</li>
+    <li><span class="tag conf">已确认</span>Windows API Key 不写入 <code>config.json</code>，由系统凭据管理器按接口地址保存。</li>
+    <li><span class="tag conf">已确认</span>测试桩只在显式 <code>--test-harness</code> 下开启，且不写回用户配置。</li>
+  </ul>
+
+  <h3>4.2 不包含（仓库边界外）</h3>
+  <ul class="clean">
+    <li><span class="tag no">不包含</span>CAD 建模、网格生成、CFD 求解、后处理算法本身；本仓库只调度外部 FreeCAD、Gmsh、QFLUX 并解析证据。</li>
+    <li><span class="tag no">不包含</span>QFLUX 安装包、许可证、qfxPyApi 运行时、FreeCAD/Gmsh 二进制。</li>
+    <li><span class="tag no">不包含</span>真实工程案例数据与超算作业调度（SLURM）；如需超算，只能在对话中用 <code>run_command</code> 调外部命令，不是内置能力。</li>
+    <li><span class="tag no">不包含</span>对 CFD 数值精度、守恒或物理合理性的最终结论；这些仍需测试工程师在目标机器上验收。</li>
+  </ul>
+
+  <h3>4.3 待确认（文档与代码不一致，建议下一版本修正文档）</h3>
+  <ul class="clean">
+    <li><span class="tag todo">待确认</span><code>MODULE_MAP.md</code> 标注 v0.1.47，模块行数、工具数量（19）与依赖关系已落后于当前 v0.1.57 源码。</li>
+    <li><span class="tag todo">待确认</span>README 第 6 节仍写“12 个工具”，并称“单轮最多 12 次工具往返、上下文保留最近 40 条”；当前代码为 20 个工具、300 轮安全上限、约 40k token/60 条消息预算。</li>
+    <li><span class="tag todo">待确认</span>Linux 分支可构建，但原生窗口/进程组等平台分支未在真实机器实跑；发布材料需明确平台验收范围。</li>
+    <li><span class="tag todo">待确认</span>本次梳理未运行真实 CFD 全链路，仅以源码定位能力；真实求解结论需由测试工程师补充。</li>
+  </ul>
+
+  <div class="callout">
+    <b>给后续实现/测试的验收锚点：</b>新增或修改工具时，至少同步检查
+    <code>tools/mod.rs</code>（defs + dispatch）、<code>workflow_config/builtin.json</code>（阶段白名单与产物）、
+    <code>prompt.rs</code>（工具说明）、<code>ui/chat.rs</code> 或 <code>ui/settings.rs</code>（交互与语义 ID）；
+    修改阶段时同步检查 <code>workflow.rs</code>、<code>progress.rs</code>、<code>ui.rs::display_completed_stages</code>。
+  </div>
+</section>
+</main>
+<footer>
+  生成依据：CFD-AGENT 仓库当前工作区源码（v0.1.57，提交 5eacff1）；整理日期：2026-12-15。本材料为产品需求梳理，不替代代码审核与真实 CFD 验收结论。
+</footer>
+</body>
+</html>
