@@ -1218,6 +1218,11 @@ impl App {
 
     pub(super) fn results_ui(&mut self, ui: &mut Ui) {
         let pal = self.pal;
+        // 「求解任务」区块位于结果文件列表之前，不新增顶级导航。
+        self.jobs_ui(ui);
+        ui.add_space(4.0);
+        ui.separator();
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.heading("结果文件");
             let resp = ui.button("刷新");
