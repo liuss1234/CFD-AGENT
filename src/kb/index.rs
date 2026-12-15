@@ -133,7 +133,7 @@ pub(super) fn get(root: &Path, meta: &DocMeta) -> Option<Arc<Blocks>> {
     {
         return Some(hit);
     }
-    let text = std::fs::read_to_string(&meta.path).ok()?;
+    let text = super::doc_text(root, meta).ok()?;
     let chunks = Arc::new(indexed(root, meta, &text));
     let cost = chunks
         .iter()
