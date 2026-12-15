@@ -79,6 +79,46 @@ pub(crate) fn kill_tree(child: &mut std::process::Child) {
     let _ = child.kill();
 }
 
+/// 按 PID 结束进程及其子进程树。
+///
+/// 只由任务记录中的 PID 调用（不接受外部传入的任意 PID）；Windows 用
+/// `taskkill /T` 覆盖 QSolver 子进程，其他平台先尝试进程组再补杀自身。
+pub(crate) fn kill_pid_tree(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+    #[cfg(not(windows))]
+    {
+        unsafe {
+            libc::kill(-(pid as i32), libc::SIGKILL);
+            libc::kill(pid as i32, libc::SIGKILL);
+        }
+    }
+}
+
+/// 等待 PID 消失，返回是否确认已结束。用于中止后核对残留进程。
+pub(crate) fn wait_pid_gone(pid: u32, limit: Duration) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < limit {
+        if !crate::agent::pid_alive(pid) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    !crate::agent::pid_alive(pid)
+}
+
 impl CmdSpec {
     pub fn new(program: impl Into<String>) -> Self {
         Self {
