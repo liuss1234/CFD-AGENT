@@ -287,7 +287,8 @@ pub(crate) fn stop(root: &Path, id: &str) -> Result<Value> {
         path_state.try_exists().unwrap_or(false) && !path_state.is_symlink(),
         "任务记录不存在"
     );
-    // 与 start 共用提交锁：并发两个 stop 只有一个能真正结束进程。
+    // 与 start 共用提交锁：并发 stop 在锁内串行，先到者结束进程并写终态，
+    // 后到者重新读取记录后看到终态，只返回说明、不再重复结束进程。
     let parent = dir.parent().context("任务目录异常")?;
     let _guard = lock_jobs(parent)?;
     let mut s = read(&path_state).context("任务记录损坏，请先核查")?;
@@ -315,66 +316,80 @@ pub(crate) fn stop(root: &Path, id: &str) -> Result<Value> {
     let solver = record_pid(&s, "pid");
     let had_worker = worker.is_some_and(crate::agent::pid_alive);
     let had_solver = solver.is_some_and(crate::agent::pid_alive);
-    let mut reused = false;
     // 先结束监督进程树（Windows 上 /T 会连同 QSolver 一起结束），并确认确实退出。
     if let Some(pid) = worker.filter(|pid| crate::agent::pid_alive(*pid)) {
-        match identify(pid, &worker_names()) {
-            ProcMatch::Matched => {
-                crate::process::kill_pid_tree(pid);
-                ensure!(
-                    crate::process::wait_pid_gone(pid, Duration::from_secs(2)),
-                    "监督进程 {pid} 未退出，任务未标记中止"
-                );
-            }
-            ProcMatch::Reused => reused = true,
-            ProcMatch::Unknown => bail!(
-                "无法确认监督进程 {pid} 的身份，未中止；请核查进程后再试"
-            ),
-        }
+        terminate(pid, &worker_names(), "监督进程")?;
     }
-    // 再核对求解进程是否仍存活并补杀；仍在运行则拒绝写终态。
-    if let Some(pid) = solver.filter(|pid| crate::agent::pid_alive(*pid)) {
-        match identify(pid, &["qsolver".to_string()]) {
-            ProcMatch::Matched => {
-                crate::process::kill_pid_tree(pid);
-                ensure!(
-                    crate::process::wait_pid_gone(pid, Duration::from_secs(3)),
-                    "求解进程 {pid} 未退出，任务未标记中止"
-                );
-            }
-            ProcMatch::Reused => reused = true,
-            ProcMatch::Unknown => bail!(
-                "无法确认求解进程 {pid} 的身份，未中止；请核查进程后再试"
-            ),
+    finish_stop(&path_state, &id, &dir, had_worker, had_solver)
+}
+
+
+/// 结束一个已核对身份的进程；身份不符或查不到时拒绝，避免 PID 复用导致误杀。
+fn terminate(pid: u32, expected: &[String], label: &str) -> Result<()> {
+    match identify(pid, expected) {
+        ProcMatch::Matched => {
+            crate::process::kill_pid_tree(pid);
+            ensure!(
+                crate::process::wait_pid_gone(pid, Duration::from_secs(3)),
+                "{label} {pid} 未退出，任务未标记中止"
+            );
+            Ok(())
         }
+        ProcMatch::Reused => bail!(
+            "{label} {pid} 的映像名与任务记录不一致（PID 可能已被其他进程复用），已拒绝结束该进程，任务未标记中止；请用 qflux_job inspect 核查，确认原进程已结束后再用 resolve_failed 处置"
+        ),
+        ProcMatch::Unknown => bail!("无法确认{label} {pid} 的身份，未中止；请核查进程后再试"),
     }
-    // 基于「结束进程之后」的最新记录写回：保留监督进程退出前写入的 exit/duration/
-    // progress 等字段；只校验任务身份与状态未变，避免覆盖他人修改。
-    let latest_state = read(&path_state).context("任务记录损坏，请先核查")?;
+}
+
+/// 结束进程后的收敛：按「最新记录」补杀求解进程、识别终态并写 cancelled。
+///
+/// 单独拆出以便测试排队→求解过渡窗口：初始快照可能是 queued、磁盘上已是 running。
+pub(crate) fn finish_stop(
+    path_state: &Path,
+    id: &str,
+    dir: &Path,
+    had_worker: bool,
+    had_solver: bool,
+) -> Result<Value> {
+    // 结束进程后再读一次记录：queued→running 过渡窗口里监督进程可能刚写入 running 与
+    // 求解 pid，必须先按最新记录补杀求解进程再落终态，否则会留下孤儿进程。
+    let mut latest = read(path_state).context("任务记录损坏，请先核查")?;
     ensure!(
-        latest_state["job_id"] == json!(id) && latest_state["directory"] == json!(dir),
+        latest["job_id"] == json!(id) && latest["directory"] == json!(dir),
         "任务记录已被外部修改，请刷新后重新核查"
     );
+    if let Some(pid) = record_pid(&latest, "pid").filter(|pid| crate::agent::pid_alive(*pid)) {
+        terminate(pid, &["qsolver".to_string()], "求解进程")?;
+        latest = read(path_state).context("任务记录损坏，请先核查")?;
+        ensure!(
+            latest["job_id"] == json!(id) && latest["directory"] == json!(dir),
+            "任务记录已被外部修改，请刷新后重新核查"
+        );
+    }
+    // 监督进程退出时自己会写终态：此时保留它的结论，不再覆盖。
+    if terminal(&latest) {
+        let mut out = latest;
+        out.as_object_mut().unwrap().remove("token");
+        let ended = out["state"].as_str().unwrap_or("unknown").to_string();
+        out["stop_ignored"] = json!(true);
+        out["notice"] = json!(format!("进程结束时任务已进入终态（{ended}），未改写记录"));
+        return Ok(out);
+    }
     ensure!(
-        latest_state["state"] == json!(current),
-        "任务状态已变化（{}），请刷新后重新核查",
-        latest_state["state"].as_str().unwrap_or("unknown")
+        stoppable(&latest),
+        "任务状态为 {}，只有排队中或求解中可中止；请先核查再处置",
+        latest["state"].as_str().unwrap_or("unknown")
     );
-    ensure!(
-        latest_state["worker_pid"] == s["worker_pid"] && latest_state["pid"] == s["pid"],
-        "任务记录的进程信息已变化，请刷新后重新核查"
-    );
-    let mut state = latest_state.clone();
+    let mut state = latest.clone();
     state["state"] = json!("cancelled");
     state["cancelled_at"] = json!(crate::store::now_text());
     state["cancel_reason"] = json!("用户中止");
     if !had_worker && !had_solver {
         state["warning"] = json!("进程已不存在，按用户中止处理");
-    } else if reused {
-        state["warning"] = json!("记录的 PID 已被其他进程复用，未结束该进程，按用户中止处理");
     }
     state.as_object_mut().unwrap().remove("token");
-    guarded_write(&path_state, &latest_state, &state)
+    guarded_write(&path_state, &latest, &state)
         .context("任务记录在写入前被外部修改，请刷新后重新核查")?;
     Ok(state)
 }
@@ -383,7 +398,7 @@ pub(crate) fn stop(root: &Path, id: &str) -> Result<Value> {
 enum ProcMatch {
     /// 映像名与任务记录一致，可以结束。
     Matched,
-    /// 同名 PID 已被别的程序占用：原进程已不在，不能杀。
+    /// 同名 PID 已被别的程序占用：拒绝结束并交由人工处置，不写终态。
     Reused,
     /// 查不到映像名：拒绝结束，避免误杀无关进程。
     Unknown,
@@ -1299,9 +1314,9 @@ mod tests {
         fs::remove_dir_all(other).unwrap();
     }
 
-    /// AC-16 反例：记录为 running 但 PID 已被无害进程复用时，不得误杀，按中止收敛。
+    /// AC-16 反例：记录为 running 但 PID 已被无害进程复用时，拒绝中止且不误杀。
     #[test]
-    fn stop_never_kills_a_reused_pid_and_keeps_a_warning() {
+    fn stop_refuses_reused_pid_without_killing_or_writing_terminal() {
         let root = temp();
         let dir = job(&root, "reuse", "running", "2026-12-15 09:00:00");
         let mut harmless = std::process::Command::new(crate::test_python())
@@ -1311,16 +1326,52 @@ mod tests {
         let mut state = read(&dir.join("state.json")).unwrap();
         state["pid"] = json!(harmless.id());
         write_json(&dir.join("state.json"), &state).unwrap();
-        let stopped = stop(&root, "reuse").unwrap();
-        assert_eq!(stopped["state"], "cancelled", "{stopped}");
-        let warning = stopped["warning"].as_str().unwrap_or_default();
-        assert!(warning.contains("复用"), "{warning}");
+        let error = stop(&root, "reuse").unwrap_err().to_string();
+        assert!(error.contains("复用"), "{error}");
+        let on_disk = read(&dir.join("state.json")).unwrap();
+        assert_eq!(on_disk["state"], "running", "拒绝中止时不得改写记录");
         assert!(
             crate::agent::pid_alive(harmless.id()),
             "PID 被复用时不得结束该进程"
         );
         let _ = harmless.kill();
         let _ = harmless.wait();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// N-1：queued→running 过渡窗口里磁盘记录已变成 running，仍要收敛为 cancelled。
+    #[test]
+    fn stop_converges_when_record_transitions_to_running_during_abort() {
+        let root = temp();
+        let dir = job(&root, "race", "queued", "2026-12-15 09:05:00");
+        // 初始快照是 queued；结束进程后监督进程已写入 running 与进度字段。
+        let mut latest = read(&dir.join("state.json")).unwrap();
+        latest["state"] = json!("running");
+        latest["started"] = json!("2026-12-15 09:05:02");
+        latest["progress"] = json!([{"iteration": 1u64, "values": {"continuity": 3.0e-4}}]);
+        write_json(&dir.join("state.json"), &latest).unwrap();
+        let stopped = finish_stop(&dir.join("state.json"), "race", &dir, true, false).unwrap();
+        assert_eq!(stopped["state"], "cancelled", "{stopped}");
+        assert_eq!(stopped["progress"][0]["iteration"], 1, "过渡期写入的进度要保留");
+        let on_disk = read(&dir.join("state.json")).unwrap();
+        assert_eq!(on_disk["state"], "cancelled");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 监督进程在结束过程中自己写了终态：保留其结论，不再覆盖成 cancelled。
+    #[test]
+    fn finish_stop_keeps_terminal_state_written_by_supervisor() {
+        let root = temp();
+        let dir = job(&root, "won", "queued", "2026-12-15 09:06:00");
+        let mut latest = read(&dir.join("state.json")).unwrap();
+        latest["state"] = json!("failed");
+        latest["error"] = json!("求解进程异常退出");
+        write_json(&dir.join("state.json"), &latest).unwrap();
+        let out = finish_stop(&dir.join("state.json"), "won", &dir, true, false).unwrap();
+        assert_eq!(out["state"], "failed");
+        assert_eq!(out["stop_ignored"], true);
+        let on_disk = read(&dir.join("state.json")).unwrap();
+        assert_eq!(on_disk["state"], "failed");
         fs::remove_dir_all(root).unwrap();
     }
 
