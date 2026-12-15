@@ -13,6 +13,17 @@ cargo build --release --locked
 
 2026-12-15 的 v0.1.58 回归：串行（`cargo test --locked -- --test-threads=1`）与并发（`cargo test --locked`）均为 **348 passed / 0 failed / 3 ignored**，连续多轮并发复跑无新增失败。历史记录：v0.1.11 串行为 136/0/3（v0.1.10 为 136/0/3；v0.1.9 为 123/0/3；v0.1.8 为 108/0/2）。常规回归使用临时目录、本地 HTTP/stdio 模拟服务及合成契约文件，不启动真实 FreeCAD/Gmsh/qFlux；这与真实工具验收分开统计。凭证集成测试仅写入随机测试命名空间并在结束时清理，不读写正式凭据条目。
 
+### v0.1.58 实测输出与用例口径
+
+Linux 上 `cargo test --locked` 的实际输出尾部：
+
+```
+running 351 tests
+test result: ok. 348 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 5.66s
+```
+
+源码中共有 365 处 `#[test]`，Linux 实际编译 351 条（348 通过 + 3 个既有 ignored），相差的 14 条位于 `#[cfg(windows)]` / `#[cfg(all(test, windows))]` 门后，Linux 目标不参与编译：`src/config_credentials_tests.rs` 10 条、`src/process.rs` 1 条、`src/case_history_tests.rs` 1 条、`src/credentials.rs` 1 条、`src/ui/history_tests.rs` 1 条。该口径已用 `cargo test --locked -- --list`（351 条）与源码扫描交叉核对；Windows 上执行应看到包含这 14 条在内的完整集合。
+
 三个 ignored 项分别是显式真实工具驱动、原有 Markdown 离屏视觉预览和历史页离屏视觉预览。历史预览在 v0.1.9 阶段单独显式运行并检查图片；本轮未重跑。几何、网格、求解及导出是否可用，还依赖实际安装和许可。
 
 v0.1.11 通过既有视觉预览入口的 `QFLUX_TOOLBAR_SNAPSHOT_DIR` 选项额外生成输入区 560px、440px 和长本地模型名三种预览，已检查横向控件布局；没有为这一低影响排版变更增加新的断言测试。
