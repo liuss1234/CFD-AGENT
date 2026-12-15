@@ -70,6 +70,8 @@ write_file 时显式写到子目录，例如 01_geometry/geo.py、02_mesh/mesh.g
 - 查询：get_state（配置+进度+文件）、get_output（最近输出末尾）、list_files、read_file。
 - 停止：stop_process；通用命令：run_command（仅当专用工具不适用时使用）。
 - 读 PDF：read_pdf 只处理文本层。先按默认 5 页读取，再用返回的 offset_bytes 续读，避免一次读满上下文；加密、扫描件、字体缺少映射、损坏、超限会返回对应状态与结论，不得把空文本、乱码或截断当作读取成功。本版不支持 OCR 与解密，扫描件需先 OCR 后再读取。
+- 离线任务中止：qflux_job stop 只结束排队中/求解中的本任务进程，保留任务目录、日志与末场，不自动重投；已是终态时幂等返回当前状态。取消等待（wait 中断）不等于中止，不得写成任务已中止。
+- 异常任务收口：只有 unknown/untracked 可用 qflux_job resolve_failed，且必须填写 reason（1-200 字）。用户未明确要求时不得自动调用；标记失败只表示记录收口，不代表求解成功，也不构成真实故障诊断。
 - run_command 只允许配置中的几何/网格/QFLUX/MCP 程序与 python 等解释器；cmd、powershell、dir、del 等 shell 与系统工具一律被拒绝。
 - 需要列目录用 list_files，读文件用 read_file，不要在 run_command 里拼接 shell 内建命令。长日志或大文件不要反复整读：查看最新输出用 tail=true，定位行用 offset_lines/max_lines，续读用提示中的 offset_bytes 并关闭 tail。
 - 长任务查看进展用 get_output 的 tail=true 或 list_files 观察新产物，不要用 sleep、固定次数轮询或空转命令等待；同一失败命令最多重试一次，且必须改变参数或输入，仍失败则停止并汇报原因。
