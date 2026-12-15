@@ -191,11 +191,12 @@ pub fn defs() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "qflux_job".into(),
-            description: "管理本地离线 QSolver 任务。仅用户明确要求计算且工程已经回读确认后 start。必须指定唯一 job_id 和当前案例内的 qfx，核数由设置决定。同一编号只查询。切换会话后用 status 或 wait 恢复跟踪，省略编号查询最近一次。monitors 只读监控文件，不加载三维场。verify 校验工程、末场哈希和步数匹配。中断等待不停止求解。完成记录仅证明进程和末场，仍需核验收敛与物理量。".into(),
+            description: "管理本地离线 QSolver 任务。仅用户明确要求计算且工程已经回读确认后 start。必须指定唯一 job_id 和当前案例内的 qfx，核数由设置决定。同一编号只查询。切换会话后用 status 或 wait 恢复跟踪，省略编号查询最近一次。monitors 只读监控文件，不加载三维场。verify 校验工程、末场哈希和步数匹配。stop 中止排队中或求解中的任务：只结束该任务记录里的进程，保留任务目录、日志与末场，不自动重投；省略 job_id 作用于最近任务，已是终态时幂等返回。resolve_failed 仅对 unknown/untracked 生效，必须填写 reason（1-200 字），把异常记录标记为失败以便收口；不得在用户未明确要求时自动调用。中断等待不停止求解，取消等待不等于中止。完成记录仅证明进程和末场，仍需核验收敛与物理量。".into(),
             parameters: json!({"type":"object","properties":{
-                "action":{"type":"string","enum":["start","status","wait","monitors","verify"]},
-                "job_id":{"type":"string","description":"1 至 64 个英文字母、数字、横线或下划线"},
+                "action":{"type":"string","enum":["start","status","wait","monitors","verify","stop","resolve_failed"]},
+                "job_id":{"type":"string","description":"1 至 64 个英文字母、数字、横线或下划线；stop/resolve_failed 省略时作用于最近任务"},
                 "qfx":{"type":"string","description":"start 时提供案例内已复核的 .qfx 路径"},
+                "reason":{"type":"string","description":"resolve_failed 必填：标记失败的原因，1-200 字"},
                 "seconds":{"type":"integer","minimum":1,"maximum":3600,"description":"wait 单次最长等待秒数，默认 30"}
             },"required":["action"]}),
         },
@@ -216,6 +217,17 @@ pub fn defs() -> Vec<ToolDef> {
             name: "qflux_verify".into(),
             description: "只读核验当前案例的求解结果：运行目录一致性、核心 CASE、残差收敛、数据产物与末场文件。不启动进程、不改变工作流阶段；求解结束后或怀疑结果不可用时调用，未通过会列出缺失项。".into(),
             parameters: json!({"type": "object", "properties": {}}),
+        },
+        ToolDef {
+            name: "read_pdf".into(),
+            description: "读取文本层 PDF 的文字内容（本版不做 OCR、解密、版面还原）。按页读取：page_start 从 1 起，page_count 默认 5、最多 20；返回正文含 [[page:N]] 页标记、总页数、抽取状态与下一次续读游标。长文档请按返回的 offset_bytes 连续续读，不要一次读满上下文。加密、扫描件、字体缺少 ToUnicode、损坏、空文档、超限会返回对应状态与结论，不会把空文本或乱码当作成功。".into(),
+            parameters: json!({"type":"object","properties":{
+                "path":{"type":"string","description":"案例目录或工作目录内的 .pdf 路径"},
+                "page_start":{"type":"integer","minimum":1,"description":"起始页，从 1 开始，默认 1"},
+                "page_count":{"type":"integer","minimum":1,"maximum":20,"description":"本次读取页数，默认 5，最多 20"},
+                "offset_bytes":{"type":"integer","minimum":0,"description":"按上次返回的游标续读，优先于 page_start"},
+                "max_bytes":{"type":"integer","minimum":512,"maximum":7168,"description":"单次输出字节上限，默认和最大 7168"}
+            },"required":["path"]}),
         },
         ToolDef {
             name: "run_command".into(),
@@ -403,6 +415,7 @@ fn dispatch(config: &crate::workflow_config::WorkflowConfig, name: &str, raw_arg
         "get_output" => tool_get_output(&args, ctx),
         "search_kb" => tool_search_kb(&args, ctx),
         "read_kb" => tool_read_kb(&args, ctx),
+        "read_pdf" => crate::pdf::tool(&args, ctx),
         _ => Err(anyhow::anyhow!("未知工具：{name}")),
     }};
 

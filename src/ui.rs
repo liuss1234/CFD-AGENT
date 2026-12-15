@@ -17,6 +17,7 @@ use theme::{apply_style, setup_fonts};
 mod chat;
 mod history;
 mod experience_ui;
+mod jobs;
 use experience_ui::ExperienceDialog;
 use history::{HistoryAction, HistoryJob};
 mod queue;
@@ -320,6 +321,23 @@ pub struct App {
     case_dir: Option<PathBuf>,
     output_viewer: crate::markdown::Viewer,
     result_files: Vec<PathBuf>,
+    /// 结果页「求解任务」面板：只读列表与刷新状态
+    jobs: Vec<crate::solver_job::JobRow>,
+    jobs_unreadable: usize,
+    jobs_refreshed: Option<Instant>,
+    /// 本次进入结果页后的刷新次数（用于验证离开页面不再自动刷新）
+    jobs_refresh_count: usize,
+    jobs_error: Option<String>,
+    jobs_expanded: Option<String>,
+    /// 中止/标记失败的后台任务
+    jobs_task: Option<Receiver<Result<String, String>>>,
+    /// 待二次确认的中止任务
+    jobs_pending_stop: Option<String>,
+    /// 待二次确认的标记失败任务与原因输入
+    jobs_pending_resolve: Option<String>,
+    jobs_resolve_reason: String,
+    /// 异常任务的只读核查详情
+    jobs_inspect: Option<(String, Result<serde_json::Value, String>)>,
     /// 连接结果常驻设置页，避免浮层消失后找不到失败原因。
     connection_result: Option<Result<String, String>>,
     /// 结果校验运行时的导入测试结果（后台线程执行，避免阻塞界面）
@@ -434,6 +452,17 @@ impl App {
             case_dir: None,
             output_viewer: crate::markdown::Viewer::default(),
             result_files: Vec::new(),
+            jobs: Vec::new(),
+            jobs_unreadable: 0,
+            jobs_refreshed: None,
+            jobs_refresh_count: 0,
+            jobs_error: None,
+            jobs_expanded: None,
+            jobs_task: None,
+            jobs_pending_stop: None,
+            jobs_pending_resolve: None,
+            jobs_resolve_reason: String::new(),
+            jobs_inspect: None,
             connection_result: None,
             runtime_test_rx: None,
             runtime_test_result: None,
@@ -490,6 +519,7 @@ impl App {
             }
         }
         self.poll_history_job();
+        self.poll_jobs_task();
         self.dispatch_pending();
         if let Some(rx) = &self.test_rx {
             match rx.try_recv() {
@@ -1283,6 +1313,9 @@ impl eframe::App for App {
                         });
                 }
                 View::Results => {
+                    if self.prev_view != View::Results {
+                        self.refresh_jobs(true);
+                    }
                     egui::Frame::NONE
                         .inner_margin(Margin::symmetric(16, 8))
                         .show(ui, |ui| self.results_ui(ui));
@@ -1292,7 +1325,7 @@ impl eframe::App for App {
                     // 只在启动时扫描会让「技能」页签长期显示为空。
                     if self.prev_view != View::Settings {
                         self.skills = skill::list();
-                        self.kb_docs = kb::list_docs();
+                        self.kb_docs = kb::list_docs_warm();
                         // 打开设置页时自动关联本机工具，已识别的路径直接只读展示
                         crate::adapters::autodetect_config(&mut self.draft);
                     }
@@ -1318,6 +1351,8 @@ impl eframe::App for App {
         }
 
         self.history_delete_dialog(ctx);
+        self.stop_confirm_dialog(ctx);
+        self.resolve_confirm_dialog(ctx);
         self.experience_review_dialog(ctx);
         self.about_dialog(ctx);
         self.notice_overlay(ctx);

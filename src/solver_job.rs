@@ -72,23 +72,47 @@ fn latest(root: &Path) -> Result<Option<String>> {
 fn terminal(state: &Value) -> bool {
     matches!(
         state["state"].as_str(),
-        Some("finished" | "failed" | "timed_out")
+        Some("finished" | "failed" | "timed_out" | "cancelled")
     )
 }
 
-fn snapshot(root: &Path, id: &str) -> Result<Value> {
-    let dir = directory(root, id)?;
-    let mut s = read(&dir.join("state.json")).context("请核对任务记录，勿自动重投")?;
-    ensure!(
-        s["job_id"] == id && s["directory"] == json!(dir),
-        "任务记录不匹配"
-    );
+/// 可中止的状态：只有排队中与求解中可以结束进程。
+fn stoppable(state: &Value) -> bool {
+    matches!(state["state"].as_str(), Some("queued" | "running"))
+}
+
+/// 异常状态：监控进程不可用，需要用户核查后再收口。
+fn abnormal(state: &Value) -> bool {
+    matches!(state["state"].as_str(), Some("unknown" | "untracked"))
+}
+
+/// 状态中文映射：界面统一使用，工具返回仍保留英文协议值。
+pub(crate) fn state_label(state: &str) -> &'static str {
+    match state {
+        "queued" => "排队中",
+        "running" => "求解中",
+        "finished" => "已完成",
+        "failed" => "失败",
+        "timed_out" => "超时",
+        "cancelled" => "已中止",
+        "unknown" => "状态不明",
+        "untracked" => "未跟踪",
+        _ => "状态不明",
+    }
+}
+
+/// 记录中的 PID（只接受任务记录自身的数值）。
+fn record_pid(state: &Value, key: &str) -> Option<u32> {
+    state[key]
+        .as_u64()
+        .and_then(|value| u32::try_from(value).ok())
+        .filter(|pid| *pid > 0)
+}
+
+/// 依据任务记录派生当前状态；只读，不启动进程、不写文件。
+fn derive(mut s: Value, dir: &Path) -> Value {
     if !terminal(&s) {
-        let alive = |k: &str| {
-            s[k].as_u64()
-                .and_then(|v| u32::try_from(v).ok())
-                .is_some_and(crate::agent::pid_alive)
-        };
+        let alive = |key: &str| record_pid(&s, key).is_some_and(crate::agent::pid_alive);
         if !alive("worker_pid") {
             s["state"] = if alive("pid") {
                 json!("untracked")
@@ -98,8 +122,328 @@ fn snapshot(root: &Path, id: &str) -> Result<Value> {
             s["warning"] = json!("监控进程不可用，需核查原任务与产物，禁止自动重投");
         }
     }
-    s["progress"] = monitors(&dir, true)?;
+    s["progress"] = monitors(dir, true).unwrap_or_else(|_| json!([]));
+    s
+}
+
+fn snapshot(root: &Path, id: &str) -> Result<Value> {
+    let dir = directory(root, id)?;
+    let s = read(&dir.join("state.json")).context("请核对任务记录，勿自动重投")?;
+    ensure!(
+        s["job_id"] == id && s["directory"] == json!(dir),
+        "任务记录不匹配"
+    );
+    Ok(derive(s, &dir))
+}
+
+/// 结果页任务行：只保留界面需要展示的只读字段。
+#[derive(Clone, Debug)]
+pub(crate) struct JobRow {
+    pub job_id: String,
+    pub state: String,
+    pub pid: Option<u32>,
+    pub submitted: String,
+    pub elapsed_s: Option<f64>,
+    pub iteration: Option<u64>,
+    pub residual: Vec<(String, f64)>,
+    pub residual_converged: Option<bool>,
+    pub directory: PathBuf,
+    pub warning: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct JobList {
+    pub rows: Vec<JobRow>,
+    /// 无法读取的任务记录数量（损坏/超大/目录被删）
+    pub unreadable: usize,
+}
+
+/// 面板展示上限：按提交时间倒序，最多 20 条。
+const LIST_LIMIT: usize = 20;
+
+/// 解析 `YYYY-MM-DD HH:MM:SS` 本地时间，用于运行中任务的耗时估算。
+fn parse_local(text: &str) -> Option<chrono::DateTime<chrono::Local>> {
+    use chrono::TimeZone;
+    let naive = chrono::NaiveDateTime::parse_from_str(text.trim(), "%Y-%m-%d %H:%M:%S").ok()?;
+    chrono::Local.from_local_datetime(&naive).single()
+}
+
+fn elapsed_s(state: &Value) -> Option<f64> {
+    if terminal(state) {
+        return state["duration"].as_f64();
+    }
+    let started = parse_local(state["started"].as_str()?)?;
+    let now = chrono::Local::now();
+    if now <= started {
+        return Some(0.0);
+    }
+    Some((now - started).num_milliseconds() as f64 / 1000.0)
+}
+
+fn row(id: &str, state: &Value, dir: &Path) -> JobRow {
+    let latest = state["progress"]
+        .as_array()
+        .and_then(|rows| rows.first())
+        .cloned()
+        .unwrap_or(Value::Null);
+    let residual = latest["values"]
+        .as_object()
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(|(name, value)| value.as_f64().map(|v| (name.clone(), v)))
+                .collect()
+        })
+        .unwrap_or_default();
+    JobRow {
+        job_id: id.to_string(),
+        state: state["state"].as_str().unwrap_or("unknown").to_string(),
+        pid: record_pid(state, "pid").or_else(|| record_pid(state, "worker_pid")),
+        submitted: state["submitted"].as_str().unwrap_or_default().to_string(),
+        elapsed_s: elapsed_s(state),
+        iteration: latest["iteration"].as_u64(),
+        residual,
+        residual_converged: state["residual_converged"].as_bool(),
+        directory: dir.to_path_buf(),
+        warning: state["warning"].as_str().map(str::to_string),
+        error: state["error"].as_str().map(str::to_string),
+    }
+}
+
+/// 只读任务列表：扫描当前案例的任务目录，跳过损坏记录，按提交时间倒序。
+pub(crate) fn list(root: &Path) -> JobList {
+    let runs = root.join(DIR_PROJECT).join("qflux_runs");
+    let mut rows = Vec::new();
+    let mut unreadable = 0usize;
+    let Ok(entries) = fs::read_dir(&runs) else {
+        return JobList::default();
+    };
+    for entry in entries.flatten() {
+        let Some(id) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.strip_prefix("job-"))
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        // 目录被删、符号链接、越界或记录损坏都计为无法读取，不影响其他任务。
+        let loaded = directory(root, &id).and_then(|dir| {
+            ensure!(
+                entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false),
+                "任务目录不可用"
+            );
+            let state = read(&dir.join("state.json"))?;
+            ensure!(
+                state["job_id"] == id.as_str() && state["directory"] == json!(dir),
+                "任务记录不匹配"
+            );
+            Ok(row(&id, &derive(state, &dir), &dir))
+        });
+        match loaded {
+            Ok(row) => rows.push(row),
+            Err(_) => unreadable += 1,
+        }
+    }
+    rows.sort_by(|a, b| b.submitted.cmp(&a.submitted).then_with(|| b.job_id.cmp(&a.job_id)));
+    rows.truncate(LIST_LIMIT);
+    JobList { rows, unreadable }
+}
+
+/// 获取任务提交/中止锁：短暂等待而不是立即失败，避免并发提交与中止互相打断。
+fn lock_jobs(parent: &Path) -> Result<File> {
+    let guard = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(parent.join("job.lock"))?;
+    let mut waited = 0u64;
+    loop {
+        match guard.try_lock() {
+            Ok(()) => return Ok(guard),
+            Err(error) if waited < 1500 => {
+                std::thread::sleep(Duration::from_millis(25));
+                waited += 25;
+                let _ = error;
+            }
+            Err(error) => {
+                return Err(anyhow::anyhow!(
+                    "有任务正在提交或中止，请稍后重试：{error}"
+                ))
+            }
+        }
+    }
+}
+
+/// 中止排队中/运行中的任务：只结束任务记录里的进程，不删除任何产物。
+pub(crate) fn stop(root: &Path, id: &str) -> Result<Value> {
+    let dir = directory(root, id)?;
+    let path_state = dir.join("state.json");
+    ensure!(
+        path_state.try_exists().unwrap_or(false) && !path_state.is_symlink(),
+        "任务记录不存在"
+    );
+    // 与 start 共用提交锁：并发两个 stop 只有一个能真正结束进程。
+    let parent = dir.parent().context("任务目录异常")?;
+    let _guard = lock_jobs(parent)?;
+    let mut s = read(&path_state).context("任务记录损坏，请先核查")?;
+    ensure!(
+        s["job_id"] == id && s["directory"] == json!(dir),
+        "任务记录不匹配"
+    );
+    let current = s["state"].as_str().unwrap_or("unknown").to_string();
+    if terminal(&s) {
+        s.as_object_mut().unwrap().remove("token");
+        s["stop_ignored"] = json!(true);
+        s["notice"] = json!(format!("任务已是终态（{current}），未做修改"));
+        return Ok(s);
+    }
+    if !stoppable(&s) {
+        s.as_object_mut().unwrap().remove("token");
+        s["stop_ignored"] = json!(true);
+        s["notice"] = json!(format!(
+            "任务状态为 {current}，只有排队中或求解中可中止；请先核查再处置"
+        ));
+        return Ok(s);
+    }
+
+    let worker = record_pid(&s, "worker_pid");
+    let solver = record_pid(&s, "pid");
+    let had_worker = worker.is_some_and(crate::agent::pid_alive);
+    let had_solver = solver.is_some_and(crate::agent::pid_alive);
+    // 先结束监督进程树（Windows 上 /T 会连同 QSolver 一起结束）。
+    if let Some(pid) = worker.filter(|pid| crate::agent::pid_alive(*pid)) {
+        crate::process::kill_pid_tree(pid);
+        crate::process::wait_pid_gone(pid, Duration::from_secs(2));
+    }
+    // 再核对求解进程是否仍存活并补杀；仍在运行则拒绝写终态。
+    if let Some(pid) = solver {
+        if crate::agent::pid_alive(pid) {
+            crate::process::kill_pid_tree(pid);
+            ensure!(
+                crate::process::wait_pid_gone(pid, Duration::from_secs(3)),
+                "求解进程 {pid} 未退出，任务未标记中止"
+            );
+        }
+    }
+    // 冲突检查：结束进程期间记录被改写时以磁盘为准，不覆盖。
+    let latest_state = read(&path_state).context("任务记录损坏，请先核查")?;
+    ensure!(
+        latest_state["state"] == json!(current) && latest_state["job_id"] == json!(id),
+        "任务记录已被外部修改，请刷新后重新核查"
+    );
+    s["state"] = json!("cancelled");
+    s["cancelled_at"] = json!(crate::store::now_text());
+    s["cancel_reason"] = json!("用户中止");
+    if !had_worker && !had_solver {
+        s["warning"] = json!("进程已不存在，按用户中止处理");
+    }
+    s.as_object_mut().unwrap().remove("token");
+    write_json(&path_state, &s)?;
     Ok(s)
+}
+
+/// 只读核查详情：状态字段、PID 存活、日志与末场存在性、最近残差。
+pub(crate) fn inspect(root: &Path, id: &str) -> Result<Value> {
+    let dir = directory(root, id)?;
+    let raw = read(&dir.join("state.json")).context("任务记录损坏，无法核查")?;
+    ensure!(
+        raw["job_id"] == id && raw["directory"] == json!(dir),
+        "任务记录不匹配"
+    );
+    let derived = derive(raw.clone(), &dir);
+    let mut files = serde_json::Map::new();
+    for name in ["stdout.log", "stderr.log", "worker.log", "timeline.txt"] {
+        let path = dir.join(name);
+        files.insert(
+            name.to_string(),
+            json!({
+                "exists": path.is_file(),
+                "size": path.metadata().map(|meta| meta.len()).unwrap_or(0),
+            }),
+        );
+    }
+    let field = latest_field(&dir).ok();
+    files.insert(
+        "field".to_string(),
+        json!({
+            "exists": field.is_some(),
+            "path": field.as_ref().map(|(_, path)| path.display().to_string()),
+            "size": field.as_ref().and_then(|(_, path)| path.metadata().ok()).map(|meta| meta.len()).unwrap_or(0),
+            "iteration": field.as_ref().map(|(step, _)| *step),
+        }),
+    );
+    let mut detail = derived.clone();
+    detail.as_object_mut().unwrap().remove("token");
+    detail["worker_pid"] = raw["worker_pid"].clone();
+    detail["worker_alive"] = json!(record_pid(&raw, "worker_pid").is_some_and(crate::agent::pid_alive));
+    detail["pid"] = raw["pid"].clone();
+    detail["pid_alive"] = json!(record_pid(&raw, "pid").is_some_and(crate::agent::pid_alive));
+    detail["submitted"] = raw["submitted"].clone();
+    detail["started"] = raw["started"].clone();
+    detail["ended"] = raw["ended"].clone();
+    detail["files"] = Value::Object(files);
+    detail["readonly"] = json!(true);
+    Ok(detail)
+}
+
+/// 「标记为失败（保留产物）」：仅异常态可用，不删除、不移动任何文件。
+pub(crate) fn resolve_failed(root: &Path, id: &str, reason: &str) -> Result<Value> {
+    let reason = reason.trim();
+    let length = reason.chars().count();
+    ensure!(!reason.is_empty(), "必须填写标记失败的原因");
+    ensure!(length <= 200, "原因最多 200 字，当前 {length} 字");
+    let dir = directory(root, id)?;
+    let path_state = dir.join("state.json");
+    ensure!(
+        path_state.try_exists().unwrap_or(false) && !path_state.is_symlink(),
+        "任务记录不存在"
+    );
+    let raw = read(&path_state).context("任务记录损坏，请先核查")?;
+    ensure!(
+        raw["job_id"] == id && raw["directory"] == json!(dir),
+        "任务记录不匹配"
+    );
+    let derived = derive(raw.clone(), &dir);
+    ensure!(
+        abnormal(&derived),
+        "只有状态不明或未跟踪的任务可以标记失败，当前为 {}",
+        derived["state"].as_str().unwrap_or("unknown")
+    );
+    let mut state = raw.clone();
+    state["state"] = json!("failed");
+    state["resolved_by"] = json!("user");
+    state["resolved_reason"] = json!(reason);
+    state["resolved_at"] = json!(crate::store::now_text());
+    let mut events = state["events"].as_array().cloned().unwrap_or_default();
+    events.push(json!({
+        "at": crate::store::now_text(),
+        "action": "resolve_failed",
+        "by": "user",
+        "reason": reason,
+        "from": derived["state"],
+    }));
+    // 只保留最近 20 条事件，避免状态文件无限增长。
+    if events.len() > 20 {
+        events.drain(0..events.len() - 20);
+    }
+    state["events"] = json!(events);
+    state.as_object_mut().unwrap().remove("token");
+    // 写前再次比对磁盘内容：外部修改后拒绝覆盖，要求重新核查。
+    guarded_write(&path_state, &raw, &state)?;
+    Ok(state)
+}
+
+/// 校验磁盘记录仍是刚才读到的那份，再原子替换写入。
+fn guarded_write(path: &Path, expected: &Value, state: &Value) -> Result<()> {
+    let fresh = read(path).context("任务记录损坏，请先核查")?;
+    ensure!(
+        fresh == *expected,
+        "任务记录已被外部修改，请重新核查后再标记失败"
+    );
+    write_json(path, state)
 }
 
 pub(crate) fn summary(root: &Path) -> Option<String> {
@@ -141,6 +485,27 @@ pub(crate) fn tool(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
         },
     };
     let dir = directory(root, &id)?;
+    if action == "stop" {
+        let mut s = stop(root, &id)?;
+        let ignored = s["stop_ignored"] == json!(true);
+        s.as_object_mut().unwrap().remove("token");
+        s["stopped"] = json!(!ignored && s["state"] == "cancelled");
+        if !ignored {
+            (ctx.emit)(ToolEv::Log(format!(
+                "已中止 {id}；任务目录、日志与末场保留，不会自动重投"
+            )));
+        }
+        return Ok(s.to_string());
+    }
+    if action == "resolve_failed" {
+        let reason = args["reason"].as_str().unwrap_or_default();
+        let mut s = resolve_failed(root, &id, reason)?;
+        s.as_object_mut().unwrap().remove("token");
+        (ctx.emit)(ToolEv::Log(format!(
+            "已将异常任务 {id} 标记为失败（保留产物）"
+        )));
+        return Ok(s.to_string());
+    }
     if action == "start" {
         ensure!(!ctx.cfg.qflux.live_gui, "实时 GUI 模式禁止启动离线求解任务");
         let path = resolve_path(ctx, args["qfx"].as_str().context("缺少 qfx")?)?;
@@ -225,6 +590,9 @@ pub(crate) fn tool(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
 }
 
 fn verify(dir: &Path, state: &Value) -> Result<()> {
+    if state["state"] == "cancelled" {
+        bail!("任务已中止（cancelled），不能作为完成结果校验");
+    }
     ensure!(
         state["state"] == "finished" && state["exit"] == 0,
         "任务没有成功退出记录"
@@ -650,6 +1018,306 @@ mod tests {
             .to_string()
             .contains("取消等待"));
         assert_eq!(snapshot(&root, "sample").unwrap()["state"], "running");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 合成一条任务记录；pid/worker_pid 指向不存在的进程，避免测试误杀本机程序。
+    fn job(root: &Path, id: &str, state: &str, submitted: &str) -> PathBuf {
+        let dir = directory(root, id).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        write_json(
+            &dir.join("state.json"),
+            &json!({
+                "job_id": id,
+                "directory": dir,
+                "state": state,
+                "submitted": submitted,
+                "pid": 4294967294u32,
+                "worker_pid": 4294967293u32,
+                "token": "secret-token-value",
+            }),
+        )
+        .unwrap();
+        dir
+    }
+
+    /// 让记录中的监督进程指向当前（存活）进程；只用于读路径与拒绝分支测试。
+    fn live_worker(dir: &Path) {
+        let path = dir.join("state.json");
+        let mut state = read(&path).unwrap();
+        state["worker_pid"] = json!(std::process::id());
+        write_json(&path, &state).unwrap();
+    }
+
+    #[test]
+    fn state_labels_and_terminal_set_include_cancelled() {
+        for (state, label) in [
+            ("queued", "排队中"),
+            ("running", "求解中"),
+            ("finished", "已完成"),
+            ("failed", "失败"),
+            ("timed_out", "超时"),
+            ("cancelled", "已中止"),
+            ("unknown", "状态不明"),
+            ("untracked", "未跟踪"),
+        ] {
+            assert_eq!(state_label(state), label);
+        }
+        assert!(terminal(&json!({"state":"cancelled"})));
+        assert!(!terminal(&json!({"state":"running"})));
+        assert!(stoppable(&json!({"state":"queued"})));
+        assert!(!stoppable(&json!({"state":"cancelled"})));
+        assert!(abnormal(&json!({"state":"untracked"})));
+        assert!(!abnormal(&json!({"state":"failed"})));
+    }
+
+    #[test]
+    fn list_sorts_by_submitted_desc_and_skips_broken_records() {
+        let root = temp();
+        job(&root, "alpha", "finished", "2026-12-15 08:00:00");
+        live_worker(&job(&root, "beta", "running", "2026-12-15 09:00:00"));
+        let broken = directory(&root, "broken").unwrap();
+        fs::create_dir_all(&broken).unwrap();
+        fs::write(broken.join("state.json"), "{not json").unwrap();
+        let missing = directory(&root, "missing").unwrap();
+        fs::create_dir_all(&missing).unwrap();
+        let list = list(&root);
+        assert_eq!(list.unreadable, 2, "损坏与缺记录都要计入无法读取");
+        assert_eq!(
+            list.rows.iter().map(|row| row.job_id.as_str()).collect::<Vec<_>>(),
+            vec!["beta", "alpha"],
+            "按提交时间倒序"
+        );
+        assert_eq!(list.rows[0].state, "running");
+        assert_eq!(list.rows[0].elapsed_s, None, "没有 started 时不估算耗时");
+        // 面板数据不经序列化携带 token，任何字段都不应泄漏凭据。
+        let rendered = format!("{:?}", list.rows);
+        assert!(!rendered.contains("secret-token-value"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn list_is_read_only_and_keeps_state_bytes_and_mtime() {
+        let root = temp();
+        let dir = job(&root, "quiet", "finished", "2026-12-15 08:00:00");
+        let path = dir.join("state.json");
+        let before = fs::read(&path).unwrap();
+        let mtime = path.metadata().unwrap().modified().unwrap();
+        for _ in 0..3 {
+            let list = list(&root);
+            assert_eq!(list.rows.len(), 1);
+            assert_eq!(snapshot(&root, "quiet").unwrap()["state"], "finished");
+        }
+        assert_eq!(fs::read(&path).unwrap(), before, "刷新不得改写 state.json");
+        assert_eq!(
+            path.metadata().unwrap().modified().unwrap(),
+            mtime,
+            "刷新不得触碰 state.json 修改时间"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stop_only_touches_stoppable_records_and_is_idempotent() {
+        let root = temp();
+        for state in ["finished", "failed", "timed_out", "cancelled"] {
+            let dir = job(&root, state, state, "2026-12-15 08:00:00");
+            let before = fs::read(dir.join("state.json")).unwrap();
+            let result = stop(&root, state).unwrap();
+            assert_eq!(result["stop_ignored"], true, "{state} 应幂等返回当前状态");
+            assert_eq!(fs::read(dir.join("state.json")).unwrap(), before, "{state} 状态文件不得改变");
+        }
+        // 非终态但进程已不存在：收敛为 cancelled 并给出说明。
+        let dir = job(&root, "ghost", "running", "2026-12-15 09:00:00");
+        let stopped = stop(&root, "ghost").unwrap();
+        assert_eq!(stopped["state"], "cancelled");
+        assert_eq!(stopped["cancel_reason"], "用户中止");
+        assert!(stopped["cancelled_at"].as_str().is_some());
+        assert!(stopped["warning"].as_str().unwrap().contains("进程已不存在"));
+        assert!(!stopped.to_string().contains("secret-token-value"));
+        let after = read(&dir.join("state.json")).unwrap();
+        assert_eq!(after["state"], "cancelled");
+        assert!(after["token"].is_null(), "写回时移除 token");
+        // 再次 stop 幂等，不重复处理。
+        let again = stop(&root, "ghost").unwrap();
+        assert_eq!(again["stop_ignored"], true);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn job_tool_stop_and_resolve_keep_stage_and_hide_token() {
+        let root = temp();
+        job(&root, "mid", "running", "2026-12-15 09:00:00");
+        job(&root, "odd", "unknown", "2026-12-15 08:00:00");
+        let mut cfg = crate::config::Config::default();
+        let mut wf = crate::workflow::Workflow::default();
+        wf.reset(root.to_string_lossy().to_string());
+        wf.stage = crate::workflow::Stage::Solve;
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut ctx = ToolCtx {
+            cfg: &mut cfg,
+            wf: &mut wf,
+            cancel: &cancel,
+            emit: &mut |_| {},
+        };
+        // stop / resolve_failed 是任务级操作，不得推进或回退工作流阶段。
+        let stopped = tool(&json!({"action":"stop","job_id":"mid"}), &mut ctx).unwrap();
+        assert!(stopped.contains("\"state\":\"cancelled\""), "{stopped}");
+        assert!(!stopped.contains("secret-token-value"), "{stopped}");
+        assert_eq!(ctx.wf.stage, crate::workflow::Stage::Solve);
+        assert!(tool(&json!({"action":"resolve_failed","job_id":"odd"}), &mut ctx).is_err());
+        let resolved = tool(
+            &json!({"action":"resolve_failed","job_id":"odd","reason":"进程异常退出"}),
+            &mut ctx,
+        )
+        .unwrap();
+        assert!(resolved.contains("\"resolved_by\":\"user\""), "{resolved}");
+        assert!(!resolved.contains("secret-token-value"), "{resolved}");
+        assert_eq!(ctx.wf.stage, crate::workflow::Stage::Solve);
+        // stop 后 get_state 摘要不再显示 finished/运行中。
+        let status = tool(&json!({"action":"status","job_id":"mid"}), &mut ctx).unwrap();
+        assert!(status.contains("cancelled"), "{status}");
+        let verified = tool(&json!({"action":"verify","job_id":"mid"}), &mut ctx).unwrap_err();
+        assert!(verified.to_string().contains("已中止"), "{verified}");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stop_rejects_cross_case_and_invalid_ids_without_killing_processes() {
+        let root = temp();
+        let other = temp();
+        job(&root, "alpha", "running", "2026-12-15 09:00:00");
+        assert!(stop(&other, "alpha").is_err(), "跨案例任务必须拒绝");
+        for id in ["..", "a/b", ""] {
+            assert!(stop(&root, id).is_err(), "非法 job_id 必须拒绝：{id}");
+        }
+        // 记录中的 PID 已不存在，派生状态为 unknown；任何拒绝分支都不得改写记录。
+        assert_eq!(snapshot(&root, "alpha").unwrap()["state"], "unknown");
+        // 合成记录指向无害进程时，拒绝分支不得误杀该进程。
+        let mut harmless = std::process::Command::new(crate::test_python())
+            .args(["-c", "import time; time.sleep(30)"])
+            .spawn()
+            .unwrap();
+        let dir = directory(&root, "harmless").unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        write_json(
+            &dir.join("state.json"),
+            &json!({
+                "job_id": "harmless",
+                "directory": dir,
+                "state": "finished",
+                "pid": harmless.id(),
+                "worker_pid": 4294967293u32,
+            }),
+        )
+        .unwrap();
+        let ignored = stop(&root, "harmless").unwrap();
+        assert_eq!(ignored["stop_ignored"], true);
+        assert!(crate::agent::pid_alive(harmless.id()), "终态任务的中止必须不改动进程");
+        let _ = harmless.kill();
+        let _ = harmless.wait();
+        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(other).unwrap();
+    }
+
+    #[test]
+    fn resolve_failed_only_accepts_abnormal_states_and_records_event() {
+        let root = temp();
+        for state in ["running", "queued", "finished", "failed", "cancelled", "timed_out"] {
+            let dir = job(&root, state, state, "2026-12-15 08:00:00");
+            // running/queued 需要存活的监督进程才会保持非异常态。
+            live_worker(&dir);
+            let before = fs::read(dir.join("state.json")).unwrap();
+            assert!(resolve_failed(&root, state, "用户确认异常").is_err(), "{state} 必须拒绝");
+            assert_eq!(fs::read(dir.join("state.json")).unwrap(), before, "{state} 文件不得改变");
+        }
+        for id in ["unknown", "untracked"] {
+            let dir = job(&root, id, id, "2026-12-15 09:00:00");
+            if id == "untracked" {
+                // untracked = 监督进程已退出但求解进程仍存活。
+                let path = dir.join("state.json");
+                let mut state = read(&path).unwrap();
+                state["pid"] = json!(std::process::id());
+                write_json(&path, &state).unwrap();
+            }
+            let state = resolve_failed(&root, id, "  求解进程异常退出  ").unwrap();
+            assert_eq!(state["state"], "failed");
+            assert_eq!(state["resolved_by"], "user");
+            assert_eq!(state["resolved_reason"], "求解进程异常退出");
+            assert!(state["resolved_at"].as_str().is_some());
+            assert_eq!(state["events"].as_array().unwrap().len(), 1);
+            assert_eq!(state["events"][0]["from"], id);
+            let saved = read(&dir.join("state.json")).unwrap();
+            assert_eq!(saved["resolved_reason"], "求解进程异常退出");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn resolve_failed_validates_reason_and_keeps_last_twenty_events() {
+        let root = temp();
+        let dir = job(&root, "odd", "unknown", "2026-12-15 09:00:00");
+        assert!(resolve_failed(&root, "odd", "").is_err());
+        assert!(resolve_failed(&root, "odd", "   ").is_err());
+        let too_long = "原".repeat(201);
+        assert!(resolve_failed(&root, "odd", &too_long).is_err());
+        // 预置 25 条历史事件，写入后只保留最近 20 条。
+        let mut state = read(&dir.join("state.json")).unwrap();
+        state["events"] = json!((0..25)
+            .map(|index| json!({"at":"2026-12-15 08:00:00","action":"old","index":index}))
+            .collect::<Vec<_>>());
+        write_json(&dir.join("state.json"), &state).unwrap();
+        resolve_failed(&root, "odd", "人工确认失败").unwrap();
+        let saved = read(&dir.join("state.json")).unwrap();
+        let events = saved["events"].as_array().unwrap();
+        assert_eq!(events.len(), 20);
+        assert_eq!(events.last().unwrap()["action"], "resolve_failed");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn guarded_write_refuses_to_overwrite_external_edits() {
+        let root = temp();
+        let dir = job(&root, "race", "unknown", "2026-12-15 09:00:00");
+        let path = dir.join("state.json");
+        let expected = read(&path).unwrap();
+        let mut changed = expected.clone();
+        changed["state"] = json!("running");
+        // 模拟外部脚本在核查与写入之间修改记录。
+        write_json(&path, &changed).unwrap();
+        let before = fs::read(&path).unwrap();
+        let mut next = expected.clone();
+        next["state"] = json!("failed");
+        assert!(guarded_write(&path, &expected, &next).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before, "外部修改必须保留");
+        assert_eq!(read(&path).unwrap()["state"], "running");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn inspect_reports_files_aliveness_and_latest_residual() {
+        let root = temp();
+        let dir = job(&root, "detail", "unknown", "2026-12-15 09:00:00");
+        fs::write(dir.join("stdout.log"), "iter 1\n").unwrap();
+        fs::write(dir.join("worker.log"), "").unwrap();
+        fs::write(dir.join("Case-00042.dat"), "field").unwrap();
+        fs::write(
+            dir.join("region-00-Residual.dat"),
+            "#iter continuity\n42 1e-5\n",
+        )
+        .unwrap();
+        let detail = inspect(&root, "detail").unwrap();
+        assert_eq!(detail["readonly"], true);
+        assert_eq!(detail["state"], "unknown");
+        assert_eq!(detail["pid_alive"], false);
+        assert_eq!(detail["worker_alive"], false);
+        assert_eq!(detail["files"]["stdout.log"]["exists"], true);
+        assert!(detail["files"]["stdout.log"]["size"].as_u64().unwrap() > 0);
+        assert_eq!(detail["files"]["stderr.log"]["exists"], false);
+        assert_eq!(detail["files"]["field"]["exists"], true);
+        assert_eq!(detail["files"]["field"]["iteration"], 42);
+        assert!(detail["progress"].is_array());
+        assert!(!detail.to_string().contains("secret-token-value"));
         fs::remove_dir_all(root).unwrap();
     }
 }
