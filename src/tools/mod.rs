@@ -135,10 +135,11 @@ pub fn defs() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "path": {"type": "string", "description": "文件路径"},
+                    "offset_bytes": {"type":"integer","minimum":0,"description":"按上一页提示的绝对字节偏移续读，优先于 offset_lines，需关闭 tail"},
                     "offset_lines": {"type": "integer", "minimum": 0, "description": "起始行偏移（0 为第一行），用于分段续读"},
                     "max_lines": {"type": "integer", "minimum": 1, "maximum": 5000, "description": "本次返回的最大行数，默认 400"},
                     "tail": {"type": "boolean", "description": "为 true 时返回文件末尾 max_lines 行，适合查看最新日志"},
-                    "max_bytes": {"type": "integer", "description": "单次输出字节上限，默认 50000，最大 500000"}
+                    "max_bytes": {"type": "integer", "description": "单次输出字节上限，默认和最大 7168，至少 4"}
                 },
                 "required": ["path"]
             }),
@@ -181,11 +182,22 @@ pub fn defs() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "qflux_execute".into(),
-            description: "在绑定的 QFLUX GUI 宿主中实时执行 Python，适用于网格导入、工程设置和后处理。code 与 script 必须二选一。宿主未连接时失败，不回退独立进程；不要初始化/关闭宿主或直接套用带 argparse 的离线脚本。较长操作拆成多个短调用，GUI 可能在每次调用结束后刷新，不保证逐条命令动画。".into(),
+            description: "在绑定的 QFLUX GUI 宿主中实时执行 Python，适用于网格导入、工程设置和后处理。code 与 script 必须二选一。宿主未连接时失败，不回退独立进程；不要初始化/关闭宿主或直接套用带 argparse 的离线脚本。长操作自动等待宿主记录。修改工程时指定 operation_id，状态未知请用同编号和相同代码查询，禁止换编号重发。可用 qagent.cylinders(specs, draw) 批量复用切面，qagent.capabilities() 探测接口，qagent.open_once(case, data) 复用当前场，qagent.save_checked(path, verify, edit=None) 批量修改并回读验证后另存一次。".into(),
             parameters: json!({"type":"object","properties":{
+                "operation_id":{"type":"string","description":"同案例内唯一编号，英文字母、数字、下划线及横线，最多 96 字符。重复编号只查已有记录。"},
                 "code":{"type":"string","description":"使用当前 GUI 上下文的 Python 代码"},
                 "script":{"type":"string","description":"案例或允许目录中的 UTF-8 Python 脚本路径"}
             }}),
+        },
+        ToolDef {
+            name: "qflux_job".into(),
+            description: "管理本地离线 QSolver 任务。仅用户明确要求计算且工程已经回读确认后 start。必须指定唯一 job_id 和当前案例内的 qfx，核数由设置决定。同一编号只查询。切换会话后用 status 或 wait 恢复跟踪，省略编号查询最近一次。monitors 只读监控文件，不加载三维场。verify 校验工程、末场哈希和步数匹配。中断等待不停止求解。完成记录仅证明进程和末场，仍需核验收敛与物理量。".into(),
+            parameters: json!({"type":"object","properties":{
+                "action":{"type":"string","enum":["start","status","wait","monitors","verify"]},
+                "job_id":{"type":"string","description":"1 至 64 个英文字母、数字、横线或下划线"},
+                "qfx":{"type":"string","description":"start 时提供案例内已复核的 .qfx 路径"},
+                "seconds":{"type":"integer","minimum":1,"maximum":3600,"description":"wait 单次最长等待秒数，默认 30"}
+            },"required":["action"]}),
         },
         ToolDef {
             name: "qflux_run".into(),
@@ -382,6 +394,7 @@ fn dispatch(config: &crate::workflow_config::WorkflowConfig, name: &str, raw_arg
         "list_files" => tool_list_files(&args, ctx),
         "run_geometry" => tool_run_geometry(&args, ctx, outcome),
         "run_mesh" => tool_run_mesh(&args, ctx, outcome),
+        "qflux_job" => crate::solver_job::tool(&args,ctx),
         "qflux_run" => tool_qflux_run(&args, ctx, outcome),
         "qflux_validate" => tool_qflux_validate(&args, ctx, outcome),
         "qflux_verify" => tool_qflux_verify(ctx),

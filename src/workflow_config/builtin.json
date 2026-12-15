@@ -712,6 +712,7 @@
     }
   ],
   "passthrough_tools": [
+    "qflux_job",
     "configure",
     "get_state",
     "create_case",

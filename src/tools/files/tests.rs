@@ -1,9 +1,11 @@
 //! 随领域实现迁移的原有回归测试，保留原始断言。
 
 use super::*;
-use std::path::PathBuf;
-use crate::tools::{execute, ToolEv, DIR_GEOMETRY, DIR_MESH, DIR_PROJECT, DIR_RESULTS, CASE_SUBDIRS, ToolCtx};
 use crate::tools::context::ctx_setup;
+use crate::tools::{
+    execute, ToolCtx, ToolEv, CASE_SUBDIRS, DIR_GEOMETRY, DIR_MESH, DIR_PROJECT, DIR_RESULTS,
+};
+use std::path::PathBuf;
 
 #[test]
 fn write_and_read_within_workspace() {
@@ -78,7 +80,11 @@ fn create_case_reuse_restores_progress_from_disk() {
     // 同名再次创建：应复用目录并从磁盘恢复进度，而不是把状态清零。
     let out = execute("create_case", r#"{"name":"case-reuse-test"}"#, &mut ctx);
     assert!(out.ok, "{}", out.content);
-    assert!(ctx.wf.mesh_done, "复用时应从磁盘补标网格完成：{}", out.content);
+    assert!(
+        !ctx.wf.mesh_done && out.content.contains("需要重验"),
+        "未验收的网格只能作导入候选：{}",
+        out.content
+    );
     assert!(
         ctx.wf.failed_stage.is_none(),
         "有网格产物时应清除历史失败标记"
@@ -140,12 +146,26 @@ fn configure_skills_rejects_missing_entries_before_other_changes() {
     let (mut cfg, mut wf, cancel) = ctx_setup();
     let before = cfg.qflux.root.clone();
     let mut emit = |_e: ToolEv| {};
-    let mut ctx = ToolCtx { cfg:&mut cfg,wf:&mut wf,cancel:&cancel,emit:&mut emit };
-    let out = execute("configure", r#"{"enabled_skills":["missing-skill-qflux-preflight-test"],"qflux_path":"invalid-change"}"#, &mut ctx);
+    let mut ctx = ToolCtx {
+        cfg: &mut cfg,
+        wf: &mut wf,
+        cancel: &cancel,
+        emit: &mut emit,
+    };
+    let out = execute(
+        "configure",
+        r#"{"enabled_skills":["missing-skill-qflux-preflight-test"],"qflux_path":"invalid-change"}"#,
+        &mut ctx,
+    );
     assert!(!out.ok && out.content.contains("技能尚未安装"));
     assert_eq!(cfg.qflux.root, before);
     cfg.enabled_skills = vec!["previous-enabled".into()];
-    let mut ctx = ToolCtx { cfg:&mut cfg,wf:&mut wf,cancel:&cancel,emit:&mut emit };
+    let mut ctx = ToolCtx {
+        cfg: &mut cfg,
+        wf: &mut wf,
+        cancel: &cancel,
+        emit: &mut emit,
+    };
     assert!(execute("configure", r#"{"enabled_skills":[]}"#, &mut ctx).ok);
     assert!(cfg.enabled_skills.is_empty());
 }
@@ -263,7 +283,12 @@ fn attachment_lands_in_delivery_subdir() {
 fn create_case_creates_subdirs_and_sets_workflow() {
     let (mut cfg, mut wf, cancel) = ctx_setup();
     let mut emit = |_e: ToolEv| {};
-    let mut ctx = ToolCtx { cfg: &mut cfg, wf: &mut wf, cancel: &cancel, emit: &mut emit };
+    let mut ctx = ToolCtx {
+        cfg: &mut cfg,
+        wf: &mut wf,
+        cancel: &cancel,
+        emit: &mut emit,
+    };
     let out = execute("create_case", r#"{"name":"airfoil-01"}"#, &mut ctx);
     assert!(out.ok, "{}", out.content);
     assert!(out.content.contains("案例已创建"));
@@ -286,17 +311,31 @@ fn create_case_reuses_existing_case_dir() {
     let mut emit = |_e: ToolEv| {};
     // 先创建一次
     {
-        let mut ctx = ToolCtx { cfg: &mut cfg, wf: &mut wf, cancel: &cancel, emit: &mut emit };
+        let mut ctx = ToolCtx {
+            cfg: &mut cfg,
+            wf: &mut wf,
+            cancel: &cancel,
+            emit: &mut emit,
+        };
         let out = execute("create_case", r#"{"name":"naca0012"}"#, &mut ctx);
         assert!(out.ok, "{}", out.content);
     }
     let first_dir = wf.case_dir.clone();
     // 再创建同名，应复用
     {
-        let mut ctx = ToolCtx { cfg: &mut cfg, wf: &mut wf, cancel: &cancel, emit: &mut emit };
+        let mut ctx = ToolCtx {
+            cfg: &mut cfg,
+            wf: &mut wf,
+            cancel: &cancel,
+            emit: &mut emit,
+        };
         let out = execute("create_case", r#"{"name":"naca0012"}"#, &mut ctx);
         assert!(out.ok, "{}", out.content);
-        assert!(out.content.contains("复用已有案例目录"), "应提示复用：{}", out.content);
+        assert!(
+            out.content.contains("复用已有案例目录"),
+            "应提示复用：{}",
+            out.content
+        );
     }
     assert_eq!(wf.case_dir, first_dir, "复用时工作流目录不应改变");
     let _ = std::fs::remove_dir_all(PathBuf::from(&cfg.workspace));
@@ -306,8 +345,17 @@ fn create_case_reuses_existing_case_dir() {
 fn create_case_rejects_path_traversal_names() {
     let (mut cfg, mut wf, cancel) = ctx_setup();
     let mut emit = |_e: ToolEv| {};
-    let mut ctx = ToolCtx { cfg: &mut cfg, wf: &mut wf, cancel: &cancel, emit: &mut emit };
-    for bad in [r#"{"name":"../evil"}"#, r#"{"name":"a/b"}"#, r#"{"name":"a\\b"}"#] {
+    let mut ctx = ToolCtx {
+        cfg: &mut cfg,
+        wf: &mut wf,
+        cancel: &cancel,
+        emit: &mut emit,
+    };
+    for bad in [
+        r#"{"name":"../evil"}"#,
+        r#"{"name":"a/b"}"#,
+        r#"{"name":"a\\b"}"#,
+    ] {
         let out = execute("create_case", bad, &mut ctx);
         assert!(!out.ok, "应拒绝非法案例名 {bad}：{}", out.content);
     }
@@ -319,17 +367,35 @@ fn list_files_returns_case_root_by_default() {
     let (mut cfg, mut wf, cancel) = ctx_setup();
     let mut emit = |_e: ToolEv| {};
     {
-        let mut ctx = ToolCtx { cfg: &mut cfg, wf: &mut wf, cancel: &cancel, emit: &mut emit };
+        let mut ctx = ToolCtx {
+            cfg: &mut cfg,
+            wf: &mut wf,
+            cancel: &cancel,
+            emit: &mut emit,
+        };
         execute("create_case", r#"{"name":"list-test"}"#, &mut ctx);
     }
     // list_dir_text 只展示直接子项；案例根目录下有标准子目录，
     // 断言输出包含这些目录名即可。
     let mut emit = |_e: ToolEv| {};
-    let mut ctx = ToolCtx { cfg: &mut cfg, wf: &mut wf, cancel: &cancel, emit: &mut emit };
+    let mut ctx = ToolCtx {
+        cfg: &mut cfg,
+        wf: &mut wf,
+        cancel: &cancel,
+        emit: &mut emit,
+    };
     let out = execute("list_files", r#"{}"#, &mut ctx);
     assert!(out.ok, "{}", out.content);
-    assert!(out.content.contains("01_geometry"), "应列出子目录：{}", out.content);
-    assert!(out.content.contains("04_results"), "应列出子目录：{}", out.content);
+    assert!(
+        out.content.contains("01_geometry"),
+        "应列出子目录：{}",
+        out.content
+    );
+    assert!(
+        out.content.contains("04_results"),
+        "应列出子目录：{}",
+        out.content
+    );
     let _ = std::fs::remove_dir_all(PathBuf::from(&cfg.workspace));
 }
 
@@ -338,21 +404,35 @@ fn list_files_given_subdir_shows_files_in_that_dir() {
     let (mut cfg, mut wf, cancel) = ctx_setup();
     let mut emit = |_e: ToolEv| {};
     {
-        let mut ctx = ToolCtx { cfg: &mut cfg, wf: &mut wf, cancel: &cancel, emit: &mut emit };
+        let mut ctx = ToolCtx {
+            cfg: &mut cfg,
+            wf: &mut wf,
+            cancel: &cancel,
+            emit: &mut emit,
+        };
         execute("create_case", r#"{"name":"list-subdir"}"#, &mut ctx);
     }
     // 在 01_geometry 子目录写一个文件
     let geo = PathBuf::from(&wf.case_dir).join(DIR_GEOMETRY);
     std::fs::write(geo.join("model.step"), "synthetic step file").unwrap();
     let mut emit = |_e: ToolEv| {};
-    let mut ctx = ToolCtx { cfg: &mut cfg, wf: &mut wf, cancel: &cancel, emit: &mut emit };
+    let mut ctx = ToolCtx {
+        cfg: &mut cfg,
+        wf: &mut wf,
+        cancel: &cancel,
+        emit: &mut emit,
+    };
     let out = execute(
         "list_files",
         &serde_json::json!({"path": DIR_GEOMETRY}).to_string(),
         &mut ctx,
     );
     assert!(out.ok, "{}", out.content);
-    assert!(out.content.contains("model.step"), "应列出文件：{}", out.content);
+    assert!(
+        out.content.contains("model.step"),
+        "应列出文件：{}",
+        out.content
+    );
     let _ = std::fs::remove_dir_all(PathBuf::from(&cfg.workspace));
 }
 
@@ -361,11 +441,21 @@ fn list_files_rejects_path_outside_workspace() {
     let (mut cfg, mut wf, cancel) = ctx_setup();
     let mut emit = |_e: ToolEv| {};
     {
-        let mut ctx = ToolCtx { cfg: &mut cfg, wf: &mut wf, cancel: &cancel, emit: &mut emit };
+        let mut ctx = ToolCtx {
+            cfg: &mut cfg,
+            wf: &mut wf,
+            cancel: &cancel,
+            emit: &mut emit,
+        };
         execute("create_case", r#"{"name":"escape-test"}"#, &mut ctx);
     }
     let mut emit = |_e: ToolEv| {};
-    let mut ctx = ToolCtx { cfg: &mut cfg, wf: &mut wf, cancel: &cancel, emit: &mut emit };
+    let mut ctx = ToolCtx {
+        cfg: &mut cfg,
+        wf: &mut wf,
+        cancel: &cancel,
+        emit: &mut emit,
+    };
     let out = execute("list_files", r#"{"path":"../../"}"#, &mut ctx);
     assert!(!out.ok, "路径逃逸应被拒绝：{}", out.content);
     let _ = std::fs::remove_dir_all(PathBuf::from(&cfg.workspace));
@@ -375,8 +465,16 @@ fn list_files_rejects_path_outside_workspace() {
 fn read_file_offset_and_tail_windows() {
     let (mut cfg, mut wf, cancel) = ctx_setup();
     let mut emit = |_e: ToolEv| {};
-    let mut ctx = ToolCtx { cfg: &mut cfg, wf: &mut wf, cancel: &cancel, emit: &mut emit };
-    let content = (1..=10).map(|i| format!("line-{i}")).collect::<Vec<_>>().join("\n");
+    let mut ctx = ToolCtx {
+        cfg: &mut cfg,
+        wf: &mut wf,
+        cancel: &cancel,
+        emit: &mut emit,
+    };
+    let content = (1..=10)
+        .map(|i| format!("line-{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
     execute(
         "write_file",
         &serde_json::json!({"path": "log.txt", "content": content}).to_string(),
@@ -389,13 +487,25 @@ fn read_file_offset_and_tail_windows() {
         &mut ctx,
     );
     assert!(out.ok, "{}", out.content);
-    assert!(out.content.contains("line-5") && out.content.contains("line-6"), "{}", out.content);
+    assert!(
+        out.content.contains("line-5") && out.content.contains("line-6"),
+        "{}",
+        out.content
+    );
     assert!(!out.content.contains("line-7"), "{}", out.content);
     assert!(out.content.contains("共 10 行"), "{}", out.content);
     // 尾部模式：取最后 2 行
-    let out = execute("read_file", r#"{"path":"log.txt","tail":true,"max_lines":2}"#, &mut ctx);
+    let out = execute(
+        "read_file",
+        r#"{"path":"log.txt","tail":true,"max_lines":2}"#,
+        &mut ctx,
+    );
     assert!(out.ok, "{}", out.content);
-    assert!(out.content.contains("line-9") && out.content.contains("line-10"), "{}", out.content);
+    assert!(
+        out.content.contains("line-9") && out.content.contains("line-10"),
+        "{}",
+        out.content
+    );
     assert!(!out.content.contains("line-8"), "{}", out.content);
     let _ = std::fs::remove_dir_all(PathBuf::from(&cfg.workspace));
 }
@@ -404,7 +514,12 @@ fn read_file_offset_and_tail_windows() {
 fn read_file_truncates_large_files() {
     let (mut cfg, mut wf, cancel) = ctx_setup();
     let mut emit = |_e: ToolEv| {};
-    let mut ctx = ToolCtx { cfg: &mut cfg, wf: &mut wf, cancel: &cancel, emit: &mut emit };
+    let mut ctx = ToolCtx {
+        cfg: &mut cfg,
+        wf: &mut wf,
+        cancel: &cancel,
+        emit: &mut emit,
+    };
     // 写入一个超过默认 50_000 字节上限的文件
     let big_content = "x".repeat(60_000);
     execute(
@@ -414,8 +529,95 @@ fn read_file_truncates_large_files() {
     );
     let out = execute("read_file", r#"{"path":"big.txt"}"#, &mut ctx);
     assert!(out.ok, "{}", out.content);
-    assert!(out.content.contains("已截断"), "大文件应提示截断：{}", out.content);
+    assert!(
+        out.content.contains("已截断"),
+        "大文件应提示截断：{}",
+        out.content
+    );
     // 返回内容不应超过上限太多
-    assert!(out.content.len() < 55_000, "截断后仍过大：{}", out.content.len());
+    assert!(
+        out.content.len() < 55_000,
+        "截断后仍过大：{}",
+        out.content.len()
+    );
     let _ = std::fs::remove_dir_all(PathBuf::from(&cfg.workspace));
+}
+
+#[test]
+fn read_file_continues_inside_utf8_line_without_gaps() {
+    let (mut cfg, mut wf, cancel) = ctx_setup();
+    let mut emit = |_e: ToolEv| {};
+    let mut ctx = ToolCtx {
+        cfg: &mut cfg,
+        wf: &mut wf,
+        cancel: &cancel,
+        emit: &mut emit,
+    };
+    let original = "中文日志\n第二节\nend";
+    assert!(
+        execute(
+            "write_file",
+            &serde_json::json!({"path":"utf.txt","content":original}).to_string(),
+            &mut ctx
+        )
+        .ok
+    );
+    let mut collected = String::new();
+    for _ in 0..20 {
+        let out = execute(
+            "read_file",
+            &serde_json::json!({"path":"utf.txt","max_bytes":7,"offset_bytes":collected.len()})
+                .to_string(),
+            &mut ctx,
+        );
+        assert!(out.ok, "{}", out.content);
+        let (body, hint) = out
+            .content
+            .split_once('\n')
+            .unwrap()
+            .1
+            .rsplit_once("\n（")
+            .unwrap();
+        assert!(!body.is_empty() && body.len() <= 7);
+        collected.push_str(body);
+        if hint.contains("已到文件末尾") {
+            break;
+        }
+        assert!(hint.contains(&format!("offset_bytes={}", collected.len())));
+    }
+    assert_eq!(collected, original);
+    let _ = std::fs::remove_dir_all(&cfg.workspace);
+}
+
+#[test]
+fn log_tail_reads_last_complete_lines_without_scanning_the_prefix() {
+    use std::io::{Seek, SeekFrom, Write};
+    let (mut cfg, mut wf, cancel) = ctx_setup();
+    let mut emit = |_e: ToolEv| {};
+    let path = PathBuf::from(&cfg.workspace).join("large.log");
+    let mut file = std::fs::File::create(&path).unwrap();
+    file.seek(SeekFrom::Start(8 * 1024 * 1024)).unwrap();
+    file.write_all("excluded-marker\n倒数第二行\n最后一行\n".as_bytes())
+        .unwrap();
+    drop(file);
+    let mut ctx = ToolCtx {
+        cfg: &mut cfg,
+        wf: &mut wf,
+        cancel: &cancel,
+        emit: &mut emit,
+    };
+    let out = execute(
+        "read_file",
+        r#"{"path":"large.log","tail":true,"max_lines":2}"#,
+        &mut ctx,
+    );
+    assert!(
+        out.ok
+            && out.content.contains("倒数第二行\n最后一行\n")
+            && !out.content.contains("excluded-marker"),
+        "{}",
+        out.content
+    );
+    assert!(!out.content.contains("共 "));
+    std::fs::remove_dir_all(&cfg.workspace).unwrap();
 }

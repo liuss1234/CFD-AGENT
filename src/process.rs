@@ -58,7 +58,7 @@ pub struct CmdSpec {
 
 /// 结束整个进程树（Windows 用 taskkill /T，其他平台结束根进程）
 #[cfg(windows)]
-fn kill_tree(child: &mut std::process::Child) {
+pub(crate) fn kill_tree(child: &mut std::process::Child) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let _ = Command::new("taskkill")
@@ -71,7 +71,7 @@ fn kill_tree(child: &mut std::process::Child) {
 }
 
 #[cfg(not(windows))]
-fn kill_tree(child: &mut std::process::Child) {
+pub(crate) fn kill_tree(child: &mut std::process::Child) {
     // 每个任务独立进程组，只结束本次任务及其原生预览子进程。
     unsafe {
         libc::kill(-(child.id() as i32), libc::SIGKILL);

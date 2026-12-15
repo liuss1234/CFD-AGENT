@@ -1,12 +1,14 @@
 //! 配置、案例、附件与文件读写。
 
-use crate::config::{Config};
-use anyhow::{bail, Context, Result};
-use serde_json::{Value};
-use std::path::{Path, PathBuf};
-use crate::tools::{ToolEv, DIR_GEOMETRY, DIR_MESH, DIR_PROJECT, DIR_RESULTS, CASE_SUBDIRS, ToolCtx};
-use crate::tools::common::{get_str, cap};
+use crate::config::Config;
 use crate::tools::common::paths::{case_root, resolve_path, resolve_write_path};
+use crate::tools::common::{cap, get_str};
+use crate::tools::{
+    ToolCtx, ToolEv, CASE_SUBDIRS, DIR_GEOMETRY, DIR_MESH, DIR_PROJECT, DIR_RESULTS,
+};
+use anyhow::{bail, Context, Result};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
 
 /// 案例目录内建四个交付子目录
 fn ensure_case_dirs(root: &Path) -> Result<()> {
@@ -75,9 +77,13 @@ pub(super) fn tool_configure(args: &Value, ctx: &mut ToolCtx) -> Result<String> 
         let names: Vec<String> = serde_json::from_value(value.clone())
             .context("enabled_skills 必须是技能名称字符串数组")?;
         let missing = crate::skill::missing_in(&crate::skill::skills_root(), &names);
-        if !missing.is_empty() { bail!("技能尚未安装：{}；请先安装后再启用", missing.join("、")); }
+        if !missing.is_empty() {
+            bail!("技能尚未安装：{}；请先安装后再启用", missing.join("、"));
+        }
         Some(names)
-    } else { None };
+    } else {
+        None
+    };
     let cfg = &mut *ctx.cfg;
     let data_time = args.get("qflux_data_time").and_then(Value::as_f64);
     let residual_tolerance = args.get("qflux_residual_tolerance").and_then(Value::as_f64);
@@ -186,18 +192,31 @@ pub(super) fn tool_configure(args: &Value, ctx: &mut ToolCtx) -> Result<String> 
         }
     }
 
-    if let Some(names) = enabled_skills { cfg.enabled_skills = names; }
+    if let Some(names) = enabled_skills {
+        cfg.enabled_skills = names;
+    }
     Ok(format!("配置已更新：\n{}", cfg.summary()))
 }
 
 pub(super) fn tool_get_state(ctx: &mut ToolCtx) -> Result<String> {
     let case_root = case_root(ctx);
     let mut out = String::new();
+    if !ctx.wf.case_dir.is_empty() {
+        if let Some(note) = crate::solver_job::summary(&case_root) {
+            out.push_str(&format!("# 本地求解任务\n{note}\n"));
+        }
+    }
     out.push_str("# 当前配置\n");
     out.push_str(&ctx.cfg.summary());
-    out.push_str(if ctx.cfg.qflux.live_gui { "\nQFLUX 操作模式：实时 GUI（qflux_execute/MCP；连接失败不回退独立进程）\n" }
-        else { "\nQFLUX 操作模式：允许离线脚本（外部进程不保证更新当前 GUI）\n" });
-    let installed: Vec<_> = crate::skill::list().into_iter().map(|item| item.name).collect();
+    out.push_str(if ctx.cfg.qflux.live_gui {
+        "\nQFLUX 操作模式：实时 GUI（qflux_execute/MCP；连接失败不回退独立进程）\n"
+    } else {
+        "\nQFLUX 操作模式：允许离线脚本（外部进程不保证更新当前 GUI）\n"
+    });
+    let installed: Vec<_> = crate::skill::list()
+        .into_iter()
+        .map(|item| item.name)
+        .collect();
     out.push_str(&format!("\n配置文件：{}\n技能目录：{}\n已安装技能：{}\n技能启用字段：enabled_skills（不是 skills）\n",
         Config::path().display(), crate::skill::skills_root().display(),
         if installed.is_empty() { "无".into() } else { installed.join("、") }));
@@ -255,7 +274,11 @@ fn detect_case_artifacts(root: &Path) -> (bool, bool, bool) {
         1024,
     );
     let mesh = has_file(&root.join(DIR_MESH), &[".cgns", ".msh"], 1024);
-    let post = has_file(&root.join(DIR_RESULTS), &[".png", ".jpg", ".dat", ".csv"], 1);
+    let post = has_file(
+        &root.join(DIR_RESULTS),
+        &[".png", ".jpg", ".dat", ".csv"],
+        1,
+    );
     (geometry, mesh, post)
 }
 
@@ -320,9 +343,13 @@ pub(super) fn tool_create_case(args: &Value, ctx: &mut ToolCtx) -> Result<String
     } else {
         crate::store::load_state_into(ctx.wf, &dir);
         let (geometry, mesh, post) = detect_case_artifacts(&dir);
-        ctx.wf.geometry_done |= geometry;
-        ctx.wf.mesh_done |= mesh;
-        ctx.wf.post_done |= post;
+        // 导入文件可供工具独立校验，但文件存在不代表上一轮已验收。
+        for (i, exists) in [geometry, mesh, false, post].into_iter().enumerate() {
+            if exists && matches!(ctx.wf.acceptance[i], crate::reuse::Acceptance::Pending) {
+                ctx.wf.acceptance[i] = crate::reuse::Acceptance::Unverified;
+            }
+        }
+        crate::reuse::restore(ctx.cfg, &dir, ctx.wf);
         // 磁盘上已有网格或工程时，历史失败标记不代表当前状态，清掉以免门禁永久拒绝。
         if mesh || has_qfx_project_file(&dir) {
             ctx.wf.failed_stage = None;
@@ -349,6 +376,10 @@ pub(super) fn tool_create_case(args: &Value, ctx: &mut ToolCtx) -> Result<String
             ),
             None => "复用已有案例目录（续做）".to_string(),
         }
+    };
+    let head = match &ctx.wf.reuse_note {
+        Some(note) => format!("{head}。{note}"),
+        None => head,
     };
     Ok(format!(
         "{head}：{}\n交付目录已就绪：\n{}\n仿真助手记录目录：{}/（session.jsonl / case_state.json / summary.md）\n工作流已切换到该案例。",
@@ -379,6 +410,7 @@ pub(super) fn tool_write_file(args: &Value, ctx: &mut ToolCtx) -> Result<String>
         std::fs::create_dir_all(parent)?;
     }
     std::fs::write(&full, content)?;
+    crate::reuse::written(ctx.wf, &full);
     Ok(format!(
         "已写入 {}（{} 字节）",
         full.display(),
@@ -420,8 +452,8 @@ pub(super) fn tool_write_files(args: &Value, ctx: &mut ToolCtx) -> Result<String
         if let Some(parent) = full.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(&full, content)
-            .with_context(|| format!("写入失败：{}", full.display()))?;
+        std::fs::write(&full, content).with_context(|| format!("写入失败：{}", full.display()))?;
+        crate::reuse::written(ctx.wf, &full);
         total += content.len();
         done.push(format!("{}（{} 字节）", full.display(), content.len()));
     }
@@ -433,106 +465,106 @@ pub(super) fn tool_write_files(args: &Value, ctx: &mut ToolCtx) -> Result<String
     ))
 }
 
-/// 分窗口读取文本文件：按行偏移或尾部截取，避免长日志一次性撑满上下文。
-///
-/// 返回（窗口行, 文件总行数, 文件字节数）。读取采用流式逐行扫描，不整体载入内存。
-fn read_text_window(
-    full: &Path,
-    offset: usize,
-    max_lines: usize,
-    tail: bool,
-) -> Result<(Vec<String>, usize, u64)> {
-    use std::io::BufRead;
-    let file = std::fs::File::open(full)?;
-    let total_bytes = file.metadata()?.len();
-    let mut reader = std::io::BufReader::new(file);
-    let mut window: std::collections::VecDeque<String> = std::collections::VecDeque::new();
-    let mut total = 0usize;
-    let mut buf = Vec::new();
-    loop {
-        buf.clear();
-        if reader.read_until(b'\n', &mut buf)? == 0 {
-            break;
-        }
-        total += 1;
-        let line = String::from_utf8_lossy(&buf)
-            .trim_end_matches(['\r', '\n'])
-            .to_string();
-        if tail {
-            // 尾部模式：滚动保留最后 max_lines 行
-            if window.len() == max_lines {
-                window.pop_front();
-            }
-            window.push_back(line);
-        } else if total > offset && window.len() < max_lines {
-            window.push_back(line);
-        }
-        // 头部窗口已取满且非尾部模式时，仍需继续计数总行数
-    }
-    Ok((window.into(), total, total_bytes))
-}
-
+/// 以原始字节位置续读。只为小文件提供总行数，大日志无需扫描至 EOF。
 pub(super) fn tool_read_file(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
+    use std::io::{BufRead, Read, Seek, SeekFrom};
     let path = get_str(args, "path").ok_or_else(|| anyhow::anyhow!("缺少参数 path"))?;
-    let max_bytes = args
-        .get("max_bytes")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(50_000)
-        .clamp(1_000, 500_000) as usize;
-    let max_lines = args
-        .get("max_lines")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(400)
-        .clamp(1, 5_000) as usize;
-    let offset = args
-        .get("offset_lines")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0) as usize;
-    let tail = args.get("tail").and_then(Value::as_bool).unwrap_or(false);
     let full = resolve_path(ctx, &path)?;
-    let (lines, total, total_bytes) = read_text_window(&full, offset, max_lines, tail)?;
-    let header = format!(
-        "文件：{}（共 {total} 行，{total_bytes} 字节）",
-        full.display()
-    );
-    if lines.is_empty() {
-        let hint = if tail {
-            "文件为空".to_string()
-        } else {
-            format!("offset_lines={offset} 已超出文件末尾（共 {total} 行）")
-        };
-        return Ok(format!("{header}\n{hint}"));
+    let mut reader = std::io::BufReader::new(std::fs::File::open(&full)?);
+    let len = reader.get_ref().metadata()?.len();
+    if len == 0 {
+        return Ok(format!("文件：{}（文件为空）", full.display()));
     }
-    let start = if tail {
-        total.saturating_sub(lines.len()) + 1
+    let max_lines = args["max_lines"].as_u64().unwrap_or(400).clamp(1, 5000) as usize;
+    let tail = args["tail"].as_bool().unwrap_or(false);
+    let offset = args["offset_lines"].as_u64().unwrap_or(0);
+    let cursor = args["offset_bytes"].as_u64();
+    let mut header = format!("文件：{}（{len} 字节）", full.display());
+    if len <= 65536 {
+        let mut small = Vec::new();
+        reader.by_ref().take(len).read_to_end(&mut small)?;
+        let count =
+            small.iter().filter(|&&c| c == b'\n').count() + usize::from(!small.ends_with(b"\n"));
+        header.push_str(&format!(" 共 {count} 行"));
+        reader.rewind()?;
+    }
+    let budget = args["max_bytes"].as_u64().unwrap_or(7168).clamp(4, 7168) as usize;
+    let mut start = if tail {
+        len.saturating_sub(budget as u64)
+    } else if let Some(pos) = cursor {
+        pos
     } else {
-        offset + 1
+        for _ in 0..offset {
+            if reader.skip_until(b'\n')? == 0 {
+                break;
+            }
+        }
+        reader.stream_position()?
     };
-    let end = start + lines.len() - 1;
-    // 再套一层字节上限，防止单行超长内容撑爆输出
+    if start >= len {
+        return Ok(format!("{header}\n已超出文件末尾"));
+    }
+    reader.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    reader.take(budget as u64).read_to_end(&mut bytes)?;
+    if tail {
+        // 在最多 budget 字节的后缀内倒数换行。末尾换行属于最后一行。
+        let end = bytes
+            .len()
+            .saturating_sub(usize::from(bytes.ends_with(b"\n")));
+        let mut skip = bytes[..end]
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, c)| **c == b'\n')
+            .nth(max_lines - 1)
+            .map_or(0, |(i, _)| i + 1);
+        while skip < bytes.len() && (bytes[skip] & 0xc0) == 0x80 {
+            skip += 1;
+        }
+        start += skip as u64;
+        bytes.drain(..skip);
+    } else if let Some((i, _)) = bytes
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| **c == b'\n')
+        .nth(max_lines - 1)
+    {
+        bytes.truncate(i + 1);
+    }
+    // 有损转换可能扩大非法字节，按实际输出长度计费，始终推进原始字节游标。
     let mut body = String::new();
-    let mut capped = false;
-    for line in &lines {
-        if body.len() + line.len() + 1 > max_bytes {
-            let remain = max_bytes.saturating_sub(body.len());
-            body.push_str(&line.chars().take(remain).collect::<String>());
-            capped = true;
+    let mut used = 0;
+    while used < bytes.len() {
+        let (valid, bad) = match std::str::from_utf8(&bytes[used..]) {
+            Ok(s) => (s.len(), None),
+            Err(e) => (e.valid_up_to(), e.error_len()),
+        };
+        let mut take = valid.min(budget - body.len());
+        let text = std::str::from_utf8(&bytes[used..used + valid])?;
+        while !text.is_char_boundary(take) {
+            take -= 1;
+        }
+        body.push_str(&text[..take]);
+        used += take;
+        if take < valid || used == bytes.len() || body.len() + 3 > budget {
             break;
         }
-        body.push_str(line);
-        body.push('\n');
+        if bad.is_none() && start + (bytes.len() as u64) < len {
+            break;
+        }
+        body.push('�');
+        used += bad.unwrap_or(bytes.len() - used);
     }
-    let truncated = end < total || tail && start > 1 || capped;
-    let hint = if truncated {
-        format!(
-            "…（显示第 {start}-{end} 行{}；续读用 offset_lines={}，查看末尾用 tail=true）",
-            if capped { "，内容已截断" } else { "" },
-            end
-        )
+    let next = start + used as u64;
+    let hint = if next < len {
+        format!("已截断，续读用 offset_bytes={next}（关闭 tail）")
+    } else if tail && start > 0 {
+        format!("末尾窗口，起始字节 {start}，前文已截断")
     } else {
-        "（已到文件末尾）".to_string()
+        "已到文件末尾".into()
     };
-    Ok(format!("{header}\n{body}{hint}"))
+    Ok(format!("{header}\n{body}\n（{hint}）"))
 }
 
 pub(super) fn tool_list_files(args: &Value, ctx: &mut ToolCtx) -> Result<String> {

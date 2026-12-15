@@ -70,6 +70,7 @@ pub struct Workflow {
     /// 最近一次失败的一行摘要（已截断），成功执行后清空。
     pub last_error: Option<String>,
     /// 打开历史案例时的复用判定（可复用 / 需要重验 / 必须重算），注入提示词与 get_state。
+    pub acceptance: [crate::reuse::Acceptance; 4],
     pub reuse_note: Option<String>,
 }
 
@@ -86,6 +87,7 @@ impl Default for Workflow {
             post_done: false,
             failed_stage: None,
             last_error: None,
+            acceptance: Default::default(),
             reuse_note: None,
         }
     }

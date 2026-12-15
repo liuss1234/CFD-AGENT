@@ -134,15 +134,15 @@ impl Fixture {
         cfg.workspace = root.to_string_lossy().into_owned();
         // 本组测试模拟命令行求解流程，需关闭实时 GUI 以放行 qflux_run
         cfg.qflux.live_gui = false;
-        cfg.geometry.exe = "python".into();
+        cfg.geometry.exe = crate::test_python();
         cfg.geometry.visualize = false;
         cfg.geometry.args_template = "\"{exe}\" \"{script}\"".into();
-        cfg.geometry.check_exe = "python".into();
+        cfg.geometry.check_exe = crate::test_python();
         cfg.geometry.check_args_template = format!("\"{{exe}}\" \"{}\" \"{{script}}\"", checker.display());
-        cfg.mesh.exe = "python".into();
+        cfg.mesh.exe = crate::test_python();
         cfg.mesh.visualize = false;
         cfg.mesh.args_template = format!("\"{{exe}}\" \"{}\" \"{{output}}\"", root.join("mesh.py").display());
-        cfg.mesh.check_exe = "python".into();
+        cfg.mesh.check_exe = crate::test_python();
         cfg.mesh.check_args_template = cfg.geometry.check_args_template.clone();
         let mut wf = Workflow::default();
         wf.reset(cfg.workspace.clone());
@@ -273,7 +273,7 @@ fn main(){let a=std::env::args().skip(1).collect::<Vec<_>>();
   let project=fixture.root.join("03_project");std::fs::create_dir_all(project.join("core/case")).unwrap();
   std::fs::write(project.join("core/case/SaveData.memory"),"synthetic case").unwrap();std::fs::write(project.join("input.qfx"),"synthetic qfx").unwrap();
   fixture.cfg.qflux.qcore=binary.to_string_lossy().into();fixture.cfg.qflux.mpi=if serial {String::new()}else{mpi.to_string_lossy().into()};fixture.cfg.qflux.cores=if serial {1}else{2};
-  fixture.cfg.qflux.check_exe="python".into();fixture.cfg.qflux.check_args_template=fixture.cfg.geometry.check_args_template.clone();
+  fixture.cfg.qflux.check_exe=crate::test_python();fixture.cfg.qflux.check_args_template=fixture.cfg.geometry.check_args_template.clone();
   let checker=CHECKER.replace("Path(r['report']).write_text", "if r['kind']=='field': report.update(qfx_sha256=hashlib.sha256(Path(r['qfx']).read_bytes()).hexdigest(),zones=[{'cells':1,'fields':{'p':{}}}],native_residual_limits={'fluid':{'continuity':0.001}})\nPath(r['report']).write_text");std::fs::write(fixture.root.join("checker.py"),checker).unwrap();
   if !serial {
    fixture.cfg.qflux.partition=partition.to_string_lossy().into();

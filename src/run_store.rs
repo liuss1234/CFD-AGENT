@@ -8,21 +8,24 @@ use std::{
 };
 
 pub fn unique_id() -> String {
+    // Windows 的实际时钟分辨率可能低于纳秒，并发调用需另加进程序列。
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     format!(
-        "{}-{}",
+        "{}-{}-{}-{}",
         chrono::Local::now().format("%Y%m%d-%H%M%S"),
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
-            .as_nanos()
+            .as_nanos(),
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
     )
 }
 
 /// 同目录临时文件再原子替换；只有完整内容写入后才改变当前运行指针。
 pub fn write_json(path: &Path, value: &Value) -> Result<()> {
-    let temp = path.with_extension(format!("{}.tmp", unique_id()));
-    std::fs::write(&temp, serde_json::to_vec_pretty(value)?)?;
-    std::fs::rename(&temp, path)
+    crate::atomic_file::atomic_write(path, &serde_json::to_vec_pretty(value)?)
         .with_context(|| format!("无法更新状态文件：{}", path.display()))?;
     Ok(())
 }
@@ -121,4 +124,16 @@ pub fn latest_archive(results: &Path) -> Option<PathBuf> {
     } else {
         None
     }
+}
+
+#[test]
+fn concurrent_run_ids_are_unique() {
+    let threads: Vec<_> = (0..8)
+        .map(|_| std::thread::spawn(|| (0..100).map(|_| unique_id()).collect::<Vec<_>>()))
+        .collect();
+    let ids: std::collections::HashSet<_> = threads
+        .into_iter()
+        .flat_map(|t| t.join().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 800);
 }

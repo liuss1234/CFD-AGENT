@@ -43,6 +43,8 @@ pub(super) fn fixture() -> (App, Receiver<AgentCmd>, Sender<AgentEv>) {
         skill_install_input: String::new(),
         skill_job: None,
         polish_job: None,
+            diagnostic_rx: None,
+            diagnostic_lines: Vec::new(),
         skill_delete_confirm: None,
         prev_view: View::Chat,
         logo: None,

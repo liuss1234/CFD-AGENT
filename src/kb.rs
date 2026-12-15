@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+mod index;
+
 /// 可检索的文本扩展名（小写）
 const SUPPORTED_EXTS: [&str; 3] = ["md", "markdown", "txt"];
 /// 单篇文档最大字节数，避免把超大日志纳入检索
@@ -48,8 +50,8 @@ pub struct DocMeta {
     pub path: PathBuf,
     /// 文件大小（字节）
     pub size: u64,
-    /// 修改时间（Unix 秒），用于检索缓存失效判定
-    pub modified: u64,
+    /// 修改时间（Unix 纳秒），用于检索缓存失效判定
+    pub modified: u128,
 }
 
 /// 检索结果缓存条目
@@ -112,23 +114,25 @@ fn collect(root: &Path, dir: &Path, depth: usize, out: &mut Vec<DocMeta>) {
         if !SUPPORTED_EXTS.contains(&ext.as_str()) {
             continue;
         }
-        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let size = meta.len();
         if size == 0 || size > MAX_DOC_BYTES {
             continue;
         }
-        let modified = entry
-            .metadata()
-            .and_then(|m| m.modified())
+        let modified = meta
+            .modified()
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
+            .map(|d| d.as_nanos())
             .unwrap_or(0);
         let name = path
             .strip_prefix(root)
             .unwrap_or(&path)
             .to_string_lossy()
             .replace('\\', "/");
-        let title = title_of(&path).unwrap_or_else(|| name.clone());
+        let title = index::title(&path, size, modified).unwrap_or_else(|| name.clone());
         out.push(DocMeta {
             name,
             title,
@@ -169,7 +173,18 @@ fn enabled_docs(root: &Path, cfg: &Config) -> Vec<DocMeta> {
 
 /// 判断某篇文档是否参与检索（空清单 = 全部）
 pub fn doc_enabled(cfg: &Config, name: &str) -> bool {
-    cfg.kb_docs.is_empty() || cfg.kb_docs.iter().any(|item| item == name)
+    !cfg.kb_none && (cfg.kb_docs.is_empty() || cfg.kb_docs.iter().any(|item| item == name))
+}
+
+pub fn toggle_doc(cfg: &mut Config, docs: &[DocMeta], name: String, on: bool) {
+    if !cfg.kb_none && cfg.kb_docs.is_empty() {
+        cfg.kb_docs = docs.iter().map(|d| d.name.clone()).collect();
+    }
+    cfg.kb_docs.retain(|item| item != &name);
+    if on {
+        cfg.kb_docs.push(name);
+    }
+    cfg.kb_none = cfg.kb_docs.is_empty();
 }
 
 /// 检索知识库并返回带来源与行号的片段（进程内缓存，命中时零磁盘扫描）
@@ -233,6 +248,7 @@ fn cache_put(key: &str, value: String) {
 
 /// 清空检索缓存：文档变动、重新扫描或开关切换后调用
 pub fn invalidate_cache() {
+    index::clear();
     if let Some(cache) = SEARCH_CACHE.get() {
         if let Ok(mut guard) = cache.lock() {
             guard.clear();
@@ -248,19 +264,21 @@ fn search_docs(root: &Path, docs: &[DocMeta], query: &str, limit: usize) -> Stri
             root.display()
         );
     }
-    let query_tokens = ngrams(&normalize(query));
+    let query_tokens: HashSet<_> = ngrams(&normalize(query))
+        .iter()
+        .map(|term| index::token(term))
+        .collect();
     if query_tokens.len() < MIN_OVERLAP {
         return "检索内容过短：请提供 2 个以上有效字符的关键词。".to_string();
     }
     // (覆盖率, 命中数, 文档, 行号, 片段)
     let mut hits: Vec<(f64, usize, String, usize, String)> = Vec::new();
     for meta in docs {
-        let Ok(text) = std::fs::read_to_string(&meta.path) else {
+        let Some(index) = index::get(root, meta) else {
             continue;
         };
-        for (line_no, block) in blocks(&text) {
-            let block_tokens = ngrams(&normalize(&block));
-            let score = overlap(&query_tokens, &block_tokens);
+        for (line_no, block, block_tokens) in index.iter() {
+            let score = query_tokens.intersection(block_tokens).count();
             if score < MIN_OVERLAP {
                 continue;
             }
@@ -268,13 +286,7 @@ fn search_docs(root: &Path, docs: &[DocMeta], query: &str, limit: usize) -> Stri
             if coverage < MIN_COVERAGE {
                 continue;
             }
-            hits.push((
-                coverage,
-                score,
-                meta.name.clone(),
-                line_no,
-                truncate(&block, MAX_SNIPPET_CHARS),
-            ));
+            hits.push((coverage, score, meta.name.clone(), *line_no, block.clone()));
         }
     }
     hits.sort_by(|a, b| {
@@ -346,7 +358,11 @@ fn read_doc_in(
     let max_lines = max_lines.clamp(1, 400);
     let start = offset.min(lines.len());
     if start >= lines.len() {
-        return Ok(format!("文档：{}（共 {} 行，已到末尾）\n", meta.name, lines.len()));
+        return Ok(format!(
+            "文档：{}（共 {} 行，已到末尾）\n",
+            meta.name,
+            lines.len()
+        ));
     }
     // 字符预算：即使行数未超限，累计字符达到上限也停止，避免一次拉入大段原文
     let mut body = String::new();
@@ -437,7 +453,7 @@ fn jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
     }
-    let inter = a.intersection(b).count() as f64;
+    let inter = overlap(a, b) as f64;
     let union = a.union(b).count() as f64;
     if union == 0.0 {
         0.0
@@ -452,12 +468,14 @@ fn blocks(text: &str) -> Vec<(usize, String)> {
     let mut current = String::new();
     let mut start = 0usize;
     let mut line_no = 0usize;
+    let mut count = 0;
     for line in text.lines() {
         line_no += 1;
         let is_heading = line.trim_start().starts_with('#');
         let is_blank = line.trim().is_empty();
-        if !current.is_empty() && (is_heading || (is_blank && current.chars().count() > 300)) {
+        if !current.is_empty() && (is_heading || (is_blank && count > 300)) {
             out.push((start, std::mem::take(&mut current)));
+            count = 0;
         }
         if current.is_empty() {
             if is_blank {
@@ -465,10 +483,12 @@ fn blocks(text: &str) -> Vec<(usize, String)> {
             }
             start = line_no;
         }
+        count += line.chars().count() + 1;
         current.push_str(line);
         current.push('\n');
-        if current.chars().count() >= 2000 {
+        if count >= 2000 {
             out.push((start, std::mem::take(&mut current)));
+            count = 0;
         }
     }
     if !current.trim().is_empty() {
@@ -509,6 +529,21 @@ mod tests {
     }
 
     #[test]
+    fn last_unchecked_document_stays_disabled_after_reload() {
+        let root = setup("selection");
+        std::fs::write(root.join("a.md"), "abc").unwrap();
+        let docs = list_docs_in(&root);
+        let mut cfg = Config::default();
+        assert!(doc_enabled(&cfg, "a.md"));
+        toggle_doc(&mut cfg, &docs, "a.md".into(), false);
+        let mut cfg: Config = serde_json::from_value(serde_json::to_value(cfg).unwrap()).unwrap();
+        assert!(enabled_docs(&root, &cfg).is_empty());
+        toggle_doc(&mut cfg, &docs, "a.md".into(), true);
+        assert!(doc_enabled(&cfg, "a.md") && !doc_enabled(&cfg, "new.md"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn lists_supported_documents_only() {
         let root = setup("list");
         std::fs::write(root.join("a.md"), "# 边界条件\n入口速度 5 m/s\n").unwrap();
@@ -528,7 +563,11 @@ mod tests {
             "# 求解设置\n残差收敛阈值默认 1e-4，发散时先减小时间步长。\n",
         )
         .unwrap();
-        std::fs::write(root.join("mesh.md"), "# 网格划分\n边界层首层高度影响 y+。\n").unwrap();
+        std::fs::write(
+            root.join("mesh.md"),
+            "# 网格划分\n边界层首层高度影响 y+。\n",
+        )
+        .unwrap();
         let cfg = Config::default();
         let docs = enabled_docs(&root, &cfg);
         let result = search_docs(&root, &docs, "残差收敛阈值", 5);
@@ -574,7 +613,10 @@ mod tests {
             "单次返回字符数需受预算约束，实际 {}",
             result.chars().count()
         );
-        assert!(result.contains("offset_lines="), "截断时应提示继续读取的偏移");
+        assert!(
+            result.contains("offset_lines="),
+            "截断时应提示继续读取的偏移"
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 

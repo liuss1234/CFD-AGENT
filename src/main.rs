@@ -6,9 +6,26 @@
 
 mod adapters;
 mod agent;
+mod atomic_file;
 mod builtin_skill;
 mod case_history;
 mod config;
+mod diagnostics;
+
+#[cfg(test)]
+fn test_python() -> String {
+    static PYTHON: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PYTHON
+        .get_or_init(|| {
+            let path = std::env::var_os("QAGENT_TEST_PYTHON")
+                .map(std::path::PathBuf::from)
+                .or_else(|| diagnostics::python(""))
+                .expect("测试需要 Python 3，请设置 QAGENT_TEST_PYTHON 指向解释器");
+            assert!(path.is_file(), "测试解释器不存在：{}", path.display());
+            path.to_string_lossy().into_owned()
+        })
+        .clone()
+}
 #[cfg(windows)]
 mod credentials;
 mod experience;
@@ -24,6 +41,7 @@ mod progress;
 mod prompt;
 mod reuse;
 mod run_store;
+mod solver_job;
 mod skill;
 mod store;
 mod telemetry;
@@ -34,6 +52,20 @@ mod workflow;
 mod workflow_config;
 
 fn main() -> eframe::Result<()> {
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--qflux-worker") {
+        if let Err(error) = solver_job::worker() {
+            eprintln!("QSolver worker: {error:#}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--version")
+    {
+        println!("qflux-agent {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     // 假宿主：作为独立进程被 App 的 MCP 客户端拉起，不进入 GUI 启动路径。
     if std::env::args_os().any(|arg| arg == "--fake-mcp") {
         std::process::exit(harness::mock::serve_fake_mcp());

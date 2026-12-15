@@ -39,15 +39,15 @@ impl Fixture {
         std::fs::write(&checker, CHECKER).unwrap();
         let mut cfg = Config::default();
         cfg.workspace = root.to_string_lossy().into_owned();
-        cfg.geometry.exe = "python".into();
+        cfg.geometry.exe = crate::test_python();
         cfg.geometry.visualize = false;
         cfg.geometry.args_template = "\"{exe}\" \"{script}\"".into();
-        cfg.geometry.check_exe = "python".into();
+        cfg.geometry.check_exe = crate::test_python();
         cfg.geometry.check_args_template = format!("\"{{exe}}\" \"{}\" \"{{script}}\"", checker.display());
-        cfg.mesh.exe = "python".into();
+        cfg.mesh.exe = crate::test_python();
         cfg.mesh.visualize = false;
         cfg.mesh.args_template = format!("\"{{exe}}\" \"{}\" \"{{output}}\"", root.join("mesh.py").display());
-        cfg.mesh.check_exe = "python".into();
+        cfg.mesh.check_exe = crate::test_python();
         cfg.mesh.check_args_template = cfg.geometry.check_args_template.clone();
         let mut wf = Workflow::default();
         wf.reset(cfg.workspace.clone());
@@ -170,7 +170,7 @@ fn cancelled_and_timed_out_statuses_use_actual_control_signals() {
     assert!(!output.ok);
     assert_eq!(fixture.results()[0].status, ToolStatus::Cancelled);
     assert!(!fixture.root.join("01_geometry/part.step").exists());
-    let mut spec = crate::process::CmdSpec::new("python");
+    let mut spec = crate::process::CmdSpec::new(crate::test_python());
     spec.args = vec!["-c".into(), "import time;time.sleep(2)".into()];
     let mut limits = crate::process::Limits::new();
     limits.timeout = Some(std::time::Duration::from_millis(TIMEOUT_MS));

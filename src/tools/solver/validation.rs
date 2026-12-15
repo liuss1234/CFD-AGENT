@@ -362,6 +362,7 @@ fn residual_drift(records: &[ResidualSeries]) -> Option<(f64, usize, f64, f64)> 
 /// 求解完成核验：残差文件、数值有效性、收敛阈值与数据产物
 ///
 /// 退出码 0 只代表进程正常结束，不能等同于「求解完成」。
+#[cfg(test)]
 pub(in crate::tools) fn verify_solve(dir: &Path, tolerance: f64) -> SolveCheck {
     verify_solve_with_logs(dir, tolerance, &[])
 }

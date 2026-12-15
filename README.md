@@ -5,22 +5,15 @@
 
 测试入口、实际覆盖和未完成的验收项见[验证说明](validation/README.md)。
 
-## 1. 已交付产物
+## 1. 本地版本 v0.1.57
 
-本 GitHub 仓库发布源码，`dist/` 中的本机程序、压缩包和诊断文件不纳入 Git。首次克隆后可运行 `cargo build --release --locked`，程序生成于 `target/release/`。下面列出的是本机已经生成的交付文件。
+本次本地 Windows x64 测试包为 `dist/QFluxAgent-0.1.57-win64.zip`，程序、版本说明和 SHA256 清单在同一目录。仓库只跟踪源码和说明，构建产物不入库。按第 8 节可自行构建 release 版本。
 
-| 文件 | 说明 |
-|---|---|
-| `dist/仿真助手-v0.1.50-20261211.exe` | v0.1.50 Windows x64 单文件程序：技能体系可维护性（多技能仓库子路径安装、内置吊扇技能、QFLUX 多区 CGNS 实测结论固化）与宿主控制、配置安全加固 |
-| `dist/仿真助手-v0.1.50-win64-20261211.zip` | 便携包，含主程序、更新说明、散列清单与内置 CPython 3.8.10（`runtime\python38`），不含个人配置 |
-| `dist/仿真助手-v0.1.50-win64-20261211.zip.sha256` | 压缩包 SHA256 校验文件 |
-| `src/` | 全部源码（含中文注释，可调参数集中在 `config.rs` 文件头部与 `ui.rs` 视觉常量区） |
-
-本机保留旧版程序；当前程序以上述 v0.1.50 文件为准。源码仓库不包含本机案例、私有配置和厂商程序。
+详见 [0.1.57 更新说明](CHANGELOG-0.1.57.md)。
 
 ## 2. 快速开始（Windows）
 
-1. 双击 `dist/仿真助手-v0.1.50-20261211.exe`，窗口为无边框悬浮窗，默认置顶。
+1. 双击 `dist/QFluxAgent-0.1.57-win64.exe`，窗口为无边框悬浮窗，默认置顶。
 2. 点标题栏右侧「设置」，填写：
    - **AI 引擎**：`DeepSeek / OpenAI 兼容` → Base URL `https://api.deepseek.com/v1`、自己的 API Key、该接口实际支持的模型名称；
      或选 `Ollama 本地` → 地址 `http://127.0.0.1:11434`、模型 `qwen2.5:7b`（需先 `ollama serve` 并 `ollama pull qwen2.5:7b`，模型须支持 tools）。
@@ -231,10 +224,10 @@
 
 ```powershell
 # ui profile：Mock LLM + 假宿主，毫秒级回放，不碰真实模型与 CFD；工作区自动落在临时目录
-.\仿真助手-v0.1.50-20261211.exe --test-harness --profile ui
+.\QFluxAgent-0.1.57-win64.exe --test-harness --profile ui
 
 # e2e profile：真实 LLM、真实 MCP 宿主与真实求解
-.\仿真助手-v0.1.50-20261211.exe --test-harness --profile e2e
+.\QFluxAgent-0.1.57-win64.exe --test-harness --profile e2e
 
 # 其他参数：--hidden 只做状态树巡检；--scenario text|tool 控制 Mock 回放；--allow-destructive 放行停止/删除类控件
 ```
@@ -245,7 +238,7 @@ MCP 客户端配置示例：
 {
   "mcpServers": {
     "qflux-harness": {
-      "command": "C:\\Users\\liuss\\Desktop\\dist\\仿真助手-v0.1.50-20261211.exe",
+      "command": "C:\\QAgent\\dist\\QFluxAgent-0.1.57-win64.exe",
       "args": ["--test-harness", "--profile", "ui"]
     }
   }

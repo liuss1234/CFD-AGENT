@@ -135,6 +135,7 @@ fn finish_job(app: &mut App, commands: &Receiver<AgentCmd>) {
         } => {
             let result =
                 crate::case_history::apply(&target, action).map_err(|error| format!("{error:#}"));
+            assert!(result.is_ok(), "案例管理操作失败：{result:?}");
             reply
                 .send(crate::case_history::Reply {
                     result,

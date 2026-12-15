@@ -365,6 +365,8 @@ pub struct Config {
     pub kb_enabled: bool,
     /// 参与检索的知识库文档（相对 knowledge 目录）；为空表示全部文档
     pub kb_docs: Vec<String>,
+    /// 兼容旧配置的空列表（全部）；显式清空后保持零篇。
+    pub kb_none: bool,
     /// 配置解析失败时保留错误状态，阻止默认值自动覆盖原文件；不写入 JSON。
     #[serde(skip)]
     pub(crate) load_error: Option<String>,
@@ -419,6 +421,7 @@ impl Default for Config {
             command_timeout_mins: 30,
             kb_enabled: false,
             kb_docs: Vec::new(),
+            kb_none: false,
             load_error: None,
             baseline_json: None,
             ephemeral: false,
@@ -780,6 +783,8 @@ impl Config {
             self.exec_scope.label(),
             if !self.kb_enabled {
                 "未启用".to_string()
+            } else if self.kb_none {
+                "已启用（未选择文档）".to_string()
             } else if self.kb_docs.is_empty() {
                 "已启用（全部文档）".to_string()
             } else {

@@ -280,8 +280,10 @@ pub fn scan_cases_with_archived(workspace: &str, archived: bool) -> Vec<HistoryI
 
 /// 读取 case_state.json
 fn read_state(root: &Path) -> Option<Value> {
-    let text = std::fs::read_to_string(root.join(DIR_AGENT).join(STATE_FILE)).ok()?;
-    serde_json::from_str(&text).ok()
+    [STATE_FILE, "case_state.json.bak"].iter().find_map(|name| {
+        let bytes = std::fs::read(root.join(DIR_AGENT).join(name)).ok()?;
+        serde_json::from_slice::<Value>(&bytes).ok().filter(|v| v.is_object())
+    })
 }
 
 /// 把 case_state.json 恢复进工作流（继续历史对话时使用）
@@ -324,7 +326,12 @@ pub fn load_state_into(wf: &mut Workflow, root: &Path) {
             })
             .collect();
     }
-    crate::progress::repair_saved(wf, root);
+    if let Ok(stages) = serde_json::from_value(state["reuse"]["stages"].clone()) {
+        wf.acceptance = stages;
+    }
+    if matches!(wf.acceptance[3], crate::reuse::Acceptance::Pending) {
+        crate::progress::repair_saved(wf, root);
+    }
 }
 
 /// 写入 case_state.json（规则提取，不调用模型）
@@ -397,14 +404,19 @@ pub fn write_state(
             "note": s.note,
         })).collect::<Vec<_>>(),
         "files": inventory(root),
-        // 复用指纹由 reuse::save 维护；此处透传，避免中途写状态时丢失。
-        "reuse": old.get("reuse").cloned().unwrap_or(Value::Null),
+        "reuse": {"version": 2, "stages": wf.acceptance},
         "last_user": last_user,
         "last_assistant": last_assistant,
     });
     let text = serde_json::to_string_pretty(&state)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
-    std::fs::write(root.join(DIR_AGENT).join(STATE_FILE), text)
+    let dir = root.join(DIR_AGENT);
+    if old.is_object() {
+        crate::atomic_file::atomic_write(&dir.join("case_state.json.bak"), &serde_json::to_vec(&old)?)
+            .map_err(std::io::Error::other)?;
+    }
+    crate::atomic_file::atomic_write(&dir.join(STATE_FILE), text.as_bytes())
+        .map_err(std::io::Error::other)
 }
 
 /// 四个交付目录的产物清单（只列文件名，避免状态文件过大）

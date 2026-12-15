@@ -27,7 +27,7 @@ for line in sys.stdin:
 "#).unwrap();
     let srv = McpServer {
         name: "local-cancel".into(),
-        command: "python".into(),
+        command: crate::test_python(),
         args: vec![
             "-u".into(),
             script.to_string_lossy().into(),
@@ -81,7 +81,7 @@ for line in sys.stdin:
     std::fs::write(&script_b, body("['list_qflux_hosts','select_qflux_host']")).unwrap();
     let srv_a = McpServer {
         name: "qflux-mcp".into(),
-        command: "python".into(),
+        command: crate::test_python(),
         args: vec!["-u".into(), script_a.to_string_lossy().into()],
         env: vec![],
         enabled: true,

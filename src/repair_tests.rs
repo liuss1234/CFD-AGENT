@@ -34,7 +34,7 @@ fn nonzero_exit_is_a_failed_tool_and_stage() {
     let script = path.join("exit17.py");
     std::fs::write(&script, "import sys\nsys.exit(17)\n").unwrap();
     let command = serde_json::json!({
-        "program": "python",
+        "program": crate::test_python(),
         "args": [script.to_string_lossy()]
     })
     .to_string();
@@ -149,7 +149,7 @@ fn invalid_parameters_are_rejected_before_any_config_change() {
 
 #[test]
 fn closed_output_pipes_do_not_disable_deadlines() {
-    let mut spec = CmdSpec::new("python");
+    let mut spec = CmdSpec::new(crate::test_python());
     spec.args = vec![
         "-c".into(),
         "import os,time;os.close(1);os.close(2);time.sleep(2)".into(),
@@ -267,7 +267,7 @@ out=dict(kind='field',valid=True,input_sha256=digest(r['input']),qfx_sha256=dige
 pathlib.Path(r['report']).write_text(json.dumps(out),encoding='utf-8')
 "#).unwrap();
     let mut cfg = Config::default();
-    cfg.qflux.check_exe = "python".into();
+    cfg.qflux.check_exe = crate::test_python();
     cfg.qflux.check_args_template = format!("\"{{exe}}\" \"{}\" \"{{script}}\"", checker.display());
     #[cfg(windows)]
     let (env_name, env_text) = (

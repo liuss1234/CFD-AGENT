@@ -290,6 +290,8 @@ pub struct App {
     skill_job: Option<Receiver<Result<String, String>>>,
     /// 输入润色任务（后台调模型）；完成后替换输入框内容
     polish_job: Option<PolishJob>,
+    diagnostic_rx: Option<Receiver<Vec<String>>>,
+    diagnostic_lines: Vec<String>,
     /// 待二次确认删除的技能名
     skill_delete_confirm: Option<String>,
     /// 上一帧的页签：用于在进入设置页时重新扫描技能目录
@@ -444,6 +446,8 @@ impl App {
             skill_install_input: String::new(),
             skill_job: None,
             polish_job: None,
+            diagnostic_rx: None,
+            diagnostic_lines: Vec::new(),
             skill_delete_confirm: None,
             prev_view: View::Chat,
             history: Vec::new(),

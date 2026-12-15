@@ -810,6 +810,27 @@ impl App {
                     }
                 });
 
+                card_group(ui, pal, "环境诊断", c_work, GroupIcon::Folder, |ui| {
+                    ui.label(RichText::new("检查已保存配置。仅运行版本和依赖探测，不启动 QFLUX 或提交计算。").size(10.0).color(pal.muted));
+                    let check=ui.add_enabled(self.diagnostic_rx.is_none() && !self.busy,
+                        egui::Button::new(if self.diagnostic_rx.is_some() {"检查中…"} else {"运行本机检查"}));
+                    crate::harness::on("h:settings.diagnostics",crate::harness::Role::Button,&check,"运行本机检查");
+                    if check.clicked() {
+                        let (tx,rx)=std::sync::mpsc::channel();
+                        self.diagnostic_lines.clear();
+                        let _=self.cmd_tx.send(AgentCmd::Diagnose(tx));
+                        self.diagnostic_rx=Some(rx);
+                    }
+                    if let Some(rx)=&self.diagnostic_rx {
+                        match rx.try_recv() {
+                            Ok(lines)=>{self.diagnostic_lines=lines;self.diagnostic_rx=None;}
+                            Err(TryRecvError::Empty)=>ctx.request_repaint_after(Duration::from_millis(150)),
+                            Err(TryRecvError::Disconnected)=>{self.diagnostic_rx=None;self.diagnostic_lines.push("诊断线程已退出，请重试".into());}
+                        }
+                    }
+                    for line in &self.diagnostic_lines {ui.add(egui::Label::new(RichText::new(line).size(11.0)).wrap().selectable(true));}
+                });
+
                 // ---------------- 技能 & MCP 扩展 ----------------
                 card_group(ui, pal, "技能 · MCP · 知识库", c_ext, GroupIcon::Extend, |ui| {
                     ui.horizontal(|ui| {
@@ -1099,7 +1120,7 @@ impl App {
                             } else {
                                 let mut reset = false;
                                 ui.horizontal(|ui| {
-                                    let summary = if self.draft.kb_docs.is_empty() {
+                                    let summary = if !self.draft.kb_none && self.draft.kb_docs.is_empty() {
                                         format!("{} 篇文档全部参与检索", self.kb_docs.len())
                                     } else {
                                         format!(
@@ -1109,7 +1130,7 @@ impl App {
                                         )
                                     };
                                     ui.label(RichText::new(summary).size(10.0).color(pal.muted));
-                                    if !self.draft.kb_docs.is_empty() {
+                                    if self.draft.kb_none || !self.draft.kb_docs.is_empty() {
                                         ui.with_layout(
                                             Layout::right_to_left(Align::Center),
                                             |ui| {
@@ -1128,6 +1149,7 @@ impl App {
                                 });
                                 if reset {
                                     self.draft.kb_docs.clear();
+                                    self.draft.kb_none = false;
                                 }
                                 ui.add_space(4.0);
                                 let mut toggle_doc: Option<(String, bool)> = None;
@@ -1185,21 +1207,7 @@ impl App {
                                     ui.add_space(5.0);
                                 }
                                 if let Some((name, on)) = toggle_doc {
-                                    // 取消勾选前，把「全部文档」物化为显式清单
-                                    if self.draft.kb_docs.is_empty() {
-                                        self.draft.kb_docs = self
-                                            .kb_docs
-                                            .iter()
-                                            .map(|m| m.name.clone())
-                                            .collect();
-                                    }
-                                    if on {
-                                        if !self.draft.kb_docs.iter().any(|item| item == &name) {
-                                            self.draft.kb_docs.push(name);
-                                        }
-                                    } else {
-                                        self.draft.kb_docs.retain(|item| item != &name);
-                                    }
+                                    kb::toggle_doc(&mut self.draft, &self.kb_docs, name, on);
                                 }
                             }
                         } else {

@@ -5,7 +5,8 @@
 //! 不写绝对路径、凭据或提示词全文；判定结果同时注入提示词与 get_state。
 
 use crate::config::Config;
-use serde_json::{json, Value};
+#[cfg(test)]
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
@@ -30,122 +31,110 @@ impl Level {
     }
 }
 
-/// 判定结果：级别、给用户/模型的说明、以及应失效的环节（几何/网格/求解/后处理）
-pub struct Decision {
-    pub level: Level,
-    pub text: String,
-    pub invalidate: [bool; 4],
+use crate::workflow::{Stage, Workflow};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum Acceptance {
+    #[default]
+    Pending,
+    Running,
+    Failed,
+    Unverified,
+    Invalidated,
+    Verified {
+        inputs: Vec<String>,
+        artifacts: String,
+        tools: String,
+    },
 }
 
-impl Decision {
-    pub fn any_invalidated(&self) -> bool {
-        self.invalidate.iter().any(|v| *v)
-    }
-}
-
+const DIRS: [&str; 4] = ["01_geometry", "02_mesh", "03_project", "04_results"];
+const LABELS: [&str; 4] = ["几何", "网格", "求解", "后处理"];
 /// 几何输入扩展名（脚本与交换格式）
 const GEOMETRY_EXTS: &[&str] = &[
     ".py", ".fcmacro", ".fcstd", ".step", ".stp", ".iges", ".igs", ".brep", ".stl",
 ];
 /// 网格输入扩展名
-const MESH_EXTS: &[&str] = &[".geo", ".msh"];
+const MESH_EXTS: &[&str] = &[".geo", ".msh", ".py", ".json", ".yaml", ".yml", ".cgns"];
 /// 工程输入扩展名
-const PROJECT_EXTS: &[&str] = &[".qfx", ".case", ".memory"];
+const PROJECT_EXTS: &[&str] = &[
+    ".qfx", ".case", ".memory", ".py", ".json", ".yaml", ".yml", ".toml",
+];
 
-fn short_hash(text: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(text.as_bytes());
-    let hex = format!("{:x}", hasher.finalize());
-    hex.chars().take(16).collect()
-}
-
-/// 产物指纹的内容哈希上限：超过此大小的文件（网格/求解大文件）改用「大小+修改时间」，
-/// 避免每轮结束都完整读取数百 MB 产物而拖慢对话。
-const ARTIFACT_HASH_LIMIT: u64 = 4 * 1024 * 1024;
-
-fn meta_fingerprint(meta: &std::fs::Metadata) -> String {
-    let mtime = meta
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    format!("m:{}:{mtime}", meta.len())
-}
-
-/// 递归收集匹配扩展名的文件，返回（相对路径, 指纹），按路径排序保证稳定。
-/// `hash_limit` 以内的文件按内容哈希，超过者只记录元数据。
-fn collect(
-    dir: &Path,
-    base: &Path,
-    exts: &[&str],
-    depth: usize,
-    hash_limit: u64,
-    out: &mut Vec<(String, String)>,
-) {
-    if depth == 0 {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut entries = entries.flatten().collect::<Vec<_>>();
-    entries.sort_by_key(|entry| entry.path());
-    for entry in entries {
-        let path = entry.path();
-        if path.is_dir() {
-            collect(&path, base, exts, depth - 1, hash_limit, out);
+// 每个目录只走一遍，输入和产物共享同一次流式 SHA256。普通对话不触发读取。
+fn scan(root: &Path, stage: usize, include_outputs: bool) -> anyhow::Result<(String, String)> {
+    let base = root.join(DIRS[stage]);
+    let exts = [GEOMETRY_EXTS, MESH_EXTS, PROJECT_EXTS, &[]][stage];
+    let mut dirs = vec![base.clone()];
+    let mut entries = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        if !dir.try_exists()? && dir == base {
             continue;
         }
-        let Ok(rel) = path.strip_prefix(base) else {
-            continue;
-        };
-        let rel = rel.to_string_lossy().replace('\\', "/");
-        let lower = rel.to_ascii_lowercase();
-        if !exts.iter().any(|ext| lower.ends_with(ext)) {
-            continue;
-        }
-        let Ok(meta) = std::fs::metadata(&path) else {
-            continue;
-        };
-        let fingerprint = if meta.len() > hash_limit {
-            meta_fingerprint(&meta)
-        } else {
-            match crate::validation::sha256(&path) {
-                Ok(digest) => digest,
-                Err(_) => continue,
+        anyhow::ensure!(
+            crate::case_history::plain_directory(&dir),
+            "目录链接不可验收"
+        );
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let ty = entry.file_type()?;
+            if ty.is_dir() {
+                dirs.push(path);
+                continue;
             }
-        };
-        out.push((rel, fingerprint));
+            anyhow::ensure!(ty.is_file(), "非普通文件不可验收");
+            let rel = path
+                .strip_prefix(&base)?
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("文件名编码错误"))?
+                .replace('\\', "/");
+            if !include_outputs
+                && !exts
+                    .iter()
+                    .any(|ext| rel.to_ascii_lowercase().ends_with(ext))
+            {
+                continue;
+            }
+            let before = entry.metadata()?;
+            let digest = crate::validation::sha256(&path)?;
+            let after = path.metadata()?;
+            anyhow::ensure!(
+                before.len() == after.len() && before.modified()? == after.modified()?,
+                "验收期间文件变化"
+            );
+            entries.push((rel, digest));
+        }
     }
-}
-
-/// 目录指纹：匹配文件按「相对路径 + 指纹」聚合；空目录返回固定标记。
-fn dir_digest(root: &Path, sub: &str, exts: &[&str], depth: usize, hash_limit: u64) -> String {
-    let dir = root.join(sub);
-    let mut items = Vec::new();
-    collect(&dir, &dir, exts, depth, hash_limit, &mut items);
-    if items.is_empty() {
-        return "empty".into();
+    entries.sort_unstable();
+    let mut inputs = Sha256::new();
+    let mut all = Sha256::new();
+    for (name, hash) in entries {
+        let row = format!("{name}\0{hash}\n");
+        all.update(row.as_bytes());
+        let lower = name.to_ascii_lowercase();
+        if exts.iter().any(|ext| lower.ends_with(ext)) {
+            inputs.update(row.as_bytes());
+        }
     }
-    items.sort();
-    let mut hasher = Sha256::new();
-    for (name, digest) in items {
-        hasher.update(name.as_bytes());
-        hasher.update(b"\0");
-        hasher.update(digest.as_bytes());
-        hasher.update(b"\n");
-    }
-    format!("{:x}", hasher.finalize())
-        .chars()
-        .take(16)
-        .collect()
+    Ok((
+        format!("{:x}", inputs.finalize()),
+        format!("{:x}", all.finalize()),
+    ))
 }
 
 /// 工具版本指纹：路径、参数模板与可执行文件元数据（大小/修改时间）。
 /// 只保存聚合哈希，避免把本机绝对路径写入案例目录。
 fn tool_fingerprint(cfg: &Config) -> String {
     let mut parts = vec![
+        cfg.geometry.check_args_template.clone(),
+        cfg.mesh.check_args_template.clone(),
+        cfg.qflux.residual_tolerance.to_string(),
+        cfg.qflux.cores.to_string(),
+        cfg.qflux.data_time.to_string(),
+        cfg.qflux.env_script.clone(),
         cfg.geometry.exe.clone(),
         cfg.geometry.args_template.clone(),
         cfg.geometry.check_exe.clone(),
@@ -163,6 +152,11 @@ fn tool_fingerprint(cfg: &Config) -> String {
         cfg.qflux.check_args_template.clone(),
     ];
     for path in [
+        &cfg.geometry.check_exe,
+        &cfg.mesh.check_exe,
+        &cfg.qflux.partition,
+        &cfg.qflux.recombine,
+        &cfg.qflux.mpi,
         &cfg.geometry.exe,
         &cfg.mesh.exe,
         &cfg.qflux.qcore,
@@ -174,156 +168,208 @@ fn tool_fingerprint(cfg: &Config) -> String {
                 .modified()
                 .ok()
                 .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
+                .map(|d| d.as_nanos())
                 .unwrap_or(0);
             parts.push(format!("{path}:{}:{mtime}", meta.len()));
         }
     }
-    short_hash(&parts.join("\n"))
+    format!("{:x}", Sha256::digest(serde_json::to_vec(&parts).unwrap()))
 }
 
-/// 当前案例的输入/工具/产物指纹。
-/// 输入与产物共用同一阈值：超大的 .qfx/.case/.memory 只比对大小与 mtime，
-/// 否则每轮对话结束都要重读数百 MB～GB 级工程文件并整段卡住 Agent 线程。
-pub fn snapshot(cfg: &Config, root: &Path) -> Value {
-    let limit = ARTIFACT_HASH_LIMIT;
-    json!({
-        "inputs": {
-            "geometry": dir_digest(root, "01_geometry", GEOMETRY_EXTS, 2, limit),
-            "mesh": dir_digest(root, "02_mesh", MESH_EXTS, 2, limit),
-            // depth 6 覆盖 03_project/qflux_runs/<id>/ui_case/core/{case,data}；
-            // depth 4 会在 core 层截断，最关键的求解产物完全不进指纹。
-            "project": dir_digest(root, "03_project", PROJECT_EXTS, 6, limit),
-        },
-        "tools": tool_fingerprint(cfg),
-        "artifacts": {
-            "geometry": dir_digest(root, "01_geometry", &[""], 2, limit),
-            "mesh": dir_digest(root, "02_mesh", &[""], 2, limit),
-            "solve": dir_digest(root, "03_project", &[""], 6, limit),
-            "post": dir_digest(root, "04_results", &[""], 4, limit),
-        },
-    })
+pub fn flags(wf: &Workflow) -> [bool; 4] {
+    [wf.geometry_done, wf.mesh_done, wf.solve_done, wf.post_done]
 }
 
-/// 把本轮指纹合并进 case_state.json 的 `reuse` 段（不改动其它字段）。
-pub fn save(root: &Path, snapshot: &Value) {
-    let path = root
-        .join(crate::store::DIR_AGENT)
-        .join(crate::store::STATE_FILE);
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return;
+fn clear_from(wf: &mut Workflow, start: usize, reason: Acceptance) {
+    let mut done = flags(wf);
+    for i in start..4 {
+        if done[i] || matches!(wf.acceptance[i], Acceptance::Verified { .. }) {
+            wf.acceptance[i] = reason.clone();
+        }
+        done[i] = false;
+    }
+    [wf.geometry_done, wf.mesh_done, wf.solve_done, wf.post_done] = done;
+    let rank = match wf.stage {
+        Stage::Done => 4,
+        Stage::Post => 3,
+        Stage::Solve | Stage::Partition | Stage::Preprocess => 2,
+        Stage::Mesh => 1,
+        _ => 0,
     };
-    let Ok(mut state) = serde_json::from_str::<Value>(&text) else {
-        return;
-    };
-    state["reuse"] = snapshot.clone();
-    if let Ok(text) = serde_json::to_string_pretty(&state) {
-        let _ = std::fs::write(path, text);
+    if rank > start {
+        wf.stage = [Stage::Geometry, Stage::Mesh, Stage::Solve, Stage::Post][start];
     }
 }
 
-/// 对比当前指纹与上次记录，生成复用决策。
-/// `done` 为恢复后的四环节完成标志（几何/网格/求解/后处理）。
-pub fn decide(cfg: &Config, root: &Path, done: [bool; 4]) -> Decision {
-    let path = root
-        .join(crate::store::DIR_AGENT)
-        .join(crate::store::STATE_FILE);
-    let state = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok());
-    let Some(old) = state.as_ref().and_then(|state| state.get("reuse")) else {
-        return Decision {
-            level: Level::Reverify,
-            text: "案例没有历史输入/工具/产物指纹：现有完成标志只作参考，须先按对应校验工具复核产物，再决定是否沿用。".into(),
-            invalidate: [false; 4],
-        };
-    };
-    let now = snapshot(cfg, root);
-    let changed = |group: &str| {
-        old["inputs"][group].as_str() != now["inputs"][group].as_str()
-    };
-    let mut invalidate = [false; 4];
-    let mut reasons = Vec::new();
-    if changed("geometry") {
-        invalidate = [true; 4];
-        reasons.push("几何输入已变化");
-    }
-    if changed("mesh") {
-        invalidate[1] = true;
-        invalidate[2] = true;
-        invalidate[3] = true;
-        reasons.push("网格输入已变化");
-    }
-    if changed("project") {
-        invalidate[2] = true;
-        invalidate[3] = true;
-        reasons.push("工程/求解设置已变化");
-    }
-    let fp = |group: &str| {
-        now["inputs"][group]
-            .as_str()
-            .map(|v| v.chars().take(8).collect::<String>())
-            .unwrap_or_default()
-    };
-    if invalidate.iter().any(|v| *v) {
-        return Decision {
-            level: Level::Recompute,
-            text: format!(
-                "必须重算：{}；已失效环节={}。输入指纹 几何={} 网格={} 工程={}。请从失效环节重新执行，不沿用旧产物。",
-                reasons.join("、"),
-                invalidated_names(&invalidate),
-                fp("geometry"),
-                fp("mesh"),
-                fp("project"),
-            ),
-            invalidate,
-        };
-    }
-    if old["tools"].as_str() != now["tools"].as_str() {
-        return Decision {
-            level: Level::Reverify,
-            text: "需要重验：输入未变，但工具路径/版本或参数模板已变化；沿用产物前先运行对应校验（求解用 qflux_verify），未通过则重算。".into(),
-            invalidate: [false; 4],
-        };
-    }
-    for (idx, name) in ["geometry", "mesh", "solve", "post"].iter().enumerate() {
-        if done[idx] && old["artifacts"][name].as_str() != now["artifacts"][name].as_str() {
-            return Decision {
-                level: Level::Reverify,
-                text: format!(
-                    "需要重验：{name} 环节的产物指纹与记录不一致（可能被外部修改或清理）；先复核产物完整性，再决定是否沿用。"
-                ),
-                invalidate: [false; 4],
-            };
+fn note(wf: &mut Workflow) -> Level {
+    let mut level = Level::Reusable;
+    let mut messages = Vec::new();
+    for (i, state) in wf.acceptance.iter().enumerate() {
+        match state {
+            Acceptance::Invalidated => {
+                level = Level::Recompute;
+                messages.push(format!("{}输入变化或上游失效，必须重算", LABELS[i]));
+            }
+            Acceptance::Unverified | Acceptance::Running => {
+                if level != Level::Recompute {
+                    level = Level::Reverify;
+                }
+                messages.push(format!("{}缺少有效验收记录，沿用前需要重验", LABELS[i]));
+            }
+            Acceptance::Failed => {
+                if level != Level::Recompute {
+                    level = Level::Reverify;
+                }
+                messages.push(format!("{}上次执行失败，需重验或重算", LABELS[i]));
+            }
+            _ => {}
         }
     }
-    if !done.iter().any(|v| *v) {
-        return Decision {
-            level: Level::Reusable,
-            text: "可复用：输入与工具未变化，但尚无已完成产物；可从上次进度继续。".into(),
-            invalidate: [false; 4],
+    wf.reuse_note = Some(if messages.is_empty() {
+        "仅可沿用已验收的完成环节。".into()
+    } else {
+        messages.join("；")
+    });
+    level
+}
+
+/// 恢复时逐段验证，每段独立保留上次验收时的输入基线。
+pub fn restore(cfg: &Config, root: &Path, wf: &mut Workflow) -> Level {
+    let done = flags(wf);
+    let tools = tool_fingerprint(cfg);
+    let mut inputs = Vec::new();
+    for i in 0..4 {
+        if !done[i]
+            && matches!(
+                wf.acceptance[i],
+                Acceptance::Running | Acceptance::Verified { .. }
+            )
+        {
+            wf.acceptance[i] = Acceptance::Unverified;
+        }
+        if !done[i..].contains(&true) {
+            continue;
+        }
+        let Ok((input, artifacts)) = scan(root, i, done[i]) else {
+            clear_from(wf, i, Acceptance::Unverified);
+            break;
         };
+        inputs.push(input);
+        if !done[i] {
+            continue;
+        }
+        match &wf.acceptance[i] {
+            Acceptance::Verified { inputs: old, .. } if old != &inputs => {
+                clear_from(wf, i, Acceptance::Invalidated);
+                break;
+            }
+            Acceptance::Verified {
+                tools: t,
+                artifacts: a,
+                ..
+            } if t == &tools && a == &artifacts => {}
+            _ => {
+                clear_from(wf, i, Acceptance::Unverified);
+                break;
+            }
+        }
     }
-    Decision {
-        level: Level::Reusable,
-        text: "可复用：输入、工具版本与已完成产物指纹均一致，可直接从上次进度继续；需要时再抽样校验。".into(),
-        invalidate: [false; 4],
+    note(wf)
+}
+
+/// 在启动可能覆盖产物的工具前，先把运行中状态落盘，防止断电后沿用旧验收。
+pub fn start(wf: &Workflow, tool: &str, args: &str) -> std::io::Result<()> {
+    if wf.case_dir.is_empty() {
+        return Ok(());
+    }
+    let stage = match tool {
+        "run_geometry" => 0,
+        "run_mesh" => 1,
+        "qflux_verify" => 2,
+        "qflux_run" => 2,
+        _ if crate::progress::post_tool(tool, args) => 3,
+        _ => return Ok(()),
+    };
+    let mut pending = wf.clone();
+    clear_from(&mut pending, stage, Acceptance::Invalidated);
+    pending.acceptance[stage] = Acceptance::Running;
+    crate::store::write_state(Path::new(&wf.case_dir), &pending, None, None)
+}
+
+/// 用实际路径失效，批量写到一半失败也不丢失前面文件的变化。
+pub fn written(wf: &mut Workflow, path: &Path) {
+    if wf.case_dir.is_empty() {
+        return;
+    }
+    let root = Path::new(&wf.case_dir);
+    let Some(i) = DIRS.iter().position(|dir| path.starts_with(root.join(dir))) else {
+        return;
+    };
+    if !flags(wf)[i..].contains(&true) {
+        return;
+    }
+    let name = path.to_string_lossy().to_ascii_lowercase();
+    let exts = [GEOMETRY_EXTS, MESH_EXTS, PROJECT_EXTS, &[]][i];
+    if exts.iter().any(|e| name.ends_with(e)) {
+        clear_from(wf, i, Acceptance::Invalidated);
+        note(wf);
     }
 }
 
-fn invalidated_names(invalidate: &[bool; 4]) -> String {
-    let names = ["几何", "网格", "求解", "后处理"];
-    let list = names
-        .iter()
-        .enumerate()
-        .filter(|(idx, _)| invalidate[*idx])
-        .map(|(_, name)| *name)
-        .collect::<Vec<_>>();
-    if list.is_empty() {
-        "无".into()
-    } else {
-        list.join("/")
+/// 只在实际产生阶段完成证据时提交该环节的基线，不给其它环节补签。
+pub fn checkpoint(
+    cfg: &Config,
+    wf: &mut Workflow,
+    tool: &str,
+    ok: bool,
+    before: [bool; 4],
+    post_changed: bool,
+) -> anyhow::Result<()> {
+    if wf.case_dir.is_empty() || tool == "create_case" {
+        return Ok(());
     }
+    let done = flags(wf);
+    for i in 0..4 {
+        if before[i] && !done[i] {
+            wf.acceptance[i] = Acceptance::Invalidated;
+        }
+    }
+    let stage = match tool {
+        "run_geometry" => 0,
+        "run_mesh" => 1,
+        "qflux_verify" | "qflux_run" => 2,
+        _ if post_changed || (!before[3] && done[3]) => 3,
+        _ => {
+            if before != done {
+                note(wf);
+            }
+            return Ok(());
+        }
+    };
+    if !ok {
+        clear_from(wf, stage, Acceptance::Unverified);
+        wf.acceptance[stage] = Acceptance::Failed;
+    } else if done[stage] {
+        let root = Path::new(&wf.case_dir);
+        let scans = (0..=stage)
+            .map(|i| scan(root, i, i == stage))
+            .collect::<anyhow::Result<Vec<_>>>();
+        let scans = match scans {
+            Ok(v) => v,
+            Err(e) => {
+                clear_from(wf, stage, Acceptance::Unverified);
+                note(wf);
+                return Err(e);
+            }
+        };
+        wf.acceptance[stage] = Acceptance::Verified {
+            inputs: scans.iter().map(|pair| pair.0.clone()).collect(),
+            artifacts: scans[stage].1.clone(),
+            tools: tool_fingerprint(cfg),
+        };
+    }
+    note(wf);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -333,7 +379,13 @@ mod tests {
     fn fixture(tag: &str) -> std::path::PathBuf {
         let root = std::env::temp_dir().join(format!("qfa-reuse-{}-{}", std::process::id(), tag));
         let _ = std::fs::remove_dir_all(&root);
-        for sub in ["00_agent", "01_geometry", "02_mesh", "03_project", "04_results"] {
+        for sub in [
+            "00_agent",
+            "01_geometry",
+            "02_mesh",
+            "03_project",
+            "04_results",
+        ] {
             std::fs::create_dir_all(root.join(sub)).unwrap();
         }
         std::fs::write(root.join("01_geometry/geo.py"), b"box").unwrap();
@@ -347,33 +399,95 @@ mod tests {
         root
     }
 
-    /// 输入未变时判定可复用；几何脚本变化后判定必须重算并使下游失效。
     #[test]
-    fn reuse_decision_tracks_input_changes() {
-        let root = fixture("input");
+    fn chat_does_not_certify_external_changes() {
+        let root = fixture("chat");
         let cfg = Config::default();
-        let snap = snapshot(&cfg, &root);
-        save(&root, &snap);
-        let ok = decide(&cfg, &root, [true, true, false, false]);
-        assert_eq!(ok.level, Level::Reusable, "{}", ok.text);
-        assert!(!ok.any_invalidated());
-
-        std::fs::write(root.join("01_geometry/geo.py"), b"box-v2").unwrap();
-        let redo = decide(&cfg, &root, [true, true, false, false]);
-        assert_eq!(redo.level, Level::Recompute, "{}", redo.text);
-        assert_eq!(redo.invalidate, [true, true, true, true]);
-        assert!(redo.text.contains("几何输入已变化"), "{}", redo.text);
-        let _ = std::fs::remove_dir_all(&root);
+        let mut wf = Workflow::default();
+        wf.reset(root.display().to_string());
+        wf.geometry_done = true;
+        checkpoint(&cfg, &mut wf, "run_geometry", true, [false; 4], false).unwrap();
+        crate::store::write_state(&root, &wf, None, None).unwrap();
+        assert_eq!(restore(&cfg, &root, &mut wf), Level::Reusable);
+        std::fs::write(root.join("01_geometry/result.log"), "external").unwrap();
+        assert_eq!(restore(&cfg, &root, &mut wf), Level::Reverify);
+        assert!(!wf.geometry_done);
+        crate::store::write_state(&root, &wf, Some("聊天"), None).unwrap();
+        let mut resumed = Workflow::default();
+        crate::store::load_state_into(&mut resumed, &root);
+        assert_eq!(restore(&cfg, &root, &mut resumed), Level::Reverify);
+        assert!(!resumed.geometry_done);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// 无指纹记录时不得直接宣称可复用，应降级为需要重验。
+    #[test]
+    fn large_input_same_size_and_time_invalidates_dependents() {
+        let root = fixture("large");
+        let cfg = Config::default();
+        let mut wf = Workflow::default();
+        wf.reset(root.display().to_string());
+        let path = root.join("01_geometry/model.step");
+        std::fs::write(&path, vec![1u8; 4200000]).unwrap();
+        let time = path.metadata().unwrap().modified().unwrap();
+        wf.geometry_done = true;
+        checkpoint(&cfg, &mut wf, "run_geometry", true, [false; 4], false).unwrap();
+        wf.mesh_done = true;
+        std::fs::write(&path, vec![2u8; 4200000]).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        assert_eq!(restore(&cfg, &root, &mut wf), Level::Recompute);
+        assert_eq!(flags(&wf), [false; 4]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn interrupted_run_and_corrupt_primary_cannot_silently_complete() {
+        let root = fixture("crash");
+        let cfg = Config::default();
+        let mut wf = Workflow::default();
+        wf.reset(root.display().to_string());
+        wf.geometry_done = true;
+        checkpoint(&cfg, &mut wf, "run_geometry", true, [false; 4], false).unwrap();
+        crate::store::write_state(&root, &wf, Some("上一轮"), None).unwrap();
+        start(&wf, "run_geometry", "{}").unwrap();
+        let mut restored = Workflow::default();
+        crate::store::load_state_into(&mut restored, &root);
+        assert_eq!(restored.acceptance[0], Acceptance::Running);
+        assert_eq!(restore(&cfg, &root, &mut restored), Level::Reverify);
+        assert!(!restored.geometry_done);
+        crate::store::write_state(&root, &restored, None, None).unwrap();
+        std::fs::write(root.join("00_agent/case_state.json"), "{").unwrap();
+        let mut backup = Workflow::default();
+        crate::store::load_state_into(&mut backup, &root);
+        assert_eq!(backup.acceptance[0], Acceptance::Running);
+        assert!(!backup.geometry_done);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn mesh_script_edit_keeps_geometry_only() {
+        let mut wf = Workflow::default();
+        wf.reset("case");
+        wf.stage = Stage::Done;
+        wf.geometry_done = true;
+        wf.mesh_done = true;
+        wf.solve_done = true;
+        wf.post_done = true;
+        written(&mut wf, Path::new("case/02_mesh/build.py"));
+        assert_eq!(flags(&wf), [true, false, false, false]);
+        assert_eq!(wf.stage, Stage::Mesh);
+    }
+
     #[test]
     fn missing_snapshot_requires_reverify() {
         let root = fixture("legacy");
-        let cfg = Config::default();
-        let decision = decide(&cfg, &root, [true, true, false, false]);
-        assert_eq!(decision.level, Level::Reverify, "{}", decision.text);
-        assert!(!decision.any_invalidated());
-        let _ = std::fs::remove_dir_all(&root);
+        let mut wf = Workflow::default();
+        crate::store::load_state_into(&mut wf, &root);
+        assert_eq!(restore(&Config::default(), &root, &mut wf), Level::Reverify);
+        assert_eq!(flags(&wf), [false; 4]);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

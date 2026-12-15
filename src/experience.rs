@@ -3,7 +3,8 @@ use crate::{config::Config, llm, skill};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{collections::HashSet, fs::{self, OpenOptions}, io::Write, path::{Path, PathBuf}, sync::atomic::AtomicBool};
+use crate::atomic_file::atomic_write;
+use std::{collections::HashSet, fs, path::{Path, PathBuf}, sync::atomic::AtomicBool};
 
 // 可调整预算：限制提示词开销和规则数量，用户保存超限时明确报错。
 const MAX_OBSERVATIONS: usize = 64;
@@ -336,34 +337,12 @@ fn normalize(value:&str)->String {value.chars().filter(|c|c.is_alphanumeric()).f
 struct WriteLock {path:PathBuf}
 impl WriteLock {
     fn new(path:PathBuf)->Result<Self> {
-        OpenOptions::new().write(true).create_new(true).open(&path)
+        fs::OpenOptions::new().write(true).create_new(true).open(&path)
             .context("该 Skill 正在整理，稍后重试；异常退出遗留锁需先核查备份")?;
         Ok(Self{path})
     }
 }
 impl Drop for WriteLock {fn drop(&mut self){let _=fs::remove_file(&self.path);}}
-
-fn atomic_write(path:&Path,bytes:&[u8])->Result<()> {
-    let parent=path.parent().context("文件没有父目录")?;fs::create_dir_all(parent)?;
-    let temporary=parent.join(format!(".experience-{}.tmp",crate::run_store::unique_id()));
-    let result=(||->Result<()> {
-        let mut file=OpenOptions::new().write(true).create_new(true).open(&temporary)?;
-        file.write_all(bytes)?;file.sync_all()?;drop(file);replace_file(&temporary,path)
-    })();
-    if result.is_err(){let _=fs::remove_file(&temporary);}result
-}
-#[cfg(windows)]
-fn replace_file(source:&Path,target:&Path)->Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW,MOVEFILE_REPLACE_EXISTING,MOVEFILE_WRITE_THROUGH};
-    let source:Vec<u16>=source.as_os_str().encode_wide().chain(Some(0)).collect();
-    let target:Vec<u16>=target.as_os_str().encode_wide().chain(Some(0)).collect();
-    if unsafe{MoveFileExW(source.as_ptr(),target.as_ptr(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)}==0 {
-        return Err(std::io::Error::last_os_error().into());
-    }Ok(())
-}
-#[cfg(not(windows))]
-fn replace_file(source:&Path,target:&Path)->Result<()> {Ok(fs::rename(source,target)?)}
 
 fn safe_child(target:&Path,relative:&str)->Result<PathBuf> {
     let path=target.join(relative);let mut parent=path.as_path();
