@@ -98,9 +98,21 @@
 - X-6（未修，留给产品）：设置页 PDF 状态读取在一次刷新里对每篇 PDF 计算两遍 SHA256（`kb_status_with` 一次、预热 `extract` 一次）。修法需要把摘要从 `extract()` 透传到列表构建（或给 `Extract` 增加 `sha256` 字段并在预热后按摘要重建 DocMeta），属于跨模块改动，本版未做；当前只在打开设置页时发生，且已在后台线程执行。
 - 测试：新增 PID 复用→降级→收口用例；总数 346。
 
+## 复核修复（r5）
+
+- Y-1（S2）：`derive()` 区分「已退出/映像名不符」与「读不到映像名」。只有 `Reused`（PID 被复用）降级为 `unknown`/`untracked`；`Unknown` 保持原状态并标注「无法确认监控进程身份（读不到映像名）」。此前读不到映像名被等价为已退出，会把健康任务降级，用户标记失败后仍被存活的 worker 回写 `running/completed`，同时 `start` 已放行，可能出现两个 QSolver。新增 `presence` 判定表与 `derive_with` 注入测试。
+- 文档矛盾修正：回归结果中的「`--release` 剩余 2 条既有告警」与 X-4 的「0 告警」冲突，按实测统一为 0 告警。
+
+### v0.1.59 待办
+
+- Y-2：同程序多实例的 PID 复用仍可能误判（映像名相同、无法区分实例）。
+- Y-3：`derive()` 逐条调用 `tasklist`，写文件路径叠加延迟；需要批量查询或进程快照缓存。
+- Y-4：Windows 上 `spawn` 后未确认子进程存活即记录 PID。
+- X-4：告警快照失真——本版已按实测统一，但尚无自动校验（CI 未固定检查警告数），继续跟踪。
+
 ## 回归结果
 
-- 串行 `cargo test --locked -- --test-threads=1`：**346 passed / 0 failed / 3 ignored**。
-- 并发 `cargo test --locked`：**346 passed / 0 failed / 3 ignored**。
+- 串行 `cargo test --locked -- --test-threads=1`：**348 passed / 0 failed / 3 ignored**。
+- 并发 `cargo test --locked`：**348 passed / 0 failed / 3 ignored**。
 - 3 个 ignored 均为既有显式用例（真实工具驱动、Markdown 离屏预览、历史页离屏预览），新增测试未使用 `#[ignore]`。
-- 本版未新增编译告警；`cargo build --release` 剩余 2 条均为既有项（`agent/host.rs` 仅测试使用的解析函数、`process.rs` 的 Windows 专属字段）。
+- 本版 `cargo build` 与 `cargo build --release` 实测均为 0 告警（此前记录的「剩余 2 条既有项」已不成立）。
