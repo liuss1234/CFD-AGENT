@@ -853,7 +853,7 @@ impl App {
                                 );
                                 if rescan.clicked() {
                                     self.skills = skill::list();
-                                    self.kb_docs = kb::list_docs_warm();
+                                    self.start_kb_scan();
                                     // 文档可能增删改，清空检索缓存避免返回旧结果
                                     kb::invalidate_cache();
                                 }

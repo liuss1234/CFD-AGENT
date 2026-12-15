@@ -329,6 +329,10 @@ pub struct App {
     jobs_refresh_count: usize,
     jobs_error: Option<String>,
     jobs_expanded: Option<String>,
+    /// 后台任务列表读取（避免在 UI 线程扫描目录）
+    jobs_rx: Option<Receiver<crate::solver_job::JobList>>,
+    /// 后台知识库扫描/PDF 预热结果
+    kb_docs_rx: Option<Receiver<Vec<kb::DocMeta>>>,
     /// 中止/标记失败的后台任务
     jobs_task: Option<Receiver<Result<String, String>>>,
     /// 待二次确认的中止任务
@@ -458,6 +462,8 @@ impl App {
             jobs_refresh_count: 0,
             jobs_error: None,
             jobs_expanded: None,
+            jobs_rx: None,
+            kb_docs_rx: None,
             jobs_task: None,
             jobs_pending_stop: None,
             jobs_pending_resolve: None,
@@ -520,6 +526,8 @@ impl App {
         }
         self.poll_history_job();
         self.poll_jobs_task();
+        self.poll_jobs_list();
+        self.poll_kb_scan();
         self.dispatch_pending();
         if let Some(rx) = &self.test_rx {
             match rx.try_recv() {
@@ -1325,7 +1333,8 @@ impl eframe::App for App {
                     // 只在启动时扫描会让「技能」页签长期显示为空。
                     if self.prev_view != View::Settings {
                         self.skills = skill::list();
-                        self.kb_docs = kb::list_docs_warm();
+                        // 知识库扫描与 PDF 预热放到后台线程，不阻塞界面。
+                        self.start_kb_scan();
                         // 打开设置页时自动关联本机工具，已识别的路径直接只读展示
                         crate::adapters::autodetect_config(&mut self.draft);
                     }
