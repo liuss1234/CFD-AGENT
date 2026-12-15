@@ -853,7 +853,7 @@ impl App {
                                 );
                                 if rescan.clicked() {
                                     self.skills = skill::list();
-                                    self.kb_docs = kb::list_docs();
+                                    self.kb_docs = kb::list_docs_warm();
                                     // 文档可能增删改，清空检索缓存避免返回旧结果
                                     kb::invalidate_cache();
                                 }
@@ -1114,7 +1114,7 @@ impl App {
                                 empty_hint(
                                     ui,
                                     "知识库为空",
-                                    "把 .md / .txt 资料放入上述目录后点右上角「重新扫描」",
+                                    "把 .md / .txt / .pdf 资料放入上述目录后点右上角「重新扫描」（PDF 仅读取文本层）",
                                     pal,
                                 );
                             } else {
@@ -1155,7 +1155,11 @@ impl App {
                                 let mut toggle_doc: Option<(String, bool)> = None;
                                 for meta in self.kb_docs.clone() {
                                     let enabled = kb::doc_enabled(&self.draft, &meta.name);
-                                    let size = format!("{:.0} KB", meta.size as f64 / 1024.0);
+                                    let size = if meta.size >= 1024 * 1024 {
+                                        format!("{:.1} MB", meta.size as f64 / 1048576.0)
+                                    } else {
+                                        format!("{:.0} KB", meta.size as f64 / 1024.0)
+                                    };
                                     egui::Frame::default()
                                         .fill(pal.card)
                                         .stroke(Stroke::new(1.0_f32, pal.stroke))
@@ -1179,6 +1183,24 @@ impl App {
                                                         RichText::new(&meta.title)
                                                             .size(9.5)
                                                             .color(pal.muted),
+                                                    );
+                                                }
+                                                // PDF 必须显示可检索/失败/超限状态与原因。
+                                                if let Some(info) = &meta.pdf {
+                                                    let color = if info.status
+                                                        == crate::pdf::Status::Ok
+                                                    {
+                                                        pal.muted
+                                                    } else {
+                                                        pal.accent
+                                                    };
+                                                    ui.label(
+                                                        RichText::new(kb::pdf_status_text(info))
+                                                            .size(9.5)
+                                                            .color(color),
+                                                    )
+                                                    .on_hover_text(
+                                                        "PDF 只读取文本层，不支持 OCR 与解密；失败文件不参与检索。",
                                                     );
                                                 }
                                                 ui.with_layout(
