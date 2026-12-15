@@ -1,6 +1,6 @@
 # qflux-agent 模块依赖与调用关系清单
 
-> 版本基准：v0.1.47　｜　统计口径：`src/**/*.rs`，行数为非空行
+> 版本基准：v0.1.58　｜　统计口径：`src/**/*.rs`，行数为非空行
 > 生成方式：扫描全部 `mod` 声明与 `use crate::` 依赖，并抽取关键函数调用点核对
 
 ---
@@ -9,10 +9,10 @@
 
 | 指标 | 数值 |
 |---|---|
-| Rust 源文件 | 72 个（含测试文件） |
-| 非空代码行 | 31,536 |
-| 顶层模块 | 27 个（main.rs 声明） |
-| 对外工具 | 19 个（`tools::defs()`） |
+| Rust 源文件 | 87 个（含测试文件） |
+| 非空代码行 | 38,025 |
+| 顶层模块 | 31 个（main.rs 声明） |
+| 对外工具 | 21 个（`tools::defs()`；`qflux_job` 7 个动作） |
 | 界面视图 | 4 个（Chat / History / Results / Settings） |
 | 工作流阶段 | 4 个（几何 → 网格 → 求解 → 后处理） |
 
@@ -42,7 +42,7 @@
          │              └───────────┘  └───────────┘
          │                    │
          │              ┌─────▼─────────────────────────────┐
-         │              │ tools/ 19 个工具 + workflow_config │
+         │              │ tools/ 21 个工具 + workflow_config │
          │              │ 声明式阶段校验 + outcome 结构化落盘 │
          │              └─────┬─────────────────────────────┘
          │                    │
@@ -50,7 +50,8 @@
 ┌──────────────────────────────────────────────────────────┐
 │  支撑层                                                    │
 │  config / store / process / adapters / prompt / skill     │
-│  experience / kb / markdown / validation / progress ...   │
+│  experience / kb / markdown / validation / progress       │
+│  solver_job / pdf / atomic_file / diagnostics ...         │
 └──────────────────────────────────────────────────────────┘
 ```
 
@@ -77,7 +78,13 @@
 
 | 文件 | 非空行 | 职责 |
 |---|---:|---|
-| `agent.rs` | 3,157 | Agent 线程主体：`run` / `turn` 主循环、LLM 调用编排、工具执行调度、宿主预检与重连、历史裁剪、失败熔断 |
+| `agent.rs` | 384 | Agent 线程外壳：命令/事件通道、`run` 循环、字段定义、`spawn` 接线 |
+| `agent/turn.rs` | 816 | `turn` 主循环：LLM 调用编排、工具调度、历史裁剪、失败熔断 |
+| `agent/host.rs` | 990 | QFLUX 宿主预检、窗口绑定、重连、进程存活探测 |
+| `agent/context.rs` | 379 | 消息组装：附件导入、PDF 预览、上下文摘要 |
+| `agent/tools_ui.rs` | 253 | 工具卡片摘要与默认目的（含 `read_pdf`） |
+| `agent/gui_job.rs` | 448 | 实时 GUI 单次执行任务与宿主会话 |
+| `agent/recovery.rs` | 71 | 宿主恢复状态机 |
 | `llm/mod.rs` | 162 | `Msg` / `ToolCall` 定义，按 `Provider` 分发 |
 | `llm/openai.rs` | 423 | OpenAI 兼容协议（SSE 流式、工具调用、用量归一化） |
 | `llm/ollama.rs` | 150 | Ollama 协议适配 |
@@ -88,20 +95,22 @@
 
 | 文件 | 非空行 | 职责 |
 |---|---:|---|
-| `tools/mod.rs` | 410 | 工具注册表 `defs()`、`execute` / `execute_configured` 入口、`dispatch` 路由、结果持久化包装 |
+| `tools/mod.rs` | 436 | 工具注册表 `defs()`、`execute` / `execute_configured` 入口、`dispatch` 路由、结果持久化包装 |
 | `tools/commands.rs` | 367 | `run_command`、程序白名单、超时、策略拒绝判定 |
 | `tools/files.rs` | 567 | `write_file` / `write_files` / `read_file` / `list_files` |
 | `tools/geometry.rs` | 152 | `run_geometry`（FreeCAD 驱动） |
 | `tools/mesh.rs` | 79 | `run_mesh`（Gmsh 驱动） |
 | `tools/solver.rs` | 571 | `qflux_validate` / `qflux_run` / `qflux_verify` |
 | `tools/solver/validation.rs` | 617 | 求解前置与收敛判据 |
-| `tools/knowledge.rs` | 73 | `search_kb` / `read_kb` |
+| `tools/knowledge.rs` | 73 | `search_kb` / `read_kb`（PDF 走抽取文本） |
 | `tools/common.rs` + `common/paths.rs` | 268 + 133 | `ToolCtx`、案例根目录与越界校验 |
 | `tools/outcome.rs` | 181 | `ToolOutcome` 结构化结果与 JSON 落盘 |
 | `workflow.rs` | 224 | 四阶段状态机 `Workflow`、步骤记录、失败记录 |
 | `workflow_config.rs` + `post.rs` | 555 + 178 | 声明式阶段配置、前置条件、glob 越界校验、阶段推进与回退 |
 | `progress.rs` | 239 | 依据命令/工具特征推断阶段 |
 | `run_store.rs` | 117 | run 目录、唯一 ID、当前 run 检索 |
+| `solver_job.rs` | 1,233 | 离线 QSolver 任务：提交、状态派生、监控、校验、中止 `stop`、异常处置 `inspect` / `resolve_failed` |
+| `pdf.rs` | 1,052 | PDF 文本层抽取、页标记、失败分级、SHA256 缓存与 `read_pdf` 工具 |
 
 ### 3.4 宿主与外部程序
 
@@ -109,7 +118,7 @@
 |---|---:|---|
 | `mcp.rs` | 601 | MCP 客户端：stdio JSON-RPC、工具注册、超时、重连、自动发现 QFLUX MCP |
 | `adapters.rs` | 1,646 | 外部程序探测（FreeCAD/Gmsh/QFLUX/Python）、参数模板配对、运行时匹配、阶段解析 |
-| `process.rs` | 346 | 子进程执行、超时、整棵进程树结束、输出截断 |
+| `process.rs` | 384 | 子进程执行、超时、整棵进程树结束（含按记录 PID 结束）、输出截断 |
 
 ### 3.5 持久化与数据
 
@@ -121,6 +130,8 @@
 | `validation.rs` | 261 | SHA256、文件戳 `Stamp`、快照比对（判断产物是否变化） |
 | `telemetry.rs` | 171 | Token 用量、耗时统计 |
 | `media.rs` | 178 | 应用图标、图片加载 |
+| `atomic_file.rs` | 49 | 原子写：同目录临时文件 + 替换，保留 `.bak` |
+| `diagnostics.rs` | 174 | 运行环境诊断汇总（工具探测、路径与版本） |
 
 ### 3.6 扩展能力
 
@@ -128,7 +139,7 @@
 |---|---:|---|
 | `skill.rs` | 904 | 技能扫描、GitHub 安装/删除（支持多技能仓库 `#子路径` 定位）、升级合并、提示词注入 |
 | `experience.rs` | 464 | 任务经验生成、索引、检索（最多 3 条 / 1800 字） |
-| `kb.rs` | 563 | 知识库目录、文档索引与检索 |
+| `kb.rs` + `kb/index.rs` | 901 + 180 | 知识库目录、文档索引与检索（md/txt/pdf，页码与 PDF 状态） |
 | `markdown.rs` + `assets.rs` | 798 + 774 | 消息 Markdown 渲染、代码块、表格、图片资源 |
 | `preview.rs` | 254 | `--preview-job` 离线预览执行 |
 
@@ -136,8 +147,9 @@
 
 | 文件 | 非空行 | 职责 |
 |---|---:|---|
-| `ui.rs` | 1,288 | `App` 状态字段（约 100 个）、`update` 主循环、`pump` 事件泵、`dispatch_text`、`raw_input_hook` |
-| `ui/chat.rs` | 2,121 | 对话页：气泡、工具卡片、工作流进度、输入区 |
+| `ui.rs` | 1,333 | `App` 状态字段（约 100 个）、`update` 主循环、`pump` 事件泵、`dispatch_text`、`raw_input_hook` |
+| `ui/chat.rs` | 2,136 | 对话页：气泡、工具卡片、工作流进度、输入区、结果页与任务面板入口 |
+| `ui/jobs.rs` | 557 | 结果页「求解任务」面板：只读列表、自动刷新、中止与异常处置弹窗 |
 | `ui/settings.rs` | 1,373 | 设置页：基础 / 工作流 / 扩展（技能·MCP·知识库）/ 关于 |
 | `ui/shell.rs` | 446 | 无边框标题栏、导航页签、折叠栏、窗口按钮 |
 | `ui/widgets.rs` | 937 | 通用控件：按钮、卡片、输入框、配色 |
@@ -164,11 +176,14 @@
 
 | 模块 | 依赖（顶层） |
 |---|---|
-| `agent` | config, experience, llm, mcp, prompt, store, tools, workflow |
-| `ui` | adapters, agent, config, kb, skill |
+| `agent` | config, experience, llm, mcp, pdf, prompt, store, tools, workflow |
+| `agent/context` | media, pdf, reuse, store, tools |
+| `agent/host` | adapters, config, process |
+| `ui` | adapters, agent, config, kb, skill, solver_job |
+| `ui/jobs` | solver_job, harness, markdown |
 | `ui/history` | case_history |
 | `ui/experience_ui` | experience |
-| `tools` | adapters, llm, workflow |
+| `tools` | adapters, llm, pdf, workflow |
 | `tools/common` | adapters, process, workflow |
 | `tools/commands` | config, process |
 | `tools/solver` | adapters, workflow |
@@ -185,7 +200,9 @@
 | `mcp` | config, llm |
 | `llm` | config |
 | `skill` | config |
-| `kb` | config |
+| `kb` | config, pdf |
+| `pdf` | atomic_file, tools |
+| `solver_job` | agent（PID 存活）, process, run_store, store |
 | `reuse` | config |
 | `case_history` | store |
 | `experience` | config, llm, skill |
@@ -197,7 +214,7 @@
 
 - **入度最高**：`config`（14 个模块引用），改 `Config` 字段名影响面最大。
 - **出度最高**：`agent`（8 个顶层依赖），是唯一的编排中心。
-- **孤岛**：`harness`、`media`、`telemetry`、`workflow`、`markdown`、`credentials`、`builtin_skill` 无 `crate::` 出向依赖。
+- **孤岛**：`harness`、`media`、`telemetry`、`workflow`、`markdown`、`credentials`、`builtin_skill`、`atomic_file` 无 `crate::` 出向依赖。
 
 ---
 
@@ -310,7 +327,7 @@ call.name 判断（agent.rs:1273）
 每帧
  ├─ ui::App::update 首行 harness::frame_begin()
  ├─ raw_input_hook 注入 RawInput（点击/滚轮/键盘/缩放）
- ├─ 控件注册 harness::on / on_val（78 个交互 ID）
+ ├─ 控件注册 harness::on / on_val（约 100 个交互 ID，含列表项业务键）
  └─ frame_end(ctx, view, visible) → 收集快照 + 同帧查重
 
 MCP 工具 → harness
@@ -345,6 +362,8 @@ MCP 工具 → harness
 | 17 | `update_plan` | `tools/mod.rs` | 否 |
 | 18 | `search_kb` | `tools/knowledge.rs` | 否 |
 | 19 | `read_kb` | `tools/knowledge.rs` | 否 |
+| 20 | `qflux_job` | `solver_job.rs` | 否（start/stop 内部自校验） |
+| 21 | `read_pdf` | `pdf.rs` | 否（passthrough） |
 
 ---
 
@@ -359,9 +378,12 @@ MCP 工具 → harness
 | `ToolCtx` | `tools/common.rs` | 工具执行上下文：cfg / wf / cancel / emit |
 | `ToolOutcome` | `tools/outcome.rs` | 结构化结果：阶段、run_id、产物、证据 |
 | `Workflow` / `Stage` | `workflow.rs` | 四阶段状态与步骤记录 |
+| `JobRow` / `JobList` | `solver_job.rs` | 任务面板只读行（状态、PID、耗时、残差） |
+| `Extract` / `Status` / `Meta` | `pdf.rs` | PDF 抽取结果、失败分级与缓存元数据 |
+| `DocMeta` / `PdfInfo` | `kb.rs` | 知识库文档与 PDF 索引状态 |
 | `StageConfig` | `workflow_config.rs` | 工具白名单、输出 glob、前置条件 |
 | `McpRegistry` | `mcp.rs` | 已连接 MCP 服务与工具表 |
-| `App` | `ui.rs` | 界面全部状态（约 100 字段） |
+| `App` | `ui.rs` | 界面全部状态（约 120 字段，含任务面板） |
 | `View` / `ExtTab` | `ui.rs` | 4 视图 / 扩展页 3 页签 |
 | `Node` / `FrameBuf` | `harness/mod.rs` | 语义 ID 节点与帧缓冲 |
 
@@ -389,6 +411,6 @@ MCP 工具 → harness
 1. **`config` 是最大公约数**：14 个模块引用。改字段名建议保留 serde 默认值，避免旧 `config.json` 读取失败。
 2. **`tools` ↔ `workflow_config` 循环**：新增阶段或工具时必须两边同步，否则出现「工具能调用但不推进阶段」或反之。
 3. **`qflux_execute` 旁路**：它不经过 `workflow_config`，因此阶段推进依赖 `agent.rs` 内的宿主结果处理；新增宿主工具需评估是否也要旁路。
-4. **`agent.rs` 3,157 行**：`turn` 函数承担编排、重试、裁剪、落盘、经验归档，是改动风险最高的单点。
-5. **`ui.rs` 100 个字段**：新增界面状态优先放入对应子模块的结构体，避免 `App` 继续膨胀。
-6. **语义 ID 覆盖**：78 个交互控件已挂 ID；新增控件未挂 ID 时测试桩不可见，且不会报错（静默缺口）。
+4. **`agent/turn.rs` 816 行**：`turn` 函数承担编排、重试、裁剪、落盘、经验归档，是改动风险最高的单点。
+5. **`ui.rs` 约 120 个字段**：新增界面状态优先放入对应子模块的结构体，避免 `App` 继续膨胀。
+6. **语义 ID 覆盖**：约 100 个交互控件已挂 ID（v0.1.58 新增任务面板 9 类）；新增控件未挂 ID 时测试桩不可见，且不会报错（静默缺口）。
