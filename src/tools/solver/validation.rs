@@ -1,6 +1,6 @@
 //! 求解残差与末场回读核验。
 
-use crate::adapters::self;
+use crate::adapters::{self};
 use crate::workflow::{Stage, StepStatus, Workflow};
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
