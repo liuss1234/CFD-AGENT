@@ -1310,7 +1310,7 @@ impl eframe::App for App {
                     // 只在启动时扫描会让「技能」页签长期显示为空。
                     if self.prev_view != View::Settings {
                         self.skills = skill::list();
-                        self.kb_docs = kb::list_docs();
+                        self.kb_docs = kb::list_docs_warm();
                         // 打开设置页时自动关联本机工具，已识别的路径直接只读展示
                         crate::adapters::autodetect_config(&mut self.draft);
                     }
