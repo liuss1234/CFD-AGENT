@@ -5,15 +5,15 @@
 
 测试入口、实际覆盖和未完成的验收项见[验证说明](validation/README.md)。
 
-## 1. 本地版本 v0.1.57
+## 1. 本地版本 v0.1.58
 
-本次本地 Windows x64 测试包为 `dist/QFluxAgent-0.1.57-win64.zip`，程序、版本说明和 SHA256 清单在同一目录。仓库只跟踪源码和说明，构建产物不入库。按第 8 节可自行构建 release 版本。
+本次本地 Windows x64 测试包为 `dist/QFluxAgent-0.1.58-win64.zip`，程序、版本说明和 SHA256 清单在同一目录。仓库只跟踪源码和说明，构建产物不入库。按第 8 节可自行构建 release 版本。
 
-详见 [0.1.57 更新说明](CHANGELOG-0.1.57.md)。
+详见 [0.1.58 更新说明](CHANGELOG-0.1.58.md)。
 
 ## 2. 快速开始（Windows）
 
-1. 双击 `dist/QFluxAgent-0.1.57-win64.exe`，窗口为无边框悬浮窗，默认置顶。
+1. 双击 `dist/QFluxAgent-0.1.58-win64.exe`，窗口为无边框悬浮窗，默认置顶。
 2. 点标题栏右侧「设置」，填写：
    - **AI 引擎**：`DeepSeek / OpenAI 兼容` → Base URL `https://api.deepseek.com/v1`、自己的 API Key、该接口实际支持的模型名称；
      或选 `Ollama 本地` → 地址 `http://127.0.0.1:11434`、模型 `qwen2.5:7b`（需先 `ollama serve` 并 `ollama pull qwen2.5:7b`，模型须支持 tools）。
@@ -62,6 +62,7 @@
 - 本地 PNG/JPEG/WebP/GIF/BMP 图片显示缩略图，点击图片或「预览」可放大、缩放；GIF 显示静态帧。网络图片提供浏览器查看入口。
 - 文件链接支持「预览」「打开文件」「所在文件夹」。Markdown/TXT 以阅读格式预览，CSV 以表格预览；脚本只提供阅读预览，不直接执行。
 - 点击导航「结果文件」可查看当前案例 `04_results`，无需模型先给链接；最多列出 200 个文件，生成新结果后点击刷新。
+- 结果文件页顶部是「求解任务」面板：只读展示当前案例的离线任务（状态、PID、提交时间、耗时、当前迭代、最新残差、是否收敛），最多 20 条并按提交时间倒序，最新任务默认展开；存在排队/求解中任务时每 2 秒自动刷新，离开页面即停止。排队中/求解中可「中止」，未知状态可「核查」或「标记为失败（保留产物）」。面板不提供提交入口，任务仍由对话或工具发起。
 - MCP 返回的图片不再丢弃为 `[image 内容]`：保存到当前案例 `04_results/mcp-images` 并在聊天中显示，历史记录保留图片路径；无当前案例时保存在工作目录 `_previews`。
 - 图片解码在后台完成，支持缓存与文件修改后刷新。单张图片上限 20 MB，内置预览边长最多 2048 像素；原文件保持原始分辨率，可用系统软件查看。文本预览上限 1 MB，CSV 预览前 200 行。
 - 回答提示词改为结论在前、参数/校验使用表格、产物给出查看入口，复杂任务不再被默认 6 行限制截断。
@@ -203,12 +204,30 @@
 - 每次执行都会写入 `<案例目录>/logs/agent-YYYYmmdd-HHMMSS.log`，界面卡片可展开查看实时输出，也可让智能体「看最后 60 行」。
 - 求解可能长时间运行；`writeControl = atEnd` 的案例中途停止不会产出流场文件（QFLUX 自身行为，非本工具限制）。
 
-## 6. 智能体能力（12 个工具）
+## 6. 智能体能力（21 个工具）
 
-`configure`、`get_state`、`create_case`、`write_file`、`read_file`、`list_files`、
-`run_geometry`、`run_mesh`、`qflux_run`、`run_command`、`stop_process`、`get_output`。
+- 配置与状态：`configure`、`get_state`、`create_case`、`update_plan`
+- 文件：`write_file`、`write_files`、`read_file`、`list_files`、`read_pdf`
+- 几何与网格：`run_geometry`、`run_mesh`
+- 求解：`qflux_validate`、`qflux_execute`（GUI 宿主直通）、`qflux_run`、`qflux_job`、`qflux_verify`
+- 命令与进程：`run_command`、`stop_process`、`get_output`
+- 知识库：`search_kb`、`read_kb`
 
 模型以 Function Calling 方式调用工具，单轮最多 12 次工具往返；上下文保留最近 40 条消息。
+
+`qflux_job` 有 7 个动作：`start`（提交离线 QSolver）、`status`、`wait`、`monitors`、`verify`、`stop`（中止排队中/求解中的本任务进程，保留产物、不自动重投）、`resolve_failed`（仅 `unknown`/`untracked` 可用，必须填写 1–200 字原因，把异常记录收口为失败）。结果文件页的「求解任务」面板与这些动作共用同一份只读状态，面板本身不提交任务。
+
+### PDF 读取（v0.1.58）
+
+`read_pdf` 用 Rust 原生 `lopdf` 抽取**文本层** PDF，工具、聊天附件、知识库三条链路共用同一抽取器与缓存：
+
+- 参数：`path`（必填，`.pdf`）、`page_start`（从 1 起）、`page_count`（默认 5，最多 20）、`offset_bytes`（优先于 `page_start`，按上次返回的游标续读）、`max_bytes`（默认与最大 7168）。
+- 返回：文件与页范围、总页数、抽取状态、缓存是否命中、带 `[[page:N]]` 页标记的正文、告警、下一次续读游标；单次输出不超过 8 KiB，只在完整字符/行边界截断。
+- 缓存：有案例写 `00_agent/pdf_text/<sha256>.txt` 与同名 `.json`，无案例写工作目录 `_previews/pdf_text/`；按源文件 SHA256 与抽取器版本失效，原子写入。
+- 上限：单文件 64 MiB、2000 页、单篇抽取文本 32 MiB；超限直接给结论，不做全量解析。
+- 附件：PDF 导入案例后自动抽取前 3 页或前 2000 字节（先到者为准），在发给模型的消息中显示「内容预览（截断）」、总页数与抽取状态，并提示用 `read_pdf` 读取完整内容；抽取失败只给结论，不阻断发送。
+- 知识库：识别 `.pdf` 并把抽取文本纳入列表、`search_kb`（命中标注行号与可判定页码）与 `read_kb`；失败或超限的 PDF 在设置页显示状态与原因，但不参与检索。单篇 2 MiB 文本参与索引。
+- 失败分级：`encrypted`（不带解密，请提供无密码版本）、`no_text_layer`（疑似扫描件，需先 OCR）、`font_missing`（字体缺少 ToUnicode，文本可能乱码）、`corrupt`、`empty`、`too_large`、`unsupported`。任何失败都不返回空文本冒充成功。本版不做 OCR、解密、版面/表格还原与图片抽取，也不执行 PDF 内嵌脚本、动作或外链。
 
 ## 7. 安全限制
 
@@ -224,10 +243,10 @@
 
 ```powershell
 # ui profile：Mock LLM + 假宿主，毫秒级回放，不碰真实模型与 CFD；工作区自动落在临时目录
-.\QFluxAgent-0.1.57-win64.exe --test-harness --profile ui
+.\QFluxAgent-0.1.58-win64.exe --test-harness --profile ui
 
 # e2e profile：真实 LLM、真实 MCP 宿主与真实求解
-.\QFluxAgent-0.1.57-win64.exe --test-harness --profile e2e
+.\QFluxAgent-0.1.58-win64.exe --test-harness --profile e2e
 
 # 其他参数：--hidden 只做状态树巡检；--scenario text|tool 控制 Mock 回放；--allow-destructive 放行停止/删除类控件
 ```
@@ -238,7 +257,7 @@ MCP 客户端配置示例：
 {
   "mcpServers": {
     "qflux-harness": {
-      "command": "C:\\QAgent\\dist\\QFluxAgent-0.1.57-win64.exe",
+      "command": "C:\\QAgent\\dist\\QFluxAgent-0.1.58-win64.exe",
       "args": ["--test-harness", "--profile", "ui"]
     }
   }
@@ -250,7 +269,7 @@ MCP 客户端配置示例：
 - 语义 ID 统一为 `h:<页面>.<区块>.<控件>`；列表项拼业务键（技能名、文件名、记录 ID），同帧重复 ID 会出现在状态树 `duplicate_ids` 中。
 - 事件注入发生在 `raw_input_hook`（begin_pass 之前），指针、滚轮、键盘状态与真实输入一致；输入前必须先点击让控件聚焦，测试桩不猜焦点。
 - `--hidden` 下窗口不渲染，截图不可用；文件对话框、系统剪贴板、窗口焦点不在这套注入的覆盖范围内。
-- 破坏性控件（含 stop/delete/clear/cancel/reset 关键词）默认拒绝点击，需要 `--allow-destructive`。
+- 破坏性控件（含 stop/delete/clear/cancel/reset/resolve 关键词）默认拒绝点击，需要 `--allow-destructive`。
 
 ## 8. 从源码构建
 
@@ -258,12 +277,12 @@ MCP 客户端配置示例：
 
 | 平台 | 依赖 |
 |---|---|
-| 通用 | Rust 1.80+（本项目在 1.92 验证）、`cargo` |
+| 通用 | Rust 1.88+（`lopdf 0.48` 的 MSRV；本项目在 1.92 验证）、`cargo` |
 | 运行时（本地模型） | Ollama 0.4+，并已 `ollama pull` 一个支持 tools 的模型（默认 `qwen2.5:7b`） |
 | Linux 构建 | `build-essential pkg-config libx11-dev libxkbcommon-dev libgl1-mesa-dev libwayland-dev` |
 | Windows 交叉编译 | `gcc-mingw-w64-x86-64`，并 `rustup target add x86_64-pc-windows-gnu` |
 
-Rust 依赖：`eframe/egui 0.31`（glow 渲染）、`reqwest 0.12`（blocking + rustls，无需 OpenSSL）、`serde/serde_json`、`anyhow`、`chrono`、`rfd`（文件选择）、`encoding_rs`（GBK 容错）。
+Rust 依赖：`eframe/egui 0.31`（glow 渲染）、`reqwest 0.12`（blocking + rustls，无需 OpenSSL）、`serde/serde_json`、`anyhow`、`chrono`、`rfd`（文件选择）、`encoding_rs`（GBK 容错）、`lopdf 0.48`（PDF 文本层抽取，MIT，关闭默认特性；已锁定在 `Cargo.lock`）。
 
 ### 构建命令
 
@@ -289,30 +308,36 @@ cargo build --release
 ### 测试
 
 ```bash
-cargo test
+cargo test --locked                  # 并发
+cargo test --locked -- --test-threads=1   # 串行
 ```
 
+v0.1.58 结果：串行与并发均为 **334 passed / 0 failed / 3 ignored**。3 个 ignored 为既有显式用例（真实工具驱动、Markdown 离屏预览、历史页离屏预览），新增功能测试未被忽略。
+
 覆盖：配置读写与兼容回退、参数模板解析（含 Windows 反斜杠路径）、QFLUX 命令组装、路径越界拦截、
-文件读写工具、日志截断，以及内置 mock OpenAI 服务的端到端测试（流式解析 + 工具调用 + 文件落盘）。
+文件读写工具、日志截断、离线任务列表/中止/异常处置、PDF 抽取分级与缓存失效，以及内置 mock OpenAI 服务的端到端测试（流式解析 + 工具调用 + 文件落盘）。
 
 ## 9. 目录结构
 
 ```
 src/
-├── main.rs        入口：窗口属性（无边框/置顶/可缩放）、图标
+├── main.rs        入口：窗口属性（无边框/置顶/可缩放）、图标、参数解析
 ├── config.rs      配置结构、默认值、持久化、脱敏摘要
-├── llm/           模型接入
-│   ├── mod.rs     统一消息/工具定义与分发、连接测试
-│   ├── openai.rs  OpenAI 兼容接口（DeepSeek）SSE 流式 + tool_calls 合并
-│   └── ollama.rs  Ollama /api/chat 流式
-├── process.rs     子进程执行：流式输出、编码容错、可取消
-├── adapters.rs    几何/网格模板适配器、QFLUX 命令组装、环境脚本包装
+├── llm/           模型接入（mod / openai / ollama / transport）
+├── agent.rs       智能体线程外壳；agent/ 拆分 turn/context/host/recovery/tools_ui
+├── tools/         21 个工具的实现与 Schema、路径安全（files/commands/solver/…）
 ├── workflow.rs    流程状态机、步骤记录、输出尾部缓存
-├── tools.rs       12 个工具的实现与 Schema、路径安全
+├── workflow_config.rs  声明式阶段校验、白名单与越界检查
+├── solver_job.rs  离线任务：提交、状态、监控、校验、中止、异常处置
+├── pdf.rs         PDF 文本层抽取、失败分级、缓存与 read_pdf 工具
+├── kb.rs + kb/    知识库文档索引与检索（含 PDF、页码）
+├── atomic_file.rs 原子写（临时文件 + 替换，保留 .bak）
+├── diagnostics.rs 运行环境诊断汇总
+├── process.rs     子进程执行：流式输出、编码容错、可取消、进程树结束
+├── adapters.rs    几何/网格模板适配器、QFLUX 命令组装、环境脚本包装
 ├── prompt.rs      系统提示词（QFLUX 知识 + 工具规范 + 环境摘要）
-├── agent.rs       智能体线程：多轮工具调用循环、历史裁剪、取消处理
 ├── ui.rs          悬浮窗 UI 状态、事件处理与页面布局
-└── ui/            对话、历史、设置、窗口外壳、组件、主题与交互回归
+└── ui/            对话、任务面板、历史、设置、队列、窗口外壳、组件、主题与交互回归
 ```
 
 ## 10. 已知限制
@@ -322,3 +347,6 @@ src/
 - 未内置超算作业提交（SLURM）；需要时可在对话中让智能体用 `run_command` 调 `ssh`/`sbatch` 扩展。
 - QFLUX 许可证与真实求解精度需在目标机器上验证；本仓库的自动化测试使用 mock 模型服务，未覆盖真实求解。
 - 折叠窗口为 300×58，展开窗口支持缩放（最小 440×600）。
+- PDF 仅支持文本层：扫描件需先 OCR，加密 PDF 本版不解密；不做版面/表格还原、图片抽取、批注与表单处理，也不提供页面渲染或聊天内分页预览。
+- 求解任务面板只读展示当前案例的任务；本版仍是一案例一任务，不支持多任务排队或跨机调度，应用重启后不自动续算。
+- 中止只结束本任务记录中的进程，不删除产物；异常任务需要人工核查后选择「标记为失败（保留产物）」，这不是对故障根因的诊断。
