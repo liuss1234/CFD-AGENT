@@ -1,0 +1,677 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CFD Agent 竞品调研与开发计划（2026-12）</title>
+<style>
+:root{
+  --ink:#12212e; --muted:#5b6b7a; --line:#dde5ec; --bg:#f4f7f9; --card:#ffffff;
+  --navy:#0d2b45; --teal:#0f766e; --amber:#b45309; --red:#b91c1c; --green:#15803d; --blue:#1d4ed8;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0; background:var(--bg); color:var(--ink); font-size:15px; line-height:1.72;
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans SC","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+}
+a{color:var(--blue);text-decoration:none}
+a:hover{text-decoration:underline}
+.layout{display:grid;grid-template-columns:250px minmax(0,1fr);gap:34px;max-width:1420px;margin:0 auto;padding:28px}
+.toc{position:sticky;top:18px;align-self:start;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px 16px;font-size:13px;max-height:calc(100vh - 36px);overflow:auto}
+.toc h4{margin:0 0 10px;font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.toc a{display:block;color:#33475b;padding:5px 8px;border-radius:7px}
+.toc a:hover{background:#eef6f6;text-decoration:none;color:var(--teal)}
+.toc .sub{padding-left:20px;font-size:12px;color:#6b7c8c}
+main{min-width:0}
+.hero{background:linear-gradient(135deg,#0d2b45 0%,#12455c 55%,#0f766e 100%);color:#fff;border-radius:18px;padding:38px 42px;position:relative;overflow:hidden}
+.hero:after{content:"";position:absolute;right:-80px;top:-90px;width:300px;height:300px;border-radius:50%;background:rgba(255,255,255,.07)}
+.hero:before{content:"";position:absolute;right:60px;bottom:-120px;width:220px;height:220px;border-radius:50%;background:rgba(255,255,255,.05)}
+.hero .kicker{font-size:12px;letter-spacing:.18em;text-transform:uppercase;opacity:.78;margin-bottom:10px}
+.hero h1{margin:0 0 10px;font-size:34px;line-height:1.25;letter-spacing:-.01em}
+.hero p{margin:0;max-width:850px;color:rgba(255,255,255,.88);font-size:15px}
+.hero .meta{display:flex;flex-wrap:wrap;gap:10px 22px;margin-top:22px;font-size:12.5px;color:rgba(255,255,255,.78)}
+.hero .meta b{color:#fff;font-weight:600}
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:20px 0 8px}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
+.kpi .n{font-size:26px;font-weight:750;color:var(--navy);line-height:1.1}
+.kpi .l{font-size:12px;color:var(--muted);margin-top:4px}
+section{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:28px 32px;margin:20px 0}
+section h2{margin:0 0 6px;font-size:23px;color:var(--navy);letter-spacing:-.01em}
+section h2 .no{color:var(--teal);font-weight:800;margin-right:10px}
+.lede{color:var(--muted);margin:0 0 20px;font-size:14px}
+h3{font-size:17px;margin:26px 0 10px;color:var(--navy)}
+h4{font-size:14.5px;margin:18px 0 8px;color:#1f3b52}
+p{margin:10px 0}
+ul,ol{margin:10px 0 10px 22px;padding:0}
+li{margin:5px 0}
+.small{font-size:12.5px;color:var(--muted)}
+.callout{border-left:4px solid var(--teal);background:#f0f8f7;border-radius:0 10px 10px 0;padding:14px 18px;margin:16px 0}
+.callout.warn{border-left-color:var(--amber);background:#fff8ed}
+.callout.danger{border-left-color:var(--red);background:#fef3f2}
+.callout b{color:var(--navy)}
+.tag{display:inline-block;font-size:11.5px;padding:2px 8px;border-radius:999px;font-weight:650;white-space:nowrap;line-height:1.6}
+.tag.p0{background:#fde8e6;color:#9f1239}
+.tag.p1{background:#fff2dd;color:#92400e}
+.tag.p2{background:#e8f1fd;color:#1e40af}
+.tag.p3{background:#eef2f5;color:#475569}
+.tag.ok{background:#e7f6ec;color:#166534}
+.tag.part{background:#fff4e0;color:#92400e}
+.tag.no{background:#f1f4f7;color:#64748b}
+.tag.new{background:#e6f7f5;color:#0f766e}
+.scroll{overflow-x:auto;border:1px solid var(--line);border-radius:10px}
+table{width:100%;border-collapse:collapse;background:#fff;font-size:13.2px}
+th,td{border-bottom:1px solid var(--line);padding:9px 10px;vertical-align:top;text-align:left}
+th{background:#f2f6f9;color:#20384d;font-weight:700;font-size:12.5px;white-space:nowrap}
+tr:last-child td{border-bottom:none}
+tbody tr:nth-child(even){background:#fbfcfd}
+td.num{white-space:nowrap}
+.matrix td{text-align:center;padding:7px 4px;white-space:nowrap}
+.matrix td:first-child{text-align:left;white-space:normal;font-size:12.6px}
+.matrix th{text-align:center;font-size:11.6px;line-height:1.35}
+.matrix th:first-child{text-align:left}
+.sym{font-weight:800;font-size:15px}
+.sym.y{color:var(--green)}
+.sym.p{color:var(--amber)}
+.sym.n{color:#a3b0bd}
+.sym.na{color:#cbd5e1;font-weight:400}
+.legend{display:flex;flex-wrap:wrap;gap:16px;font-size:12.5px;color:var(--muted);margin:10px 0 12px}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+.grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+.card{border:1px solid var(--line);border-radius:12px;padding:16px 18px;background:#fff}
+.card h4{margin:0 0 6px;color:var(--navy)}
+.card .sub{font-size:12px;color:var(--muted);margin-bottom:8px}
+.card p{font-size:13.2px;margin:6px 0}
+.quote{font-size:12.5px;color:#455a6b;background:#f7fafb;border:1px dashed #d6e2ea;border-radius:8px;padding:8px 10px;margin:8px 0}
+.cite{font-size:10.5px;color:var(--teal);font-weight:700;vertical-align:super;text-decoration:none}
+.roadmap{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-top:14px}
+.rel{position:relative;border:1px solid var(--line);border-radius:14px;padding:18px 16px;background:#fff}
+.rel:before{content:"";position:absolute;left:0;top:0;bottom:0;width:5px;border-radius:14px 0 0 14px;background:var(--teal)}
+.rel.r2:before{background:#2563eb}
+.rel.r3:before{background:#7c3aed}
+.rel.r4:before{background:#64748b}
+.rel .ver{font-size:18px;font-weight:800;color:var(--navy)}
+.rel .theme{font-size:12px;color:var(--teal);font-weight:700;margin:2px 0 8px}
+.rel ul{margin:0 0 10px 18px;font-size:12.6px}
+.rel .exit{font-size:11.8px;color:var(--muted);border-top:1px dashed var(--line);padding-top:8px}
+.score{display:flex;gap:3px;align-items:center}
+.dot{width:8px;height:8px;border-radius:50%;background:#dfe7ee}
+.dot.on{background:var(--teal)}
+.quote-src{font-size:11.5px;color:var(--muted);margin-top:4px}
+.sources{font-size:12.8px}
+.sources li{margin:9px 0}
+.sources .t{font-weight:650;color:#20384d}
+.sources .u{word-break:break-all;color:#1d4ed8;font-size:12px}
+footer{color:var(--muted);font-size:12px;text-align:center;padding:22px 0 8px}
+hr{border:none;border-top:1px solid var(--line);margin:22px 0}
+@media (max-width:1100px){
+  .layout{grid-template-columns:1fr;padding:16px}
+  .toc{position:static;max-height:none;display:none}
+  .grid4,.roadmap{grid-template-columns:1fr 1fr}
+  .kpis{grid-template-columns:1fr 1fr}
+  .grid3{grid-template-columns:1fr}
+  .hero{padding:28px 24px}
+  .hero h1{font-size:27px}
+  section{padding:22px 20px}
+}
+@media (max-width:680px){
+  .grid2,.grid4,.roadmap,.kpis{grid-template-columns:1fr}
+  .hero h1{font-size:23px}
+}
+@media print{
+  body{background:#fff;font-size:11.5px}
+  .layout{display:block;padding:0;max-width:none}
+  .toc{display:none}
+  section,.hero{border:none;box-shadow:none;page-break-inside:avoid;margin:12px 0;padding:14px 0}
+  .hero{background:#0d2b45 !important;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  a{color:inherit}
+}
+</style>
+</head>
+<body>
+<div class="layout">
+<aside class="toc">
+  <h4>目录</h4>
+  <a href="#summary">0 · 摘要与结论</a>
+  <a href="#scope">1 · 调研口径与方法</a>
+  <a href="#landscape">2 · 产品格局：三条路线</a>
+  <a href="#profiles">3 · 竞品能力画像</a>
+  <a href="#baseline">4 · CFD-AGENT 现状（v0.1.58）</a>
+  <a href="#matrix">5 · 能力对照矩阵</a>
+  <a href="#gaps">6 · 关键功能缺口</a>
+  <a href="#plan">7 · 开发计划与版本路线</a>
+  <a class="sub" href="#p0">7.1 P0 需求卡</a>
+  <a class="sub" href="#p1p2">7.2 P1 / P2 需求</a>
+  <a class="sub" href="#roadmap">7.3 版本节奏与出口标准</a>
+  <a href="#risk">8 · 依赖、风险与不做清单</a>
+  <a href="#pending">9 · 待确认问题</a>
+  <a href="#sources">10 · 来源清单</a>
+</aside>
+
+<main>
+<header class="hero">
+  <div class="kicker">Competitive Research · Product Planning</div>
+  <h1>CFD Agent 竞品调研与开发计划</h1>
+  <p>以公开信息为样本，对照 CFD-AGENT（QFLUX Agent）v0.1.58 的现状，回答三个问题：竞品已经把 Agent 做到了哪一步？我们还缺什么？下一版先做什么、不做什么？</p>
+  <div class="meta">
+    <span>基线：<b>v0.1.58 / review-v0158（771c36e）</b></span>
+    <span>调研时点：<b>2026-12-15</b></span>
+    <span>范围：<b>CFD/CAE Agent、研究型 Agent、通用/领域 Agent</b></span>
+    <span>输出：<b>能力矩阵 + 缺口清单 + 版本计划</b></span>
+  </div>
+</header>
+
+<div class="kpis">
+  <div class="kpi"><div class="n">15</div><div class="l">纳入对照的产品 / 项目</div></div>
+  <div class="kpi"><div class="n">27</div><div class="l">能力维度（输入→交付→治理）</div></div>
+  <div class="kpi"><div class="n">10</div><div class="l">关键缺口（含 4 个 P0）</div></div>
+  <div class="kpi"><div class="n">4</div><div class="l">版本节奏：0.1.59 → 0.2.0</div></div>
+</div>
+
+<section id="summary">
+  <h2><span class="no">0</span>摘要与结论</h2>
+  <p class="lede">先给结论：竞品已经从“会回答”进入“能接管高价值环节”；我们的差距不在工具数量，而在“预检—诊断—解读—评测”这四个可信度环节。</p>
+
+  <div class="grid2">
+    <div class="card">
+      <h4>五条判断</h4>
+      <ol style="font-size:13.4px">
+        <li><b>商业 CAE 已进入 Agent 化第一波。</b>Ansys 2026 R1 首次把 GeomAI、Mesh Agent、Discovery Validation Agent 作为“agentic engineering”能力发布；SimScale 把完整 CFD 流程搬进 Onshape；NVIDIA 把 PhysicsNeMo/CUDA-X 做成 Agent 可调用的技能。<a class="cite" href="#s1">[S1]</a><a class="cite" href="#s2">[S2]</a><a class="cite" href="#s6">[S6]</a></li>
+        <li><b>国内厂商已把“自然语言全流程”做成标品。</b>十沣 TF-Thermal 推出文本/语音驱动的热仿真智能体；云道用多智能体 + RAG + 强化学习修正 + DeepSeek 做全流程，并规划“生成式设计—自动仿真—迭代优化”闭环。<a class="cite" href="#s8">[S8]</a><a class="cite" href="#s9">[S9]</a></li>
+        <li><b>研究界把评价标准从“跑通”推进到“物理可信”。</b>ChatCFD 在 315 个案例上给出 82.1% 执行成功率 + 68.12% 物理保真度；Foam-Agent 用 6 个角色、分层检索和评审回路做到 88.2% 基础集 / 62.5% 进阶集。<a class="cite" href="#s11">[S11]</a><a class="cite" href="#s12">[S12]</a></li>
+        <li><b>通用 Agent 的能力基线正在抬高用户预期。</b>技能渐进披露、子智能体、长期记忆、审批与审计、成本治理，已从“加分项”变成“默认项”。<a class="cite" href="#s14">[S14]</a><a class="cite" href="#s15">[S15]</a></li>
+        <li><b>我们的强项是“证据链 + 双通道求解”，短板是“智能层”。</b>阶段指纹、独立回读、SHA256、GUI 操作记录、离线任务状态，都是竞品少有的工程化资产；但预检、诊断、物理解读、报告、评测几乎空白。</li>
+      </ol>
+    </div>
+    <div class="card">
+      <h4>建议的下一步</h4>
+      <p><b>定位：</b>不自研 CAD/网格/CFD 算法，也不追云算力和代理模型重资产；把 CFD-AGENT 做成 QFLUX 生态里的“<b>可信编排层</b>”——本地数据、跨工具调度、证据化验收、可审计。</p>
+      <p><b>版本主题：</b></p>
+      <ul style="font-size:13.4px">
+        <li><b>v0.1.59「可验证」：</b>求解前预检 + 失败诊断 + 结果解读/报告 + Bench v0。</li>
+        <li><b>v0.1.60「可比较」：</b>参数扫描/多方案对比 + 审批/审计/成本治理 + 结构化模板库。</li>
+        <li><b>v0.1.61「可复用」：</b>Reviewer 闭环 + MCP Server 化 + 多模态增强 + 经验库升级。</li>
+        <li><b>v0.2.0「可扩展」：</b>云/HPC、代理模型、生成式几何只做生态对接，不自研。</li>
+      </ul>
+      <div class="callout" style="margin-top:10px"><b>一句话：</b>先把“能跑通”升级为“可验证”，再把“单次成功”升级为“可比较、可复用”。</div>
+    </div>
+  </div>
+</section>
+
+<section id="scope">
+  <h2><span class="no">1</span>调研口径与方法</h2>
+  <p class="lede">公开信息、可追溯来源、区分“官方宣称”与“独立验证”。</p>
+
+  <h3>1.1 样本选择</h3>
+  <ul>
+    <li><b>商业 CAE 平台：</b>Ansys（Synopsys）、SimScale、Siemens Simcenter、Dassault Systèmes、Autodesk、Cadence。<a class="cite" href="#s1">[S1]</a><a class="cite" href="#s2">[S2]</a><a class="cite" href="#s3">[S3]</a><a class="cite" href="#s4">[S4]</a><a class="cite" href="#s5">[S5]</a><a class="cite" href="#s7">[S7]</a></li>
+    <li><b>国内 CAE / 物理 AI：</b>十沣科技（TF-QFLUX / TF-AIDEA）、云道智造（Simdroid 仿真智能体）。<a class="cite" href="#s8">[S8]</a><a class="cite" href="#s18">[S18]</a><a class="cite" href="#s9">[S9]</a></li>
+    <li><b>研究型 CFD Agent：</b>MetaOpenFOAM、Foam-Agent、ChatCFD、SwarmFoam、NL2FOAM 微调工作。<a class="cite" href="#s10">[S10]</a><a class="cite" href="#s11">[S11]</a><a class="cite" href="#s12">[S12]</a><a class="cite" href="#s13">[S13]</a><a class="cite" href="#s20">[S20]</a></li>
+    <li><b>通用 / 领域 Agent 基线：</b>Claude（Agent Skills / 子智能体 / 记忆）、Microsoft Agent 365、Google Co-Scientist、MCP 规范。<a class="cite" href="#s14">[S14]</a><a class="cite" href="#s15">[S15]</a><a class="cite" href="#s16">[S16]</a><a class="cite" href="#s17">[S17]</a><a class="cite" href="#s21">[S21]</a></li>
+  </ul>
+
+  <h3>1.2 基线核对（重要）</h3>
+  <div class="callout warn">
+    <b>版本差异说明：</b>本工作区 <code>main</code> 为 <code>5eacff1</code>（v0.1.57）；远端 <code>review/v0158</code> 为 <code>771c36e</code>，<code>Cargo.toml</code> 为 <b>0.1.58</b>，<code>CHANGELOG-0.1.58.md</code> 记录 <b>334 passed / 3 ignored</b>。本环境未检索到用户提到的 <code>b09d694</code>。本报告以 <b>v0.1.58（771c36e）</b> 为基线；若 <code>b09d694</code> 另有增量，请提供提交，我再按差异修订结论。
+  </div>
+
+  <h3>1.3 评分与证据规则</h3>
+  <ul>
+    <li><b>能力矩阵为定性判断</b>（● 具备/领先、◐ 部分/早期、○ 缺失/未公开、— 不适用），依据公开资料与仓库代码，不代表厂商完整能力，也不做跨厂商精确排名。</li>
+    <li><b>厂商新闻稿属于“官方宣称”</b>，本报告不把它们当作独立验证结论；研究论文的数字按论文口径引用，并标注数据集规模。</li>
+    <li><b>时间口径：</b>产品动态标注发布/更新日期；论文标注 arXiv 提交或期刊卷期；所有网页在 2026-12-15 访问。</li>
+    <li><b>边界：</b>本仓库只覆盖编排层，不含 CAD/网格/CFD 算法、QFLUX 安装包与许可证、超算调度；因此“代理模型、云算力、生成式几何”只讨论对接策略，不作为自研承诺。</li>
+  </ul>
+</section>
+
+<section id="landscape">
+  <h2><span class="no">2</span>产品格局：三条路线</h2>
+  <p class="lede">同样是“Agent + CFD”，三类玩家的切入点完全不同。</p>
+
+  <div class="grid3">
+    <div class="card">
+      <h4>路线 A · CAE 平台内嵌</h4>
+      <div class="sub">Ansys / SimScale / Siemens / Dassault / Autodesk</div>
+      <p><b>打法是“把 Agent 放进既有仿真工作流”</b>：在 CAD/前处理/验证/优化节点上接管具体动作，卖点是平台能力、算力与企业治理。</p>
+      <p><b>强项：</b>几何、网格、物理、优化、云算力、客户基础。</p>
+      <p><b>弱项：</b>绑定自家平台；跨工具编排与本地离线通常不是重点。</p>
+    </div>
+    <div class="card">
+      <h4>路线 B · 垂直 CFD Agent</h4>
+      <div class="sub">ChatCFD / Foam-Agent / MetaOpenFOAM / SwarmFoam；国内十沣、云道</div>
+      <p><b>打法是“用自然语言接管整个 CFD 流程”</b>：多智能体分工、结构化知识库、错误定位与修复、基准评测。</p>
+      <p><b>强项：</b>端到端成功率高、错误修复闭环、领域知识工程。</p>
+      <p><b>弱项：</b>多依赖 OpenFOAM 生态；物理保真度仍是难点；商业化与工程治理较弱。</p>
+    </div>
+    <div class="card">
+      <h4>路线 C · 通用 Agent 能力外溢</h4>
+      <div class="sub">Claude / Microsoft Agent 365 / Google Co-Scientist / MCP</div>
+      <p><b>打法是“提供能力底座”</b>：技能、子智能体、记忆、工具协议、审批、审计、成本治理，被领域产品直接借用。</p>
+      <p><b>强项：</b>架构与治理成熟，生态扩张快。</p>
+      <p><b>弱项：</b>不懂 CFD 物理与工程验收，必须由领域产品补齐。</p>
+    </div>
+  </div>
+
+  <div class="callout" style="margin-top:18px">
+    <b>对我们的含义：</b>路线 A 的“平台 + 算力 + 代理模型”打不过，也不该打；路线 B 的“自然语言全流程”正在商品化；真正可守的差异是 <b>路线 C 的能力 + 路线 B 的领域知识 + 我们独有的本地证据链</b>。
+  </div>
+</section>
+
+<section id="profiles">
+  <h2><span class="no">3</span>竞品能力画像</h2>
+  <p class="lede">先看全景，再深读四个对决策最相关的样本。</p>
+
+  <h3>3.1 全景表</h3>
+  <div class="scroll">
+  <table>
+    <thead><tr><th style="min-width:150px">产品 / 机构</th><th style="min-width:86px">类型</th><th style="min-width:300px">公开可见的关键 Agent 能力</th><th style="min-width:220px">对我们最有借鉴价值的一点</th><th style="min-width:76px">来源</th></tr></thead>
+    <tbody>
+      <tr><td><b>Ansys 2026 R1</b><br><span class="small">Synopsys，2026-03-11</span></td><td>商业 CAE</td><td>GeomAI 生成式几何概念；Mechanical 的 Mesh Agent 辅助排查/修复网格故障（探索性）；Discovery Validation Agent 主动识别设置问题（早期客户评估）；Engineering Copilot 嵌入多款产品；SimAI Pro/Premium；optiSLang 连接器打通“训练—优化—设计研究”。</td><td>Agent 优先接管“前处理 + 验证 + 优化”三个高价值环节，而不是只做问答。</td><td><a class="cite" href="#s1">S1</a></td></tr>
+      <tr><td><b>SimScale Engineering AI Agent</b><br><span class="small">2026-09-15，Onshape 内</span></td><td>商业 CAE</td><td>一句提示词完成：提出物理设置假设 → 清理未就绪 CAD → 划网格 → 求解 → 用工程语言解释结果；工程师可在任意节点接管、改边界条件、复核假设；Agent API 保证可审计、自动配置算力。</td><td>“推理式设置 + 可干预 + 可审计 + 自动算力”是产品化关键，不是模型本身。</td><td><a class="cite" href="#s2">S2</a><a class="cite" href="#s22">S22</a></td></tr>
+      <tr><td><b>Siemens Simcenter PhysicsAI 2026.1</b><br><span class="small">2026-07-29</span></td><td>商业 CAE</td><td>面向早期设计探索的生成式 AI、热点预测、训练提速 5×、SPH 粒子支持；与 NVIDIA 合作的 Fuse EDA AI Agent 编排多工具/多智能体。</td><td>把“AI 预测”嵌进设计早期，而不是替代高保真求解。</td><td><a class="cite" href="#s3">S3</a><a class="cite" href="#s6">S6</a></td></tr>
+      <tr><td><b>Dassault R2027x</b><br><span class="small">3DEXPERIENCE</span></td><td>商业 PLM/CAE</td><td>AURA（业务）、LEO（工程）、MARIE（科学）虚拟伴侣跨产品生命周期自主工作；关键决策由人批准；数据主权在 OUTSCALE。</td><td>“自主执行 + 人类批准 + 数据主权”是企业级 Agent 的三件套。</td><td><a class="cite" href="#s4">S4</a></td></tr>
+      <tr><td><b>Autodesk Assistant / 三大行业云</b><br><span class="small">AU 2026，2026-09-15</span></td><td>商业 CAD/CAE</td><td>Assistant 在 Fusion/Forma/Flow 内可用；下一代体验跨产品、跨项目、跨团队；Fusion Manage 预览 agentic PLM；计划 2027 独立体验。</td><td>Agent 的竞争单位从“单个工具”上升到“项目上下文”。</td><td><a class="cite" href="#s5">S5</a><a class="cite" href="#s19">S19</a></td></tr>
+      <tr><td><b>Cadence ChipStack / AuraStack</b><br><span class="small">Computex 2026</span></td><td>商业 EDA</td><td>ChipStack AI Super Agent 宣称达到 Level-5 自主性；AuraStack 覆盖先进封装/PCB 探索到签核；多智能体与加速计算结合。</td><td>“自主等级”正在成为对外沟通框架，值得我们在路线图中明确 L1–L4。</td><td><a class="cite" href="#s7">S7</a><a class="cite" href="#s6">S6</a></td></tr>
+      <tr><td><b>NVIDIA Agent Toolkit</b><br><span class="small">2026-07-26</span></td><td>基础设施</td><td>PhysicsNeMo 重构为 Agent 可调用库；CUDA-X（cuISS/cuDSS/cuEST）作为技能；OpenShell 安全运行时；NemoClaw 蓝图；Cadence/Siemens/Synopsys 采用。</td><td>“物理能力 = 可调用技能 + 安全运行时”，这正是我们该对接的生态形态。</td><td><a class="cite" href="#s6">S6</a></td></tr>
+      <tr><td><b>十沣科技 TF-QFLUX / TF-AIDEA</b><br><span class="small">2026-10-21 产品发布</span></td><td>国内 CAE</td><td>TF-QFLUX GPU 版支持亿级网格汽车风噪；TF-AIDEA 训练风阻/电池热 AI 模型，风阻系数偏差 &lt;2%，可秒级预测；TF-Thermal 推出文本/语音驱动的热仿真智能体，覆盖建模、工况、求解、后处理与知识库问答。</td><td>求解器厂商自己下场做 Agent，且把“语音 + 知识库 + 代理模型”一起打包。</td><td><a class="cite" href="#s8">S8</a><a class="cite" href="#s18">S18</a></td></tr>
+      <tr><td><b>云道智造 仿真智能体</b><br><span class="small">2025-04-11</span></td><td>国内 CAE</td><td>多智能体交互 + RAG + 强化学习修正 + 生成式；DeepSeek；自然语言全流程；支持“散热片高度增加 5 倍”这类对话式修正；规划“生成式设计—自动仿真—迭代优化”闭环。</td><td>对话式改参与迭代优化，是设计用户最直观的价值点。</td><td><a class="cite" href="#s9">S9</a></td></tr>
+      <tr><td><b>MetaOpenFOAM</b><br><span class="small">arXiv 2024-07-31</span></td><td>研究</td><td>MetaGPT 流水线式多角色 + LangChain RAG；8 个自然语言 CFD 任务通过率 85%，单例平均 $0.22；具备关键参数识别与纠错。</td><td>多智能体 + RAG 在低成本下即可显著降低门槛，但案例仍偏教程级。</td><td><a class="cite" href="#s10">S10</a></td></tr>
+      <tr><td><b>Foam-Agent</b><br><span class="small">arXiv 2025-05-08；v3 2026-08-13</span></td><td>研究</td><td>6 个专家角色（规划/网格/写文件/执行/评审/可视化）；多索引分层检索；依赖感知的文件生成；轨迹条件评审回路；通过 MCP 对外暴露；FoamBench 110 题基础集 88.2%、OOD 进阶集 62.5%。</td><td>“分层检索 + 评审回路 + MCP 部署面”三件事都值得抄作业。</td><td><a class="cite" href="#s11">S11</a></td></tr>
+      <tr><td><b>ChatCFD</b><br><span class="small">Advanced Intelligent Discovery, 2026, 2(3)</span></td><td>研究</td><td>DeepSeek-R1/V3 双模型 + 多智能体 + 结构化 OpenFOAM 知识库（JSON + 向量）+ 精确错误定位 + 迭代反思；315 案例 82.1% 执行成功、68.12% 物理保真；Physics Interpreter 97.4%；192.1k tokens、$0.208/例；MCP 兼容。</td><td>“物理保真度”必须成为我们的验收指标，而不只是退出码与残差。</td><td><a class="cite" href="#s12">S12</a></td></tr>
+      <tr><td><b>SwarmFoam</b><br><span class="small">arXiv 2026-01-12</span></td><td>研究</td><td>多模态感知（图像 + 文本）、首错优先纠错、RAG；25 个案例总体 84%，多模态输入 86.7% vs 纯文本 80%。</td><td>复杂几何输入是多模态的第一战场；错误要“先修根因”。</td><td><a class="cite" href="#s13">S13</a></td></tr>
+      <tr><td><b>NL2FOAM / 微调路线</b><br><span class="small">arXiv 2025-04</span></td><td>研究</td><td>LoRA 微调 Qwen2.5-7B；28,716 条自然语言—OpenFOAM 配置样本；pre-checker/generator/runner/corrector 四角色。</td><td>领域微调可提升稳定性，但数据与维护成本高；我们优先做检索与结构化模板。</td><td><a class="cite" href="#s20">S20</a></td></tr>
+      <tr><td><b>通用 Agent 基线</b><br><span class="small">Claude / Microsoft / Google</span></td><td>通用</td><td>Claude：技能渐进披露、子智能体、上下文编辑、跨会话记忆；Microsoft Agent 365：Agent 注册表、Entra Agent ID、动态风险、用量/支出预测；Google Co-Scientist：生成—辩论—进化、锦标赛选择、上下文记忆。</td><td>记忆分层、子智能体隔离、治理与成本，是领域 Agent 迟早要补的课。</td><td><a class="cite" href="#s14">S14</a><a class="cite" href="#s15">S15</a><a class="cite" href="#s16">S16</a><a class="cite" href="#s21">S21</a></td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3>3.2 深读一：Ansys 2026 R1 —— “Agent 接管前处理与验证”</h3>
+  <p>Ansys 在 2026 R1 中把 AI 从“问答/培训”推进到“工程动作”，但节奏很克制：GeomAI 面向概念几何生成；Mesh Agent 明确定位为“探索性使用”，帮工程师调试和解决网格划分故障；Discovery Validation Agent 仍在“早期客户评估”，用情境智能主动识别设置问题。<a class="cite" href="#s1">[S1]</a></p>
+  <div class="quote">官方表述的关键词是“经过验证的修复步骤”“主动识别设置问题”“避免代价高昂的错误”——这三个词恰好对应我们最缺的预检、诊断、修复建议。</div>
+  <p><b>可借鉴：</b>不要一上来做“全自主”，而是把 Agent 放进“最容易出错、最耗专家时间”的节点；每个节点给出可验证的修复步骤，并保留工程师的最终决定权。</p>
+
+  <h3>3.3 深读二：SimScale —— “在 CAD 里完成一次完整仿真”</h3>
+  <p>SimScale 的 Engineering AI Agent 直接在 PTC Onshape 内运行：从一句提示词出发，提出物理设置、清理未就绪 CAD、划网格、运行、用工程语言解释结果；工程师可以随时接管、覆盖边界条件、复核假设。它跑在 SimScale Agent API 上，官方强调“每次运行可审计、数据在既有治理下、算力自动配置”。<a class="cite" href="#s2">[S2]</a></p>
+  <p><b>可借鉴：</b>①嵌入式入口降低使用门槛；②“设置假设”要显式呈现并可覆盖；③可审计是 Agent 产品化的底线；④后处理问答（图片、动画、统计）是下一步路线图。<a class="cite" href="#s22">[S22]</a></p>
+
+  <h3>3.4 深读三：十沣 / 云道 —— “国内厂商已经把全流程商品化”</h3>
+  <p><b>十沣：</b>一边用 TF-QFLUX GPU 版做高保真求解，一边用 TF-AIDEA 把仿真数据训练成垂直 AI 模型（汽车风阻系数偏差 &lt;2%，电池热分析秒级预测），再用 TF-Thermal 的热仿真智能体把文本/语音、建模、工况、求解、后处理、知识库问答串起来。<a class="cite" href="#s8">[S8]</a></p>
+  <p><b>云道：</b>用多智能体交互、RAG、强化学习修正和生成式技术，基于 DeepSeek 做“自然语言描述 → 仿真任务”的全流程；用户说“把散热片高度增加为五倍”，系统自动修正案例并给出新结果；下一步是“生成式设计—自动仿真验证—迭代优化”。<a class="cite" href="#s9">[S9]</a></p>
+  <div class="callout danger"><b>竞争信号：</b>求解器厂商自己做 Agent，天然拥有工程文件、物理字段和许可优势。我们若只做“自然语言外壳”，会被平台方覆盖；必须把差异化放在 <b>跨工具编排、证据链、本地离线、可审计</b> 上。</div>
+
+  <h3>3.5 深读四：ChatCFD / Foam-Agent —— “跑通不等于可信”</h3>
+  <p>ChatCFD 在 315 个基准案例上给出 82.1% 执行成功率，同时首次给出 68.12% 的“物理保真度”——即“能跑”与“物理上说得通”之间的差距。它的错误定位模块被消融实验证明是最关键组件；去掉求解器模板库，准确率跌到 48%。<a class="cite" href="#s12">[S12]</a></p>
+  <p>Foam-Agent 用 6 个专家角色、按阶段选择的多索引检索、依赖感知的文件生成和“轨迹条件评审回路”，把基础集做到 88.2%；它还把能力通过 MCP 暴露给外部编排器。<a class="cite" href="#s11">[S11]</a></p>
+  <div class="quote">两个结论：①结构化领域知识（模板库 + 分层检索）是成功率胜负手；②错误定位/评审回路比“再换一个更大的模型”更有效。</div>
+</section>
+
+<section id="baseline">
+  <h2><span class="no">4</span>CFD-AGENT 现状（v0.1.58）</h2>
+  <p class="lede">先把家底说清楚：我们不是“从零做 Agent”，而是已经有一套可运行的工程化编排层。</p>
+
+  <h3>4.1 已具备的能力</h3>
+  <div class="grid2">
+    <div>
+      <h4>编排与求解</h4>
+      <ul>
+        <li><b>四阶段状态机：</b>几何 → 网格 → 求解 → 后处理；声明式阶段配置（工具白名单、前置产物、glob 越界校验）；阶段推进与失败回退。</li>
+        <li><b>21 个内置工具：</b>配置/状态/案例、文件读写、PDF 读取、几何/网格、QFLUX 校验/执行/离线任务/验收、命令与进程、知识库。</li>
+        <li><b>双通道求解：</b>实时 GUI 宿主直通（<code>qflux_execute</code>）+ 离线批处理（<code>qflux_job</code>，7 个动作：start/status/wait/monitors/verify/stop/resolve_failed）。</li>
+        <li><b>失败熔断：</b>按“工具 + 阶段 + 错误签名”计数，冻结重复踩坑；单轮最高 300 轮安全上限，正常任务不强制中断。</li>
+      </ul>
+    </div>
+    <div>
+      <h4>证据与交付</h4>
+      <ul>
+        <li><b>独立回读：</b>几何校验器、网格维度/节点/单元/最小 SICN/命名、求解残差阈值、末场 SHA256/步数。</li>
+        <li><b>阶段指纹与失效传播：</b>输入变化使下游阶段失效；案例可续做、历史可恢复；GUI 操作有 operation_id 防重。</li>
+        <li><b>资产化：</b>时间前缀案例目录、<code>01_geometry/02_mesh/03_project/04_results</code> 交付规范、结果文件页、图片/PDF 预览。</li>
+        <li><b>离线任务面板：</b>状态/PID/耗时/迭代/残差/收敛提示；可中止、可核查、可标记失败（保留产物）。</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="grid2" style="margin-top:16px">
+    <div>
+      <h4>模型与扩展</h4>
+      <ul>
+        <li><b>LLM 接入：</b>OpenAI 兼容（SSE 流式 + tool calls）与 Ollama；图片多模态输入；API Key 走 Windows 凭据管理器；token/耗时遥测。</li>
+        <li><b>上下文：</b>约 40k token 预算、会话裁剪、工具结果 8 KiB 截断；重复调用检测。</li>
+        <li><b>扩展面：</b>技能（内置 + GitHub 安装 + 启用注入）、经验库（人工审阅，最多 3 条 / 1800 字）、知识库（文本/PDF，n-gram 检索）、MCP 客户端。</li>
+      </ul>
+    </div>
+    <div>
+      <h4>质量与安全</h4>
+      <ul>
+        <li><b>回归：</b>v0.1.58 串行/并发均 334 passed / 0 failed / 3 ignored；<code>validation/</code> 五类真实链路脚本。</li>
+        <li><b>测试桩：</b>Mock LLM + 假宿主 MCP，语义 ID、状态树、截图、事件注入；破坏性控件默认拒绝。</li>
+        <li><b>安全：</b>路径词法归一化 + 越界拒绝；命令黑名单；Key 脱敏；不携带 QFLUX/FreeCAD/Gmsh 二进制与许可。</li>
+        <li><b>边界：</b>不做 CAD/网格/CFD 算法；不做超算调度；真实精度依赖目标机环境。</li>
+      </ul>
+    </div>
+  </div>
+
+  <h3>4.2 相对优势</h3>
+  <table>
+    <thead><tr><th style="width:170px">优势</th><th>为什么竞品难复制</th></tr></thead>
+    <tbody>
+      <tr><td><b>本地数据 + 离线</b></td><td>除 LLM 调用外，案例、工程、网格、结果都在本机；适合工业内网与保密场景。云原生平台（SimScale）结构性做不到。</td></tr>
+      <tr><td><b>证据化验收</b></td><td>不是“退出码 0 即成功”，而是阶段指纹、独立回读、SHA256、快照变化、失效传播；这是多年工程细节堆出来的。</td></tr>
+      <tr><td><b>GUI + 离线双通道</b></td><td>既能操作 QFLUX 实时窗口，又能后台批处理并监控；研究型 Agent 与多数商业 Agent 只覆盖其中一种。</td></tr>
+      <tr><td><b>案例可续做/可归档</b></td><td>时间前缀、同名复用、历史恢复、产物不覆盖；比“每次从零生成”更贴近工程实际。</td></tr>
+      <tr><td><b>可扩展</b></td><td>技能、MCP、程序模板、知识库都可插拔；不把用户锁死在单一工具链。</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="matrix">
+  <h2><span class="no">5</span>能力对照矩阵</h2>
+  <p class="lede">27 个维度看差距：绿色是我们可守的，红色/灰色是必须补的。</p>
+  <div class="legend">
+    <span><b class="sym y">●</b> 具备 / 领先</span>
+    <span><b class="sym p">◐</b> 部分 / 早期 / 未公开完整能力</span>
+    <span><b class="sym n">○</b> 缺失 / 未公开</span>
+    <span><b class="sym na">—</b> 不适用 / 不在边界</span>
+  </div>
+  <div class="scroll">
+  <table class="matrix">
+    <thead>
+      <tr>
+        <th style="min-width:150px">能力维度</th>
+        <th>Ansys<br>2026 R1</th>
+        <th>SimScale<br>Agent</th>
+        <th>十沣<br>TF-Thermal</th>
+        <th>云道<br>仿真智能体</th>
+        <th>ChatCFD /<br>Foam-Agent</th>
+        <th>通用 Agent<br>基线</th>
+        <th style="background:#e6f7f5">CFD-AGENT<br>v0.1.58</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr><td>自然语言驱动全流程</td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td style="background:#f0fbfa"><b class="sym y">●</b></td></tr>
+      <tr><td>多模态输入（图/文档/网格）</td><td><b class="sym n">○</b></td><td><b class="sym p">◐</b></td><td><b class="sym p">◐</b></td><td><b class="sym p">◐</b></td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td style="background:#f0fbfa"><b class="sym p">◐</b></td></tr>
+      <tr><td>语音输入</td><td><b class="sym n">○</b></td><td><b class="sym n">○</b></td><td><b class="sym y">●</b></td><td><b class="sym n">○</b></td><td><b class="sym n">○</b></td><td><b class="sym y">●</b></td><td style="background:#f0fbfa"><b class="sym n">○</b></td></tr>
+      <tr><td>嵌入式 CAD / 宿主内使用</td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td><b class="sym p">◐</b></td><td><b class="sym y">●</b></td><td><b class="sym na">—</b></td><td><b class="sym na">—</b></td><td style="background:#f0fbfa"><b class="sym p">◐</b></td></tr>
+      <tr><td>对话式改参与迭代</td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td><b class="sym p">◐</b></td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td style="background:#f0fbfa"><b class="sym y">●</b></td></tr>
+      <tr><td>生成式几何 / 概念设计</td><td><b class="sym y">●</b></td><td><b class="sym p">◐</b></td><td><b class="sym p">◐</b></td><td><b class="sym p">◐</b></td><td><b class="sym n">○</b></td><td><b class="sym p">◐</b></td><td style="background:#f0fbfa"><b class="sym n">○</b></td></tr>
+      <tr><td>几何清理 / 流体域抽取</td><td><b class="sym p">◐</b></td><td><b class="sym y">●</b></td><td><b class="sym p">◐</b></td><td><b class="sym p">◐</b></td><td><b class="sym p">◐</b></td><td><b class="sym na">—</b></td><td style="background:#f0fbfa"><b class="sym y">●</b></td></tr>
+      <tr><td>网格生成</td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td><b class="sym p">◐</b></td><td><b class="sym na">—</b></td><td style="background:#f0fbfa"><b class="sym y">●</b></td></tr>
+      <tr><td>网格故障诊断 / 修复</td><td><b class="sym y">●</b></td><td><b class="sym p">◐</b></td><td><b class="sym p">◐</b></td><td><b class="sym p">◐</b></td><td><b class="sym y">●</b></td><td><b class="sym p">◐</b></td><td style="background:#f0fbfa"><b class="sym n">○</b></td></tr>
+      <tr><td>求解编排 / 并行</td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td><b class="sym na">—</b></td><td style="background:#f0fbfa"><b class="sym y">●</b></td></tr>
+      <tr><td>后台任务 / 中止 / 恢复</td><td><b class="sym p">◐</b></td><td><b class="sym y">●</b></td><td><b class="sym p">◐</b></td><td><b class="sym p">◐</b></td><td><b class="sym p">◐</b></td><td><b class="sym y">●</b></td><td style="background:#f0fbfa"><b class="sym y">●</b></td></tr>
+      <tr><td>产物 / 残差验收</td><td><b class="sym p">◐</b></td><td><b class="sym p">◐</b></td><td><b class="sym p">◐</b></td><td><b class="sym p">◐</b></td><td><b class="sym y">●</b></td><td><b class="sym p">◐</b></td><td style="background:#f0fbfa"><b class="sym y">●</b></td></tr>
+      <tr><td>设置 / 物理合理性预检</td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td><b class="sym p">◐</b></td><td><b class="sym p">◐</b></td><td><b class="sym p">◐</b></td><td><b class="sym p">◐</b></td><td style="background:#f0fbfa"><b class="sym n">○</b></td></tr>
+      <tr><td>结果解读 / 后处理问答</td><td><b class="sym p">◐</b></td><td><b class="sym y">●</b></td><td><b class="sym p">◐</b></td><td><b class="sym p">◐</b></td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td style="background:#f0fbfa"><b class="sym p">◐</b></td></tr>
+      <tr><td>报告 / 图表导出</td><td><b class="sym p">◐</b></td><td><b class="sym y">●</b></td><td><b class="sym p">◐</b></td><td><b class="sym p">◐</b></td><td><b class="sym p">◐</b></td><td><b class="sym y">●</b></td><td style="background:#f0fbfa"><b class="sym n">○</b></td></tr>
+      <tr><td>参数扫描 / 优化 / 方案对比</td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td><b class="sym p">◐</b></td><td><b class="sym p">◐</b></td><td><b class="sym n">○</b></td><td><b class="sym p">◐</b></td><td style="background:#f0fbfa"><b class="sym n">○</b></td></tr>
+      <tr><td>代理模型 / AI 物理</td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td><b class="sym n">○</b></td><td><b class="sym na">—</b></td><td style="background:#f0fbfa"><b class="sym n">○</b></td></tr>
+      <tr><td>云 / HPC 弹性算力</td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td><b class="sym p">◐</b></td><td><b class="sym p">◐</b></td><td><b class="sym n">○</b></td><td><b class="sym y">●</b></td><td style="background:#f0fbfa"><b class="sym n">○</b></td></tr>
+      <tr><td>多智能体分工 / 评审</td><td><b class="sym p">◐</b></td><td><b class="sym n">○</b></td><td><b class="sym n">○</b></td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td style="background:#f0fbfa"><b class="sym n">○</b></td></tr>
+      <tr><td>结构化知识库 / RAG</td><td><b class="sym p">◐</b></td><td><b class="sym p">◐</b></td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td style="background:#f0fbfa"><b class="sym p">◐</b></td></tr>
+      <tr><td>长期记忆 / 经验沉淀</td><td><b class="sym n">○</b></td><td><b class="sym p">◐</b></td><td><b class="sym n">○</b></td><td><b class="sym p">◐</b></td><td><b class="sym p">◐</b></td><td><b class="sym y">●</b></td><td style="background:#f0fbfa"><b class="sym p">◐</b></td></tr>
+      <tr><td>技能 / 插件生态</td><td><b class="sym n">○</b></td><td><b class="sym n">○</b></td><td><b class="sym n">○</b></td><td><b class="sym n">○</b></td><td><b class="sym n">○</b></td><td><b class="sym y">●</b></td><td style="background:#f0fbfa"><b class="sym y">●</b></td></tr>
+      <tr><td>MCP 互操作（客户端/服务端）</td><td><b class="sym n">○</b></td><td><b class="sym n">○</b></td><td><b class="sym n">○</b></td><td><b class="sym n">○</b></td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td style="background:#f0fbfa"><b class="sym p">◐</b></td></tr>
+      <tr><td>人类审批 / 权限</td><td><b class="sym p">◐</b></td><td><b class="sym y">●</b></td><td><b class="sym p">◐</b></td><td><b class="sym p">◐</b></td><td><b class="sym p">◐</b></td><td><b class="sym y">●</b></td><td style="background:#f0fbfa"><b class="sym p">◐</b></td></tr>
+      <tr><td>审计 / 可观测 / 成本</td><td><b class="sym p">◐</b></td><td><b class="sym y">●</b></td><td><b class="sym n">○</b></td><td><b class="sym n">○</b></td><td><b class="sym p">◐</b></td><td><b class="sym y">●</b></td><td style="background:#f0fbfa"><b class="sym p">◐</b></td></tr>
+      <tr><td>评测基准 / 质量门禁</td><td><b class="sym p">◐</b></td><td><b class="sym p">◐</b></td><td><b class="sym n">○</b></td><td><b class="sym p">◐</b></td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td style="background:#f0fbfa"><b class="sym p">◐</b></td></tr>
+      <tr><td>安装 / 更新 / 团队协作</td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td><b class="sym y">●</b></td><td><b class="sym p">◐</b></td><td><b class="sym y">●</b></td><td style="background:#f0fbfa"><b class="sym p">◐</b></td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p class="small" style="margin-top:10px">读法：我们绿色集中在“编排、求解、验收、技能”；灰色集中在“预检、诊断、报告、扫描、代理模型、云、多智能体”。琥珀色（◐）集中在“多模态、知识库、记忆、审批、审计、评测”——这些是“能用但不够强”的中间态，最容易成为下一版的投入重点。</p>
+</section>
+
+<section id="gaps">
+  <h2><span class="no">6</span>关键功能缺口</h2>
+  <p class="lede">按“用户价值 × 竞争必要性 × 实现可控性”排序，得到 10 个缺口；其中 4 个必须在下一版解决。</p>
+
+  <div class="scroll">
+  <table>
+    <thead><tr><th style="width:44px">#</th><th style="min-width:150px">缺口</th><th style="min-width:250px">竞品证据</th><th style="min-width:190px">我们的现状</th><th style="width:80px">优先级</th><th style="width:80px">目标版本</th></tr></thead>
+    <tbody>
+      <tr><td>G1</td><td><b>求解前设置预检</b><br><span class="small">单位/边界/材料/网格-物理匹配/守恒</span></td><td>Ansys Discovery Validation Agent 主动识别设置问题；SimScale 提出 setup 假设；ChatCFD pre-checker。<a class="cite" href="#s1">[S1]</a><a class="cite" href="#s2">[S2]</a><a class="cite" href="#s12">[S12]</a></td><td>有产物存在性、网格质量、残差检查；没有“设置一致性”审查。</td><td><span class="tag p0">P0</span></td><td>v0.1.59</td></tr>
+      <tr><td>G2</td><td><b>失败诊断与修复闭环</b><br><span class="small">错误分类/定位/最小修复建议/一次重跑</span></td><td>Ansys Mesh Agent 给“经过验证的修复步骤”；Foam-Agent 评审回路；ChatCFD 错误定位（最关键模块）。<a class="cite" href="#s1">[S1]</a><a class="cite" href="#s11">[S11]</a><a class="cite" href="#s12">[S12]</a></td><td>有失败熔断和日志 tail；没有分类诊断与建议。</td><td><span class="tag p0">P0</span></td><td>v0.1.59</td></tr>
+      <tr><td>G3</td><td><b>结果物理解读与报告导出</b><br><span class="small">残差/监控曲线、指标、证据、结论</span></td><td>ChatCFD Physics Interpreter 97.4%；SimScale 后处理问答（图/动画/统计）路线图。<a class="cite" href="#s12">[S12]</a><a class="cite" href="#s22">[S22]</a></td><td>聊天总结 + 图片；无结构化报告。</td><td><span class="tag p0">P0</span></td><td>v0.1.59</td></tr>
+      <tr><td>G4</td><td><b>评测基准与质量门禁</b><br><span class="small">成功率/物理保真/干预次数/成本</span></td><td>ChatCFD 315 案例 + 68.12% 物理保真；Foam-Agent FoamBench；MetaOpenFOAM 8 任务。<a class="cite" href="#s10">[S10]</a><a class="cite" href="#s11">[S11]</a><a class="cite" href="#s12">[S12]</a></td><td>334 项单元/契约测试 + validation 脚本；无统一 CFD 基准与对外指标。</td><td><span class="tag p0">P0</span></td><td>v0.1.59</td></tr>
+      <tr><td>G5</td><td><b>参数扫描 / 多方案对比</b><br><span class="small">2–5 工况、断点续跑、对比表</span></td><td>Ansys optiSLang + SimAI 端到端优化；云道规划优化环；SimScale 多方案。<a class="cite" href="#s1">[S1]</a><a class="cite" href="#s9">[S9]</a><a class="cite" href="#s2">[S2]</a></td><td><code>qflux_job</code> 单任务；无批量与对比。</td><td><span class="tag p1">P1</span></td><td>v0.1.60</td></tr>
+      <tr><td>G6</td><td><b>结构化知识库 / 模板库</b><br><span class="small">求解器/边界/材料/网格/修复模板 + 分层检索</span></td><td>ChatCFD 去掉模板库准确率跌到 48%；Foam-Agent 多索引分层检索；SwarmFoam RAG。<a class="cite" href="#s11">[S11]</a><a class="cite" href="#s12">[S12]</a><a class="cite" href="#s13">[S13]</a></td><td>n-gram 关键词检索 + PDF 文本；无模板库/向量/分层。</td><td><span class="tag p1">P1</span></td><td>v0.1.60</td></tr>
+      <tr><td>G7</td><td><b>审批 / 审计 / 成本治理</b><br><span class="small">工具分级、审批记录、预算、降级</span></td><td>Dassault 关键决策人批准；Microsoft Agent 365 注册表/风险/支出预测；SimScale Agent API 可审计。<a class="cite" href="#s4">[S4]</a><a class="cite" href="#s15">[S15]</a><a class="cite" href="#s2">[S2]</a></td><td>提示词确认 + 路径 jail + 日志；无策略、审批记录、预算。</td><td><span class="tag p1">P1</span></td><td>v0.1.60</td></tr>
+      <tr><td>G8</td><td><b>Reviewer / 多角色评审闭环</b><br><span class="small">完成度与证据充分性复核</span></td><td>Foam-Agent 6 角色；SwarmFoam 多智能体；Co-Scientist 生成—辩论—进化。<a class="cite" href="#s11">[S11]</a><a class="cite" href="#s13">[S13]</a><a class="cite" href="#s16">[S16]</a></td><td>单 Agent + 确定性校验 + 熔断。</td><td><span class="tag p2">P2</span></td><td>v0.1.61</td></tr>
+      <tr><td>G9</td><td><b>MCP Server 化 / 生态互操作</b><br><span class="small">被外部编排器调用</span></td><td>Foam-Agent 通过 MCP 暴露；通用 Agent 生态以 MCP 为连接层。<a class="cite" href="#s11">[S11]</a><a class="cite" href="#s17">[S17]</a></td><td>MCP 客户端 + 宿主直通；仅测试桩有 MCP server。</td><td><span class="tag p2">P2</span></td><td>v0.1.61</td></tr>
+      <tr><td>G10</td><td><b>多模态增强</b><br><span class="small">PDF 表格/图注、监控图、语音</span></td><td>SwarmFoam 图像+文本；ChatCFD 文章/网格上传；十沣语音。<a class="cite" href="#s8">[S8]</a><a class="cite" href="#s12">[S12]</a><a class="cite" href="#s13">[S13]</a></td><td>图片输入 + PDF 文本层；无表格/图注/语音。</td><td><span class="tag p2">P2</span></td><td>v0.1.61</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <div class="callout warn" style="margin-top:16px">
+    <b>边界外但必须回答的三项：</b>①云/HPC 弹性算力——不自研调度，只留 MCP/SSH 扩展点；②代理模型/AI 物理——不自研训练，只对接 TF-AIDEA/SimAI 类服务；③生成式几何——不自研 CAD 生成，只对接 CAD 服务。三项统一放在 v0.2.0 的“生态对接”评估，不进入 0.1.x。
+  </div>
+</section>
+
+<section id="plan">
+  <h2><span class="no">7</span>开发计划与版本路线</h2>
+  <p class="lede">每个 minor 一个主题，按出口标准放行；不按日期凑版本，也不把“功能上线”当作“验收通过”。</p>
+
+  <h3 id="p0">7.1 P0 需求卡（v0.1.59「可验证」）</h3>
+
+  <div class="grid2">
+    <div class="card">
+      <h4>G1 · 求解前设置预检 <span class="tag p0">P0</span></h4>
+      <div class="sub">工具建议：<code>validate_setup</code> / <code>qflux_preflight</code>；不推进阶段，只产出检查结论。</div>
+      <p><b>背景：</b>当前“产物存在 + 网格质量 + 残差”只能证明“有东西、能算完”，不能证明“设置对”。竞品已把设置验证做成独立 Agent 能力。</p>
+      <p><b>目标：</b>在进入求解前，对单位、边界条件、材料、初始场、网格-物理匹配（如 y+ 适用性）、质量/能量守恒、求解器选择做一致性检查，输出 <b>blocker / warning / info</b> 三级结论与证据路径。</p>
+      <p><b>范围：</b>规则 + QFX 回读 + 网格指标；不做物理求解，不替代工程师判断。阻断高风险求解，但允许用户显式豁免并记录理由。</p>
+      <p><b>验收：</b>覆盖 8 类问题；20 个已知缺陷样本召回 ≥80%、误报 ≤10%；存在 blocker 时不得进入 Solve 阶段；结论写入报告与案例审计。</p>
+      <p><b>依赖：</b>QFX 字段回读能力、材料/单位规则库、网格质量指标；缺回读时降级为文件级检查并明示。</p>
+    </div>
+
+    <div class="card">
+      <h4>G2 · 失败诊断与修复闭环 <span class="tag p0">P0</span></h4>
+      <div class="sub">工具建议：<code>diagnose_failure</code>；读日志/残差/网格/任务状态。</div>
+      <p><b>背景：</b>现在的失败处理是“熔断 + 让模型看日志”，诊断质量取决于模型临场发挥；研究证明错误定位是最关键模块。</p>
+      <p><b>目标：</b>把失败归入可行动类别（语法/路径/许可/MPI/内存/发散/边界/网格/版本），给出定位、证据、1–3 条最小修复建议；用户确认后可重跑一次，失败不自动连环重试。</p>
+      <p><b>范围：</b>规则库 + 日志规范化 + LLM 解释；不自动修改工程、不承诺“已修复”。</p>
+      <p><b>验收：</b>20 个历史失败样本 top-3 命中 ≥70%；建议可执行率 ≥60%；诊断结论必须带证据；不得把“进程退出 0”当作成功。</p>
+      <p><b>依赖：</b>QFLUX 日志格式/错误码、历史失败样本、版本适配层。</p>
+    </div>
+  </div>
+
+  <div class="grid2" style="margin-top:14px">
+    <div class="card">
+      <h4>G3 · 结果解读与报告导出 <span class="tag p0">P0</span></h4>
+      <div class="sub">入口：结果文件页「生成报告」；产物：自包含 HTML + PNG/CSV（可选）。</div>
+      <p><b>背景：</b>工程师最终要交付的是结论与证据，不是聊天记录；竞品已把“后处理问答/图表”作为路线图。</p>
+      <p><b>目标：</b>生成离线可打开的 HTML 报告：案例信息、工况与设置摘要、残差/监控曲线（SVG）、关键指标、验收证据（SHA/末场/步数）、诊断结论、风险与“非工程验收”声明。</p>
+      <p><b>范围：</b>只读现有数据，不触发求解；不内置 CFD 后处理算法；图表用自绘 SVG，避免新增重依赖。</p>
+      <p><b>验收：</b>无网络可打开；报告数值与源文件一致；证据链可追溯到文件；生成过程不写求解目录、不启动进程。</p>
+      <p><b>依赖：</b>SVG 绘图、报告模板、案例元数据；需代码审核确认无新增许可风险。</p>
+    </div>
+
+    <div class="card">
+      <h4>G4 · 评测基准与质量门禁 <span class="tag p0">P0</span></h4>
+      <div class="sub">名称建议：CFD-Agent Bench v0；分 mock / 契约 / 真实三层。</div>
+      <p><b>背景：</b>334 项测试证明“代码没坏”，但不能回答“Agent 在 CFD 任务上到底多可靠”。没有基线，就无法证明版本在进步。</p>
+      <p><b>目标：</b>24 个案例（12 个 mock/契约 + 12 个真实可选），指标：执行成功率、验收通过率、人工干预次数、token/耗时、失败分类；版本发布前跑门禁。</p>
+      <p><b>范围：</b>案例与评分脚本；真实层需要 QFLUX 许可与环境，CI 只跑 mock/契约层。</p>
+      <p><b>验收：</b>一条命令跑完 mock/契约层；输出 JSON + HTML；连续两个版本可对比；隐藏留出集不参与调参。</p>
+      <p><b>依赖：</b>validation 脚本扩展、Mock LLM 场景、真实环境；需测试工程师共同定义口径。</p>
+    </div>
+  </div>
+
+  <h3 id="p1p2">7.2 P1 / P2 需求概要</h3>
+  <table>
+    <thead><tr><th style="width:44px">#</th><th style="min-width:170px">需求</th><th style="min-width:300px">范围与验收要点</th><th style="width:70px">优先级</th><th style="width:80px">版本</th></tr></thead>
+    <tbody>
+      <tr><td>G5</td><td><b>参数扫描 / 多方案对比</b></td><td>2–5 工况；变量来自 QFX 字段或脚本参数；串行默认、许可感知；单任务失败隔离；断点续跑；对比表 + 曲线 + 合并报告。验收：许可不足明确阻断，失败不污染其他方案。</td><td><span class="tag p1">P1</span></td><td>v0.1.60</td></tr>
+      <tr><td>G6</td><td><b>结构化知识库 / 模板库</b></td><td>求解器/边界/材料/网格/修复模板；按阶段分层检索；关键词兜底；可选本地 BM25；模板可版本化、可用户扩展。验收：20 个典型问题 top-3 命中提升，离线可用。</td><td><span class="tag p1">P1</span></td><td>v0.1.60</td></tr>
+      <tr><td>G7</td><td><b>审批 / 审计 / 成本治理</b></td><td>工具分级（只读/写入/求解/危险）；首次确认/总是确认/信任；审批记录写案例审计；token/费用预算与超限暂停；备用 provider 降级。验收：危险操作必经审批，审计可导出，预算超限不发新请求。</td><td><span class="tag p1">P1</span></td><td>v0.1.60</td></tr>
+      <tr><td>G8</td><td><b>Reviewer / 多角色评审</b></td><td>可选 Reviewer（最多 1 次）复核“是否完成、证据是否充分”；确定性检查优先；不替代验收；可关闭。验收：开启后不改变既有验收结论，成本增幅可控（≤20%）。</td><td><span class="tag p2">P2</span></td><td>v0.1.61</td></tr>
+      <tr><td>G9</td><td><b>MCP Server 化</b></td><td>暴露案例状态、产物查询、受控执行；默认只读；token/审批/审计；白名单。验收：外部客户端可完成只读巡检，写操作需授权且留痕。</td><td><span class="tag p2">P2</span></td><td>v0.1.61</td></tr>
+      <tr><td>G10</td><td><b>多模态增强</b></td><td>PDF 表格/图注抽取（仅文本层）、监控 CSV 自动绘图、语音输入（可选）。验收：表格抽取可校对，图表可复用进报告，语音仅作输入不影响确定性。</td><td><span class="tag p2">P2</span></td><td>v0.1.61</td></tr>
+    </tbody>
+  </table>
+
+  <h3 id="roadmap">7.3 版本节奏与出口标准</h3>
+  <div class="roadmap">
+    <div class="rel">
+      <div class="ver">v0.1.59</div>
+      <div class="theme">可验证 · Trustworthy</div>
+      <ul>
+        <li>G1 求解前预检</li>
+        <li>G2 失败诊断与修复建议</li>
+        <li>G3 结果解读与报告导出</li>
+        <li>G4 Bench v0 与门禁</li>
+      </ul>
+      <div class="exit"><b>出口：</b>预检/诊断/报告通过验收；Bench v0 可一键跑；既有 334 项测试不回归；README/CHANGELOG/版本号一致。</div>
+    </div>
+    <div class="rel r2">
+      <div class="ver">v0.1.60</div>
+      <div class="theme">可比较 · Comparable</div>
+      <ul>
+        <li>G5 参数扫描与多方案对比</li>
+        <li>G7 审批 / 审计 / 成本</li>
+        <li>G6 模板库与分层检索</li>
+      </ul>
+      <div class="exit"><b>出口：</b>3 工况扫描端到端可续跑；许可不足可阻断；审批/审计/预算可用；知识库 top-3 命中提升。</div>
+    </div>
+    <div class="rel r3">
+      <div class="ver">v0.1.61</div>
+      <div class="theme">可复用 · Reusable</div>
+      <ul>
+        <li>G8 Reviewer 闭环（可选）</li>
+        <li>G9 MCP Server 化</li>
+        <li>G10 多模态增强</li>
+        <li>经验库升级 + 安装/更新</li>
+      </ul>
+      <div class="exit"><b>出口：</b>Reviewer 可关闭且不改变验收结论；外部 MCP 只读巡检可用；多模态增强有样本验收。</div>
+    </div>
+    <div class="rel r4">
+      <div class="ver">v0.2.0</div>
+      <div class="theme">可扩展 · Ecosystem</div>
+      <ul>
+        <li>云/HPC 对接（不自研调度）</li>
+        <li>代理模型对接（TF-AIDEA/SimAI 类）</li>
+        <li>生成式几何对接（CAD 服务）</li>
+        <li>团队协作 / 多用户 / 国际化</li>
+      </ul>
+      <div class="exit"><b>出口：</b>商业模式验证后逐项立项；每项先做“外部服务 + 薄适配层”，不在仓库内实现算法。</div>
+    </div>
+  </div>
+
+  <div class="callout" style="margin-top:16px">
+    <b>节奏原则：</b>①先补齐“可信度”，再谈“智能化”；②每个版本只开一个主题，避免多线并行导致验收口径混乱；③P0 未达出口标准，不启动 P1；④所有新能力先写验收标准，再写实现任务。
+  </div>
+</section>
+
+<section id="risk">
+  <h2><span class="no">8</span>依赖、风险与不做清单</h2>
+
+  <h3>8.1 关键依赖</h3>
+  <table>
+    <thead><tr><th style="min-width:170px">依赖</th><th>影响的需求</th><th>当前状态 / 风险</th><th>应对</th></tr></thead>
+    <tbody>
+      <tr><td>QFLUX 工程回读 / 字段契约</td><td>G1 预检、G2 诊断、G3 报告</td><td>依赖 qfxPyApi 版本与工程字段；版本漂移会导致误判。</td><td>能力探测 + 字段存在性检查 + 文件级降级；建立 QFLUX 版本矩阵。</td></tr>
+      <tr><td>QFLUX 日志格式 / 错误码</td><td>G2 诊断</td><td>日志文本可能随版本变化，规则易失效。</td><td>日志规范化层 + 可配置规则库 + 历史样本回归；错误码缺失时按模式匹配。</td></tr>
+      <tr><td>许可证 / MPI / 真实环境</td><td>G4 Bench、G5 扫描</td><td>CI 无许可证，真实层无法自动回归。</td><td>三层 Bench（mock/契约/真实）；真实层人工验收；扫描默认串行 + 许可探测。</td></tr>
+      <tr><td>UI 状态与测试桩语义 ID</td><td>G7 审批、G3 报告入口</td><td>新增控件未挂 ID 会形成静默测试缺口。</td><td>每个新控件同步 <code>harness::on/on_val</code>；纳入验收清单。</td></tr>
+      <tr><td>图表/报告渲染</td><td>G3 报告</td><td>新增库可能带来体积、许可、跨平台问题。</td><td>Rust 自绘 SVG；零新增重型依赖；代码审核把关。</td></tr>
+      <tr><td>LLM 稳定性与成本</td><td>G2/G3/G8</td><td>模型波动会影响诊断与解读质量；长报告增加 token。</td><td>确定性校验优先；缓存；预算；低温度/重试；关键结论必须引用证据。</td></tr>
+    </tbody>
+  </table>
+
+  <h3>8.2 风险清单</h3>
+  <table>
+    <thead><tr><th style="width:44px">#</th><th style="min-width:150px">风险</th><th style="width:70px">概率</th><th style="width:70px">影响</th><th>缓解措施</th></tr></thead>
+    <tbody>
+      <tr><td>R1</td><td><b>范围蔓延到 CFD 算法 / 超算调度</b></td><td>高</td><td>高</td><td>明确“不做清单”；所有新需求先判定是否落在编排层；生态能力只做薄适配。</td></tr>
+      <tr><td>R2</td><td><b>真实 CFD 环境不可用导致评测失真</b></td><td>中</td><td>高</td><td>三层 Bench；契约测试覆盖协议；真实层用限定工况 + 人工复核，不把 mock 结果写成真实成功率。</td></tr>
+      <tr><td>R3</td><td><b>误诊 / 过度承诺物理正确性</b></td><td>中</td><td>高</td><td>诊断结论分级 + 证据链接 + “非工程验收”声明；禁止自动宣称“已修复/已收敛”。</td></tr>
+      <tr><td>R4</td><td><b>QFLUX 版本升级导致适配失效</b></td><td>高</td><td>中</td><td>适配层 + 能力探测 + 版本矩阵；升级前跑 Bench；错误信息给出可执行结论。</td></tr>
+      <tr><td>R5</td><td><b>许可证并发与算力不足</b></td><td>中</td><td>高</td><td>扫描串行默认、配额、许可探测；失败隔离；明确“未启动”而不是“失败”。</td></tr>
+      <tr><td>R6</td><td><b>审批/审计增加使用摩擦</b></td><td>中</td><td>中</td><td>默认策略 + 记住选择 + 仅高风险拦截；审批记录不打断只读操作。</td></tr>
+      <tr><td>R7</td><td><b>知识库维护成本高、内容过期</b></td><td>中</td><td>中</td><td>模板版本化、来源标注、定期复核；关键词兜底；不做“大而全”。</td></tr>
+      <tr><td>R8</td><td><b>十沣自家 Agent / 云平台覆盖同类能力</b></td><td>中</td><td>高</td><td>差异化：跨工具、证据链、本地离线、可审计；与平台方形成“编排层 + 求解器”的分工，而不是正面对打。</td></tr>
+      <tr><td>R9</td><td><b>技能/MCP 带来的安全面</b></td><td>中</td><td>高</td><td>默认只读、白名单、审批、审计；技能来源与权限提示；后续评估 OS 级沙箱。</td></tr>
+    </tbody>
+  </table>
+
+  <h3>8.3 不做清单（本期）</h3>
+  <ul>
+    <li>不实现 CAD 建模、网格生成、CFD 求解算法本身；只做编排、校验与解释。</li>
+    <li>不内置 SLURM/超算作业调度；需要时通过 MCP/SSH 扩展点对接。</li>
+    <li>不训练代理模型 / AI 物理模型；只对接外部服务。</li>
+    <li>不携带 QFLUX 安装包、许可证、FreeCAD/Gmsh 二进制。</li>
+    <li>不做云端多租户与团队协作（v0.2.0 前不立项）。</li>
+    <li>不承诺“物理正确”，只承诺“证据充分、口径一致、可复核”。</li>
+  </ul>
+</section>
+
+<section id="pending">
+  <h2><span class="no">9</span>待确认问题</h2>
+  <p class="lede">以下问题会改变优先级与范围，需要你确认后我再锁定版本计划；未确认前不擅自扩大范围。</p>
+  <table>
+    <thead><tr><th style="width:44px">#</th><th style="min-width:240px">问题</th><th>为什么影响计划</th></tr></thead>
+    <tbody>
+      <tr><td>Q1</td><td><b>目标用户是 QFLUX 现有仿真工程师，还是设计工程师/非专家？</b></td><td>决定预检的严格程度、报告的深度、默认审批策略；设计用户更需要“解释与建议”，工程师更需要“证据与可覆盖”。</td></tr>
+      <tr><td>Q2</td><td><b>是否允许调用云端模型/外部代理模型？数据合规边界是什么？</b></td><td>决定知识库能否用 embedding、诊断能否用大模型、是否可对接 TF-AIDEA/SimAI。</td></tr>
+      <tr><td>Q3</td><td><b>能否拿到 QFLUX 日志字段、错误码、测试许可证与典型失败样本？</b></td><td>直接决定 G2 诊断的命中率与 G4 真实层 Bench 的可行性。</td></tr>
+      <tr><td>Q4</td><td><b>是否要求完全离线/内网可用？</b></td><td>决定检索方案（本地 BM25/模板库 vs 向量服务）与模型选择。</td></tr>
+      <tr><td>Q5</td><td><b>团队版/多用户/共享案例的商业优先级？</b></td><td>决定 v0.2.0 是否提前，以及审计/RBAC 的投入。</td></tr>
+      <tr><td>Q6</td><td><b>是否愿意把 Agent 作为 MCP Server 对外开放？</b></td><td>决定 G9 的优先级与安全边界；对外是生态机会，也是攻击面。</td></tr>
+      <tr><td>Q7</td><td><b>报告交付格式：HTML / PDF / PPT / 品牌模板？</b></td><td>影响 G3 的实现与验收；建议先 HTML（离线、可追溯），再按需导出 PDF。</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="sources">
+  <h2><span class="no">10</span>来源清单</h2>
+  <p class="lede">所有网页在 2026-12-15 访问；厂商材料为官方宣称，论文数字按论文口径引用。</p>
+  <ol class="sources">
+    <li id="s1"><span class="t">Synopsys / Ansys：《新思科技推出 Ansys 2026 R1 版本，通过联合解决方案和 AI 驱动型产品重塑工程领域》</span>，2026-03-11。<br><span class="u">https://cn.news.synopsys.com/2026-03-13</span><br><span class="small">用于：GeomAI、Mesh Agent、Discovery Validation Agent、Engineering Copilot、SimAI、optiSLang 连接器。</span></li>
+    <li id="s2"><span class="t">RobotToday：《SimScale Engineering AI Moves Physics Simulation to the Exact Moment a Design Decision Gets Made, Inside Onshape》</span>，2026-09-16（发布 2026-09-15）。<br><span class="u">https://robottoday.com/article/simscale-engineering-ai-agent-onshape-imts-2026</span><br><span class="small">用于：Onshape 内 Agent、设置假设、CAD 清理、网格、求解、结果解释、Agent API 可审计、算力自动配置。</span></li>
+    <li id="s3"><span class="t">Siemens Simcenter Blog：《What’s new in Simcenter PhysicsAI 2026.1?》</span>，2026-07-29。<br><span class="u">https://blogs.sw.siemens.com/simcenter/whats-new-in-simcenter-physicsai-2026-1/</span><br><span class="small">用于：生成式 AI 早期设计、热点预测、训练提速 5×、SPH。</span></li>
+    <li id="s4"><span class="t">Dassault Systèmes：《What’s New in R2027x》</span>，访问 2026-12-15。<br><span class="u">https://akamai.3ds.com/products/latest-release</span><br><span class="small">用于：AURA/LEO/MARIE 虚拟伴侣、关键决策人工批准、OUTSCALE 数据主权。</span></li>
+    <li id="s5"><span class="t">Autodesk：《Autodesk Advances Agentic AI in Its Three Industry Clouds》</span>，2026-09-15（AU 2026）。<br><span class="u">https://adsknews.autodesk.com/en/pressrelease/autodesk-advances-agentic-ai-in-its-three-industry-clouds/</span><br><span class="small">用于：Assistant 跨产品/项目/团队、agentic PLM、2027 独立体验。</span></li>
+    <li id="s6"><span class="t">NVIDIA：《NVIDIA Expands NVIDIA Agent Toolkit With NVIDIA PhysicsNeMo and CUDA-X Libraries…》</span>，2026-07-26。<br><span class="u">https://investor.nvidia.com/news/press-release-details/2026/NVIDIA-Expands-NVIDIA-Agent-Toolkit-With-NVIDIA-PhysicsNeMo-and-CUDA-X-Libraries-to-Transform-How-the-World-Engineers-Designs-and-Builds/default.aspx</span><br><span class="small">用于：PhysicsNeMo/CUDA-X 作为 Agent 技能、OpenShell 安全运行时、NemoClaw、Cadence/Siemens/Synopsys 采用。</span></li>
+    <li id="s7"><span class="t">Cadence：《The Autonomous Chip-to-System Engineer Has Arrived》</span>，Computex 2026，访问 2026-12-15。<br><span class="u">https://community.cadence.com/cadence_blogs_8/b/corporate-news/posts/the-autonomous-chip-to-system-engineer-has-arrived</span><br><span class="small">用于：ChipStack Level-5 自主性、AuraStack。</span></li>
+    <li id="s8"><span class="t">十沣科技：《当工业仿真插上 AI 翅膀：十沣科技 2026 产品发布会“AI+CAE”实践专场回顾》</span>，2026-10-21。<br><span class="u">https://www.tenfong.cn/shichanghuodong/213</span><br><span class="small">用于：TF-QFLUX GPU、TF-AIDEA、风阻偏差 &lt;2%、TF-Thermal 热仿真智能体（文本/语音、知识库）。</span></li>
+    <li id="s9"><span class="t">云道智造：《AI for CAE：仿真智能体开启“普惠仿真”新时代》</span>，2025-04-11。<br><span class="u">https://www.ibe.cn/blog/5695</span><br><span class="small">用于：多智能体 + RAG + 强化学习修正 + DeepSeek、自然语言全流程、对话式改参、优化环规划。</span></li>
+    <li id="s10"><span class="t">Chen et al.《MetaOpenFOAM: an LLM-based multi-agent framework for CFD》</span>，arXiv:2407.21320，2024-07-31。<br><span class="u">https://arxiv.org/abs/2407.21320</span><br><span class="small">用于：MetaGPT 流水线 + RAG、8 任务 85% 通过、$0.22/例。</span></li>
+    <li id="s11"><span class="t">Yue et al.《Foam-Agent: A Large Language Model-Based Multi-Agent Framework for Automating CFD Workflows》</span>，arXiv:2505.04997（v3 2026-08-13；CMAME 2026）。<br><span class="u">https://arxiv.org/abs/2505.04997</span><br><span class="small">用于：6 角色、多索引分层检索、依赖感知生成、轨迹评审回路、MCP、88.2%/62.5%。</span></li>
+    <li id="s12"><span class="t">Fan et al.《ChatCFD: A Large Language Model-Driven Agent for End-to-End CFD Automation with Structured Knowledge and Reasoning》</span>，Advanced Intelligent Discovery, 2026, 2(3), e202500174。<br><span class="u">https://advanced.onlinelibrary.wiley.com/doi/10.1002/aidi.202500174</span><br><span class="small">用于：315 案例、82.1% 执行、68.12% 物理保真、Physics Interpreter 97.4%、192.1k tokens/$0.208、错误定位、模板库消融。</span></li>
+    <li id="s13"><span class="t">Yang et al.《SwarmFoam: An OpenFOAM Multi-Agent System Based on Multiple Types of Large Language Models》</span>，arXiv:2601.07252，2026-01-12。<br><span class="u">https://arxiv.org/abs/2601.07252</span><br><span class="small">用于：多模态感知、首错优先纠错、RAG、25 案例 84%（多模态 86.7%）。</span></li>
+    <li id="s14"><span class="t">Anthropic：《The components of agent memory》</span>，2026-11-06。<br><span class="u">https://www.anthropic.com/research/components-of-agent-memory</span><br><span class="small">用于：记忆捕获/巩固、睡眠时整理、跨会话记忆。</span></li>
+    <li id="s15"><span class="t">Microsoft：《What’s new in Microsoft Agent 365: Ignite 2026》</span>，2026-11（Ignite 2026）。<br><span class="u">https://techcommunity.microsoft.com/blog/agent-365-blog/whats-new-in-microsoft-agent-365-ignite-2026/4571753</span><br><span class="small">用于：Agent 注册表、Entra Agent ID、动态风险、用量/支出预测。</span></li>
+    <li id="s16"><span class="t">Google：《Co-Scientist》</span>，I/O 2026；Nature 2026 论文。<br><span class="u">https://blog.google/intl/ko-kr/company-news/technology/coscientist-io-2026-kr/</span><br><span class="small">用于：多智能体生成—辩论—进化、锦标赛选择、上下文记忆、闭环科研。</span></li>
+    <li id="s17"><span class="t">Model Context Protocol：《Specification 2026-07-28》</span>。<br><span class="u">https://modelcontextprotocol.io/specification/2026-07-28/index</span><br><span class="small">用于：MCP 作为开放工具/上下文连接标准。</span></li>
+    <li id="s18"><span class="t">十沣科技：《关于十沣》</span>，访问 2026-12-15。<br><span class="u">https://www.tenfong.cn/about.html</span><br><span class="small">用于：CAE+AI+数字孪生路线、物理 AI 引擎与工业 AI 平台。</span></li>
+    <li id="s19"><span class="t">Autodesk：《Changes to Autodesk Assistant in Fusion》</span>，访问 2026-12-15。<br><span class="u">https://www.autodesk.com/products/fusion-360/blog/changes-to-autodesk-assistant-in-autodesk-fusion-beginning-october-6th/</span><br><span class="small">用于：Assistant 在 Fusion 内支持设计与制造工作流、agentic PLM 预览。</span></li>
+    <li id="s20"><span class="t">Dong et al.《Fine-tuning a large language model for automating computational fluid dynamics simulations》</span>，arXiv:2504.09602，2025-04。<br><span class="u">https://arxiv.org/abs/2504.09602</span><br><span class="small">用于：LoRA Qwen2.5-7B、NL2FOAM 28,716 样本、四角色多智能体。</span></li>
+    <li id="s21"><span class="t">Claude：《Harnessing Claude’s Intelligence》</span>，访问 2026-12-15。<br><span class="u">https://claude.com/ko/blog/harnessing-claudes-intelligence</span><br><span class="small">用于：技能渐进披露、上下文编辑、子智能体隔离。</span></li>
+    <li id="s22"><span class="t">SimScale Product Portal：《Agent in the API》</span>，访问 2026-12-15。<br><span class="u">https://roadmap.simscale.com/c/345-agent-in-the-api</span><br><span class="small">用于：Agent 自动化 CAD、后处理问答（生成图片/动画/统计）路线图。</span></li>
+  </ol>
+
+  <hr>
+  <h3>附：术语速查</h3>
+  <table>
+    <thead><tr><th style="width:150px">术语</th><th>本报告中的含义</th></tr></thead>
+    <tbody>
+      <tr><td>MCP</td><td>Model Context Protocol，把外部数据/工具以标准协议暴露给模型；本仓库当前是 MCP 客户端 + 宿主直通。</td></tr>
+      <tr><td>SICN</td><td>Signed Inverse Condition Number，网格单元质量指标；本仓库网格回读会报告最小 SICN。</td></tr>
+      <tr><td>y+</td><td>壁面第一层网格的无量纲距离；湍流模型与壁面处理是否匹配的关键参数。</td></tr>
+      <tr><td>物理保真度</td><td>ChatCFD 提出的指标：仿真不仅能执行，还要在物理上说得通（边界、模型、量纲、结果趋势等）。</td></tr>
+      <tr><td>Bench v0</td><td>本计划提出的分层评测集：mock 层验证编排、契约层验证协议、真实层验证工程链路。</td></tr>
+      <tr><td>阻断 / 警告 / 提示</td><td>预检结论三级：blocker 阻止进入求解；warning 允许继续但需确认；info 仅记录。</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<footer>
+  <p>本报告基于公开资料与仓库代码整理，用于产品决策，不构成对任何厂商能力的独立验证。<br>基线：CFD-AGENT v0.1.58（review-v0158 / 771c36e）｜调研时点：2026-12-15</p>
+</footer>
+</main>
+</div>
+</body>
+</html>
