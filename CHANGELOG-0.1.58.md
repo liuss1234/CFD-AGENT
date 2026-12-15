@@ -93,26 +93,26 @@
 ## 复核修复（r4）
 
 - X-1（S1）：`derive()` 改为复用 `identify()`——映像名与任务记录不符时按「进程不存在」处理，记录降级为 `unknown`/`untracked`，结果页出现「核查 / 标记为失败」。此前收紧 N-5 后，PID 被复用的记录会同时被 `stop`、`resolve_failed`、`start` 拒绝，只能手改 `state.json`。错误文案改为指向真实存在的收口动作「标记为失败（保留产物）」（`qflux_job action=resolve_failed`），不再提不存在的 `qflux_job inspect`。新增回归用例：`state=running` 且 `pid` 指向存活的非本程序进程时，`stop` 拒绝、派生为 `unknown`、`resolve_failed` 收口为 `failed`，无关进程未被结束。
-- X-3：`kb::list_docs`、`pdf::kb_cached`、`pdf::kb_status` 已无调用方，直接删除以收缩 API；`cargo check --locked --all-targets` 与 `cargo build` 全量输出均为 0 告警，未新增 `dead_code`。
-- X-4：告警快照更新——当前 `cargo build`/`cargo build --release` 均为 0 警告，此前文档中的「仅 2 条既有告警」已不成立，现改为「0 告警」。
+- X-3：`kb::list_docs`、`pdf::kb_cached`、`pdf::kb_status` 已无调用方，直接删除以收缩 API；`cargo check --locked --all-targets` 未新增 `dead_code` 告警（Linux 仅剩 2 条既有 `cfg(windows)` 告警，见回归结果）。
+- X-4：告警快照更新——**Windows 为 0 条；Linux 仍有 2 条既有告警**（`agent/host.rs` 的 `parse_qflux_processes` 在 Linux 未被调用、`process.rs` 的 `windows_raw_args` 在 Linux 无读取方，均由 `cfg(windows)` 分支使用），两条均为既有项，与 v0.1.58 改动无关。此前「Windows 与 Linux 均 0 告警」的写法按实测修正。
 - X-6（未修，留给产品）：设置页 PDF 状态读取在一次刷新里对每篇 PDF 计算两遍 SHA256（`kb_status_with` 一次、预热 `extract` 一次）。修法需要把摘要从 `extract()` 透传到列表构建（或给 `Extract` 增加 `sha256` 字段并在预热后按摘要重建 DocMeta），属于跨模块改动，本版未做；当前只在打开设置页时发生，且已在后台线程执行。
 - 测试：新增 PID 复用→降级→收口用例；总数 346。
 
 ## 复核修复（r5）
 
 - Y-1（S2）：`derive()` 区分「已退出/映像名不符」与「读不到映像名」。只有 `Reused`（PID 被复用）降级为 `unknown`/`untracked`；`Unknown` 保持原状态并标注「无法确认监控进程身份（读不到映像名）」。此前读不到映像名被等价为已退出，会把健康任务降级，用户标记失败后仍被存活的 worker 回写 `running/completed`，同时 `start` 已放行，可能出现两个 QSolver。新增 `presence` 判定表与 `derive_with` 注入测试。
-- 文档矛盾修正：回归结果中的「`--release` 剩余 2 条既有告警」与 X-4 的「0 告警」冲突，按实测统一为 0 告警。
+- 文档矛盾修正：回归结果中的「`--release` 剩余 2 条既有告警」与 X-4 的「0 告警」冲突，按实测统一为「Windows 0 条 / Linux 2 条既有」。
 
 ### v0.1.59 待办
 
 - Y-2：同程序多实例的 PID 复用仍可能误判（映像名相同、无法区分实例）。
 - Y-3：`derive()` 逐条调用 `tasklist`，写文件路径叠加延迟；需要批量查询或进程快照缓存。
 - Y-4：Windows 上 `spawn` 后未确认子进程存活即记录 PID。
-- X-4：告警快照失真——本版已按实测统一，但尚无自动校验（CI 未固定检查警告数），继续跟踪。
+- X-4：`had_worker`/`had_solver` 告警快照失真——这两个值取自结束进程前，若监督进程在中止过程中拉起求解进程，`warning` 文案（「进程已不存在」/「PID 被复用」）可能与实际不符，需要改为基于结束后的最新记录判定。
 
 ## 回归结果
 
 - 串行 `cargo test --locked -- --test-threads=1`：**348 passed / 0 failed / 3 ignored**。
 - 并发 `cargo test --locked`：**348 passed / 0 failed / 3 ignored**。
 - 3 个 ignored 均为既有显式用例（真实工具驱动、Markdown 离屏预览、历史页离屏预览），新增测试未使用 `#[ignore]`。
-- 本版 `cargo build` 与 `cargo build --release` 实测均为 0 告警（此前记录的「剩余 2 条既有项」已不成立）。
+- 编译告警按平台：**Windows 0 条**；**Linux 仍有 2 条既有告警**（`parse_qflux_processes` never used、`windows_raw_args` never read，均为 `cfg(windows)` 使用），与本版改动无关。
