@@ -110,24 +110,42 @@ fn record_pid(state: &Value, key: &str) -> Option<u32> {
 }
 
 /// 依据任务记录派生当前状态；只读，不启动进程、不写文件。
-fn derive(mut s: Value, dir: &Path) -> Value {
+fn derive(s: Value, dir: &Path) -> Value {
+    derive_with(s, dir, |pid, expected| {
+        if !crate::agent::pid_alive(pid) {
+            return Seen::Gone;
+        }
+        presence(true, crate::process::pid_image_name(pid), expected)
+    })
+}
+
+/// 派生状态的实现，进程可用性由 `lookup` 决定，便于测试「读不到映像名」的分支。
+fn derive_with(
+    mut s: Value,
+    dir: &Path,
+    lookup: impl Fn(u32, &[String]) -> Seen,
+) -> Value {
     if !terminal(&s) {
-        // PID 可能已被复用：映像名与任务记录不符时按「进程不存在」处理，把记录降级为
-        // unknown/untracked，面板出现「核查 / 标记为失败」，避免记录永久卡在运行中。
+        // 只有映像名明确不符（PID 复用）或进程已退出才降级；读不到映像名时保持原状态，
+        // 否则健康任务会被误降级，用户标记失败后仍会被存活的 worker 回写成 running。
         let worker = worker_names();
         let solver = ["qsolver".to_string()];
-        let alive = |key: &str, expected: &[String]| {
-            record_pid(&s, key).is_some_and(|pid| {
-                crate::agent::pid_alive(pid) && matches!(identify(pid, expected), ProcMatch::Matched)
-            })
+        let query = |key: &str, expected: &[String]| match record_pid(&s, key) {
+            Some(pid) => lookup(pid, expected),
+            None => Seen::Gone,
         };
-        if !alive("worker_pid", &worker) {
-            s["state"] = if alive("pid", &solver) {
-                json!("untracked")
-            } else {
+        let worker_seen = query("worker_pid", &worker);
+        let solver_seen = query("pid", &solver);
+        if worker_seen == Seen::Gone {
+            s["state"] = if solver_seen == Seen::Gone {
                 json!("unknown")
+            } else {
+                json!("untracked")
             };
             s["warning"] = json!("监控进程不可用，需核查原任务与产物，禁止自动重投");
+        } else if worker_seen == Seen::Unverified {
+            s["warning"] =
+                json!("无法确认监控进程身份（读不到映像名），状态保持当前值；请用进程管理器核查后再操作");
         }
     }
     s["progress"] = monitors(dir, true).unwrap_or_else(|_| json!([]));
@@ -400,6 +418,38 @@ pub(crate) fn finish_stop(
     guarded_write(&path_state, &latest, &state)
         .context("任务记录在写入前被外部修改，请刷新后重新核查")?;
     Ok(state)
+}
+
+/// 进程可用性：只有明确不符才算失效，读不到映像名不算失效。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Seen {
+    /// 存活且映像名匹配。
+    Present,
+    /// 存活但读不到映像名，无法确认身份。
+    Unverified,
+    /// 已退出或映像名不符（PID 被复用）。
+    Gone,
+}
+
+/// 由「是否存活 + 映像名」判定进程可用性。
+fn presence(alive: bool, image: Option<String>, expected: &[String]) -> Seen {
+    if !alive {
+        return Seen::Gone;
+    }
+    match image {
+        None => Seen::Unverified,
+        Some(name) => {
+            let base = name.trim_end_matches(".exe");
+            if expected
+                .iter()
+                .any(|item| item.trim_end_matches(".exe").eq_ignore_ascii_case(base))
+            {
+                Seen::Present
+            } else {
+                Seen::Gone
+            }
+        }
+    }
 }
 
 /// PID 复用防护的判定结果。
@@ -1405,6 +1455,38 @@ mod tests {
             command.args(["-c", "import time; time.sleep(30)"]);
         }
         command.spawn().ok()
+    }
+
+    #[test]
+    fn presence_only_degrades_on_identity_mismatch() {
+        let expected = vec!["qsolver".to_string()];
+        assert_eq!(presence(true, None, &expected), Seen::Unverified);
+        assert_eq!(presence(true, Some("python3".into()), &expected), Seen::Gone);
+        assert_eq!(
+            presence(true, Some("QSolver.exe".into()), &expected),
+            Seen::Present
+        );
+        assert_eq!(presence(false, Some("qsolver".into()), &expected), Seen::Gone);
+    }
+
+    /// Y-1：读不到映像名时不得把健康任务降级；只有 PID 复用（映像名不符）才降级。
+    #[test]
+    fn derive_keeps_running_when_identity_is_unreadable() {
+        let root = temp();
+        let dir = job(&root, "keep-run", "running", "2026-12-15 11:00:00");
+        let state = read(&dir.join("state.json")).unwrap();
+        let unverified = derive_with(state.clone(), &dir, |_, _| Seen::Unverified);
+        assert_eq!(unverified["state"], "running", "{unverified}");
+        assert!(
+            unverified["warning"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("无法确认"),
+            "{unverified}"
+        );
+        let reused = derive_with(state, &dir, |_, _| Seen::Gone);
+        assert_eq!(reused["state"], "unknown", "{reused}");
+        fs::remove_dir_all(root).unwrap();
     }
 
     /// X-1：PID 被复用后 stop 必须拒绝，但记录不能让用户只能手改 state.json：
