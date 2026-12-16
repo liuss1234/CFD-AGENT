@@ -41,19 +41,14 @@
     "gravity": false
   },
   "boundaries": [
-    "Wall",
-    "Wall_rotating",
-    "interface_rotor_stator_stationary",
-    "interface_rotor_stator_rotating"
+    "Wall"
   ],
   "boundary_zones": {
     "fluid_stationary": [
-      "Wall",
-      "interface_rotor_stator_stationary"
+      "Wall"
     ],
     "fluid_rotating": [
-      "Wall_rotating",
-      "interface_rotor_stator_rotating"
+      "Wall"
     ]
   },
   "reference_frames": [
@@ -67,20 +62,24 @@
     {
       "zone": "fluid_rotating",
       "boundaries": [
-        "Wall_rotating"
+        "Wall"
       ],
       "frame": 1
     }
   ],
-  "interfaces": [
+  "exceptions": {
+    "internal_interface": false
+  },
+  "exception_candidates": [
     {
+      "exception": "internal_interface",
       "stationary": "interface_rotor_stator_stationary",
       "rotating": "interface_rotor_stator_rotating",
-      "kind": "internal",
-      "exception": true,
+      "enabled": false,
       "requires_v1_readback": true
     }
   ],
+  "interfaces": [],
   "measurement": {
     "name": "measurement_signed_volume_flux",
     "face_name": "customface",

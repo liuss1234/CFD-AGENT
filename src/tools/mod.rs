@@ -202,7 +202,7 @@ pub fn defs() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "qflux_diagnose".into(),
-            description: "失败诊断（v0.1.59 A2，beta）：按日志、残差与 qflux_job 状态给出最多 3 条根因候选、证据片段、最小修复建议与置信度。只读、不自动改工程、不宣称已修复。确认重跑时传 confirm_rerun=true 并带 diagnosis_id：授权一次 qflux_run solve（同一失败最多重跑一次，仍失败需人工复核）。留空 log 时使用本次失败日志或最近输出。".into(),
+            description: "失败诊断（v0.1.59 A2，beta）：按日志、残差与 qflux_job 状态给出最多 3 条根因候选、证据片段、最小修复建议与置信度。只读、不自动改工程、不宣称已修复。证据片段与返回文本会脱敏（用户目录、邮箱、IP、长令牌），原始日志仅留在本地。重跑必须由用户在界面确认重跑申请后才可用 confirm_rerun=true 授权一次；模型不能自签，同一失败最多重跑一次，仍失败需人工复核。留空 log 时使用本次失败日志或最近输出。".into(),
             parameters: json!({"type":"object","properties":{
                 "stage":{"type":"string","description":"失败发生的阶段，如 solve / partition / preprocess / validate"},
                 "log":{"type":"string","description":"案例内失败日志相对路径；留空使用 00_agent/diagnosis/source.log 或最近输出"},
@@ -239,11 +239,15 @@ pub fn defs() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "qflux_precheck".into(),
-            description: "求解前预检（v0.1.59 A1）：按 8 类规则（单位、边界命名与交界面配对、材料物性、初始场、网格-物理匹配、流量/检测面一致性、求解器与MRF参考系、文件与命名口径版本）只读检查案例证据，给出 blocker/warning/info 三级结论、证据路径与建议。存在未豁免 blocker 时阶段闸门禁止进入 Solve。需要豁免时传 waive_code 与 waive_reason（必填理由），豁免写入 00_agent/precheck/waivers.json 可追溯；不修改工程。".into(),
+            description: "求解前预检（v0.1.59 A1）：按 8 类规则（单位、边界命名与交界面配对、材料物性、初始场、网格-物理匹配含 y+/边界层、流量/能量守恒与检测面、求解器与MRF参考系、文件与命名口径版本）只读检查案例证据，给出 blocker/warning/info 三级结论、证据路径与建议。存在未豁免 blocker 时阶段闸门禁止进入 Solve，所有求解入口共用同一闸门。需要豁免时传 waive_code 与 waive_reason（理由必填）、operator（操作者必填，缺省取系统登录名），有效期默认 7 天、最多 30 天；豁免追加留痕、不覆盖旧记录，可用 revoke_code 撤销；不修改工程。".into(),
             parameters: json!({"type":"object","properties":{
-                "waive_code":{"type":"string","description":"要豁免的结论 code，如 R7_CORES_INVALID"},
+                "waive_code":{"type":"string","description":"要豁免的结论 code，必须出现在预检支持清单中，如 R7_CORES_INVALID"},
                 "waive_reason":{"type":"string","description":"豁免理由，必填；写入案例记录，可追溯"},
-                "operator":{"type":"string","description":"豁免登记人（可选）"},
+                "waive_scope":{"type":"string","enum":["solve","case","preprocess","partition","recombine"],"description":"作用域，默认 solve；case 覆盖全部阶段"},
+                "waive_days":{"type":"integer","minimum":1,"maximum":30,"description":"有效期天数，默认 7、最多 30"},
+                "revoke_code":{"type":"string","description":"撤销某个生效豁免（按 id 或 code）"},
+                "operator":{"type":"string","description":"登记/撤销操作者；缺省取系统登录名"},
+                "stage":{"type":"string","description":"本次预检作用的阶段，默认 solve"},
                 "include_info":{"type":"boolean","description":"是否在返回文本中列出 info 级结论，默认 false"}
             }}),
         },
