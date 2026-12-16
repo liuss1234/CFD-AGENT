@@ -42,14 +42,70 @@ pub struct Finding {
     pub suggestion: String,
 }
 
-/// 豁免必须带理由；这里与报告一起留痕，可在复现卡与证据报告中追溯。
+/// 豁免记录：追加式留痕，必须带 code 校验、作用域、操作者与有效期。
+/// 新豁免不再覆盖旧记录，撤销以 `revoked_at` 标记，闸门只认未撤销且未过期的条目。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Waiver {
+    #[serde(default)]
+    pub id: String,
     pub code: String,
+    /// 作用域：`solve`（默认）或 `case`（整个案例）。
+    #[serde(default)]
+    pub scope: String,
     pub reason: String,
-    pub at: String,
     #[serde(default)]
     pub operator: Option<String>,
+    /// 兼容旧记录：旧字段名为 `at`。
+    #[serde(default, alias = "at")]
+    pub created_at: String,
+    #[serde(default)]
+    pub expires_at: String,
+    #[serde(default)]
+    pub revoked_at: Option<String>,
+    #[serde(default)]
+    pub revoked_by: Option<String>,
+}
+
+impl Waiver {
+    /// 是否仍生效：未撤销、未过期，且作用域覆盖当前阶段。
+    pub fn active(&self, stage: &str, now: &str) -> bool {
+        if self.revoked_at.is_some() {
+            return false;
+        }
+        if !self.expires_at.trim().is_empty() && self.expires_at.as_str() <= now {
+            return false;
+        }
+        let scope = self.scope.trim();
+        scope.is_empty() || scope == "case" || scope == stage
+    }
+}
+
+/// 预检支持的全部稳定 code；豁免只能引用其中之一，避免拼写错误永久生效。
+pub fn known_codes() -> &'static [&'static str] {
+    &[
+        "R0_NO_EVIDENCE",
+        "R1_UNITS_NOT_METRIC", "R1_UNITS_UNKNOWN", "R1_BBOX_SCALE",
+        "R2_LEGACY_BOUNDARY_NAME", "R2_UNKNOWN_BOUNDARY_NAME", "R2_INTERFACE_UNPAIRED",
+        "R2_NO_BOUNDARY_NAMES", "R2_REFERENCE_FRAME_CONFLICT", "R2_EXCEPTION_NOT_ENABLED",
+        "R3_MATERIAL_INVALID",
+        "R4_INITIAL_INVALID", "R4_INITIAL_TEMPERATURE",
+        "R5_MESH_EMPTY", "R5_MESH_DIMENSION", "R5_MESH_QUALITY", "R5_MESH_QUALITY_WARN",
+        "R5_ZONE_CELLS_MISSING", "R5_ZONE_CELL_MISMATCH", "R5_ZONE_COUNT",
+        "R5_YPLUS_HIGH", "R5_BOUNDARY_LAYER_MISSING",
+        "R6_MEASUREMENT_MISSING", "R6_MEASUREMENT_GEOMETRY", "R6_MEASUREMENT_OUTSIDE",
+        "R6_MASS_IMBALANCE", "R6_ENERGY_IMBALANCE",
+        "R7_CORES_INVALID", "R7_MRF_NO_ROTATION", "R7_ROTATING_WALL_MISSING",
+        "R7_UNSUPPORTED_PHYSICS", "R7_CONFIG_CORES",
+        "R8_NAMING_VERSION_OLD", "R8_NAMING_VERSION_MISSING", "R8_MESH_HASH_PLACEHOLDER",
+        "R8_SOURCE_MESH_MISSING", "R8_QFX_EMPTY", "R8_QFX_MISSING", "R8_QFLUX_ROOT",
+    ]
+}
+
+/// 当前操作系统登录名；豁免留痕缺省用它，仍可由调用方显式覆盖。
+pub fn current_operator() -> Option<String> {
+    ["USERNAME", "USER", "LOGNAME"]
+        .iter()
+        .find_map(|key| std::env::var(key).ok().filter(|value| !value.trim().is_empty()))
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -192,6 +248,8 @@ struct Facts {
     geometry: Option<(String, Value)>,
     setup: Option<(String, Value)>,
     qfx: Option<(String, u64)>,
+    /// 是否存在任何已落盘的阶段运行记录。
+    run_records: bool,
 }
 
 impl Facts {
@@ -200,7 +258,8 @@ impl Facts {
         let geometry = latest_report(root, "geometry");
         let setup = latest_setup(root);
         let qfx = qfx(root, setup.as_ref().map(|(_, value)| value));
-        Self { mesh, geometry, setup, qfx }
+        let run_records = has_run_records(root);
+        Self { mesh, geometry, setup, qfx, run_records }
     }
 
     fn mesh(&self) -> Option<&Value> {
@@ -226,6 +285,15 @@ impl Facts {
     }
 }
 
+fn has_run_records(root: &Path) -> bool {
+    let runs = root.join(crate::store::DIR_AGENT).join("runs");
+    let Ok(entries) = std::fs::read_dir(runs) else { return false };
+    entries.flatten().any(|entry| {
+        let Ok(stages) = std::fs::read_dir(entry.path().join("stages")) else { return false };
+        stages.flatten().any(|stage| stage.path().join("result.json").is_file())
+    })
+}
+
 fn number(value: Option<&Value>) -> Option<f64> {
     value.and_then(Value::as_f64).filter(|v| v.is_finite())
 }
@@ -249,6 +317,7 @@ fn push(findings: &mut Vec<Finding>, rule: &str, code: &str, severity: Severity,
 /// 8 类规则；顺序固定，便于回归比对。
 fn rules(facts: &Facts, cfg: &crate::config::Config) -> Vec<Finding> {
     let mut findings = Vec::new();
+    evidence_rule(facts, &mut findings);
     units_rule(facts, &mut findings);
     boundary_rule(facts, &mut findings);
     material_rule(facts, &mut findings);
@@ -258,6 +327,19 @@ fn rules(facts: &Facts, cfg: &crate::config::Config) -> Vec<Finding> {
     solver_rule(facts, &mut findings, cfg);
     files_rule(facts, &mut findings, cfg);
     findings
+}
+
+/// ⓪ 证据存在性：没有任何回读报告、setup、QFX 或运行记录时不得判为通过。
+fn evidence_rule(facts: &Facts, findings: &mut Vec<Finding>) {
+    if facts.mesh.is_none() && facts.setup.is_none() && facts.qfx.is_none() && !facts.run_records {
+        push(
+            findings, "R0", "R0_NO_EVIDENCE", Severity::Blocker,
+            "案例没有任何可核对证据",
+            "未找到网格/几何回读报告、setup 配置、QFX 工程或阶段运行记录；空案例不能判为预检通过。",
+            "00_agent/runs",
+            "先完成几何、网格与前处理并落盘独立回读证据，再运行预检。",
+        );
+    }
 }
 
 /// ① 单位/量纲：网格必须是米制，且包围盒量级合理。
@@ -351,7 +433,7 @@ fn boundary_rule(facts: &Facts, findings: &mut Vec<Finding>) {
                 "R2_UNKNOWN_BOUNDARY_NAME",
                 Severity::Blocker,
                 "边界名不在命名表内",
-                format!("未知边界名 {name}：命名表只允许 inlet、outlet、interface_*_stationary/rotating、Wall、Wall_rotating"),
+                format!("未知边界名 {name}：命名表只允许 inlet、outlet、interface_*_stationary/rotating、Wall（唯一例外 interface_rotor_stator_* 默认关闭）"),
             ),
         };
         push(
@@ -387,24 +469,51 @@ fn boundary_rule(facts: &Facts, findings: &mut Vec<Finding>) {
     if let Some(frames) = facts.setup().and_then(|setup| setup["reference_frames"].as_array()) {
         for (index, frame) in frames.iter().enumerate() {
             let rotating = frame["frame"].as_u64() == Some(1);
+            let zone = frame["zone"].as_str().unwrap_or("");
             let Some(boundaries) = frame["boundaries"].as_array() else { continue };
             for boundary in boundaries.iter().filter_map(Value::as_str) {
+                // 参考系按网格区声明：同名壁面（Wall）出现在不同区属正常，不再视为冲突。
                 let conflict = frames.iter().enumerate().any(|(other_index, other)| {
                     let other_rotating = other["frame"].as_u64() == Some(1);
                     other_index != index
+                        && other["zone"].as_str().unwrap_or("") == zone
                         && other_rotating != rotating
                         && other["boundaries"].as_array().is_some_and(|items| items.iter().any(|item| item.as_str() == Some(boundary)))
                 });
                 if conflict {
                     push(
                         findings, "R2", "R2_REFERENCE_FRAME_CONFLICT", Severity::Blocker,
-                        "同一壁面名被分配到两个参考系",
-                        format!("{boundary} 同时出现在旋转与静止参考系配置中；QFLUX 按名称设置参考系时无法区分区域。"),
+                        "同一网格区内壁面被分配到两个参考系",
+                        format!("{boundary} 在同一区（{}）同时出现在旋转与静止参考系配置中；同一壁面不能同时属于两套参考系。", if zone.is_empty() { "未声明 zone" } else { zone }),
                         facts.setup_evidence("/reference_frames"),
-                        "旋转壁面改用 Wall_rotating（唯一例外），或改用按区域设置的接口；不要恢复逐面壁面名。",
+                        "按网格区拆开 reference_frames 并补 zone 字段；不同区同名 Wall 不冲突，不要恢复逐面壁面名。",
                     );
                 }
             }
+        }
+    }
+    // 未验证例外必须由配置显式启用；默认配置里出现例外名只提示，不静默当作通过。
+    if let Some(setup) = facts.setup() {
+        let enabled = |exception: &str| {
+            setup.pointer(&format!("/exceptions/{exception}")).and_then(Value::as_bool) == Some(true)
+        };
+        let unverified = setup["boundaries"]
+            .as_array()
+            .map(|items| items.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|name| boundary_names::lookup(name))
+            .filter(|spec| spec.exception.is_some() && !enabled(spec.exception.as_deref().unwrap_or_default()))
+            .map(|spec| spec.name.clone())
+            .collect::<Vec<_>>();
+        if !unverified.is_empty() {
+            push(
+                findings, "R2", "R2_EXCEPTION_NOT_ENABLED", Severity::Warning,
+                "命名表例外未显式启用",
+                format!("{unverified:?} 属未验证例外，但 setup 的 exceptions 开关未启用；它们只应在 V-1 回读后显式打开。"),
+                facts.setup_evidence("/exceptions"),
+                "在 case.json 显式设置 exceptions.internal_interface=true（需真机回读依据），或改回规范名并重新划网格。",
+            );
         }
     }
 }
@@ -499,6 +608,31 @@ fn mesh_rule(facts: &Facts, findings: &mut Vec<Finding>) {
             );
         }
     }
+    let y_plus = y_plus_max(facts.mesh());
+    match y_plus {
+        Some(value) if value > 200.0 => push(
+            findings, "R5", "R5_YPLUS_HIGH", Severity::Blocker,
+            "壁面 y+ 远超壁面函数适用范围",
+            format!("回读报告记录 y+ 最大值 {value:.1}；>200 时壁面函数与首层高度假设不再成立，近壁结果不可用。"),
+            facts.mesh_evidence("/y_plus"),
+            "核对首层高度、层数与湍流壁面处理；按目标 y+ 重划边界层并重新回读，不要只改求解器设置。",
+        ),
+        Some(value) if value > 100.0 => push(
+            findings, "R5", "R5_YPLUS_HIGH", Severity::Warning,
+            "壁面 y+ 偏高",
+            format!("回读报告记录 y+ 最大值 {value:.1}；已超出常用壁面函数区间（30~100）的上界。"),
+            facts.mesh_evidence("/y_plus"),
+            "确认壁面函数类型与 y+ 目标一致；必要时加密首层后重新回读。",
+        ),
+        None => push(
+            findings, "R5", "R5_BOUNDARY_LAYER_MISSING", Severity::Info,
+            "缺少 y+ 或边界层证据",
+            "回读报告没有 y+，setup 也没有边界层配置；第⑤类只能降级为未核对，不能视为通过。",
+            facts.mesh_evidence("/y_plus"),
+            "在网格回读中记录 y+ 分布（或至少最大值）与边界层参数，再运行预检。",
+        ),
+        _ => {}
+    }
     let Some(setup) = facts.setup() else { return };
     if let Some(zones) = setup.pointer("/mesh/zone_cells").and_then(Value::as_object) {
         let declared = zones.values().filter_map(Value::as_u64).sum::<u64>();
@@ -529,11 +663,138 @@ fn mesh_rule(facts: &Facts, findings: &mut Vec<Finding>) {
             );
         }
     }
+    let y_plus = y_plus_max(facts.mesh());
+    match y_plus {
+        Some(value) if value > 200.0 => push(
+            findings, "R5", "R5_YPLUS_HIGH", Severity::Blocker,
+            "壁面 y+ 远超壁面函数适用范围",
+            format!("回读报告记录 y+ 最大值 {value:.1}；>200 时壁面函数与首层高度假设不再成立，近壁结果不可用。"),
+            facts.mesh_evidence("/y_plus"),
+            "核对首层高度、层数与湍流壁面处理；按目标 y+ 重划边界层并重新回读，不要只改求解器设置。",
+        ),
+        Some(value) if value > 100.0 => push(
+            findings, "R5", "R5_YPLUS_HIGH", Severity::Warning,
+            "壁面 y+ 偏高",
+            format!("回读报告记录 y+ 最大值 {value:.1}；已超出常用壁面函数区间（30~100）的上界。"),
+            facts.mesh_evidence("/y_plus"),
+            "确认壁面函数类型与 y+ 目标一致；必要时加密首层后重新回读。",
+        ),
+        None => push(
+            findings, "R5", "R5_BOUNDARY_LAYER_MISSING", Severity::Info,
+            "缺少 y+ 或边界层证据",
+            "回读报告没有 y+，setup 也没有边界层配置；第⑤类只能降级为未核对，不能视为通过。",
+            facts.mesh_evidence("/y_plus"),
+            "在网格回读中记录 y+ 分布（或至少最大值）与边界层参数，再运行预检。",
+        ),
+        _ => {}
+    }
 }
 
-/// ⑥ 质量/能量守恒与流量一致性：检测面几何自洽且落在计算域内。
+/// 兼容常见 y+ 记录位置：数字、`{"max":…}`、`{"p99":…}` 或边界层子对象。
+fn y_plus_max(mesh: Option<&Value>) -> Option<f64> {
+    let mesh = mesh?;
+    for pointer in [
+        "/y_plus",
+        "/y_plus/max",
+        "/y_plus/p99",
+        "/y_plus_max",
+        "/boundary_layer/y_plus_max",
+        "/wall_y_plus/max",
+    ] {
+        if let Some(value) = number(mesh.pointer(pointer)) {
+            return Some(value);
+        }
+    }
+    None
+}
+
+/// 读取进出口流量/热量：兼容 `measurement.*`、`*_kg_s` 与独立 `mass_flow`/`energy_balance` 段。
+fn pair_from(setup: &Value, section: &str, inlet_keys: &[&str], outlet_keys: &[&str]) -> Option<(f64, f64)> {
+    let section = setup.get(section).filter(|value| value.is_object());
+    for key in inlet_keys {
+        let inlet = section.and_then(|value| number(value.get(*key)));
+        let outlet = outlet_keys
+            .iter()
+            .find_map(|outlet_key| section.and_then(|value| number(value.get(*outlet_key))));
+        if let (Some(inlet), Some(outlet)) = (inlet, outlet) {
+            return Some((inlet, outlet));
+        }
+    }
+    // 嵌套写法：{"mass_flow": {"inlet": 0.42, "outlet": 0.17}}
+    let nested = setup.get("mass_flow").filter(|value| value.is_object());
+    let inlet = nested.and_then(|value| number(value.get("inlet")))?;
+    let outlet = nested.and_then(|value| number(value.get("outlet")))?;
+    Some((inlet, outlet))
+}
+
+/// ⑥a 流量守恒：进出口质量流量相对偏差 >1% 警告、>20% 阻断。
+fn mass_balance(setup: &Value, facts: &Facts, findings: &mut Vec<Finding>) {
+    let Some((inlet, outlet)) = pair_from(
+        setup,
+        "measurement",
+        &["inlet_mass_flow_kg_s", "mass_in_kg_s", "inlet_kg_s"],
+        &["outlet_mass_flow_kg_s", "mass_out_kg_s", "outlet_kg_s"],
+    ) else {
+        return;
+    };
+    let scale = inlet.abs().max(outlet.abs());
+    if scale <= 0.0 {
+        return;
+    }
+    let relative = (inlet - outlet).abs() / scale;
+    let code = "R6_MASS_IMBALANCE";
+    if relative > 0.2 {
+        push(
+            findings, "R6", code, Severity::Blocker,
+            "进出口质量流量严重不守恒",
+            format!("入口 {inlet:.6} kg/s、出口 {outlet:.6} kg/s，相对偏差 {:.1}%；超过 20% 说明边界流量或分区设置有误。", relative * 100.0),
+            facts.setup_evidence("/measurement"),
+            "核对入口/出口流量来源、密度与面积换算，确认没有漏设出口或重复计入交界面通量。",
+        );
+    } else if relative > 0.01 {
+        push(
+            findings, "R6", code, Severity::Warning,
+            "进出口质量流量偏差偏大",
+            format!("入口 {inlet:.6} kg/s、出口 {outlet:.6} kg/s，相对偏差 {:.1}%（阈值 1%）。", relative * 100.0),
+            facts.setup_evidence("/measurement"),
+            "先确认监测面完整覆盖进出口，再检查流量给定方式与密度来源。",
+        );
+    }
+}
+
+/// ⑥b 能量守恒：仅在开启能量方程时核对进出口热流；>5% 警告。
+fn energy_balance(setup: &Value, facts: &Facts, findings: &mut Vec<Finding>) {
+    let Some((inlet, outlet)) = pair_from(
+        setup,
+        "energy_balance",
+        &["inlet_W", "heat_in_W"],
+        &["outlet_W", "heat_out_W"],
+    ) else {
+        return;
+    };
+    let scale = inlet.abs().max(outlet.abs());
+    if scale <= 0.0 {
+        return;
+    }
+    let relative = (inlet - outlet).abs() / scale;
+    if relative > 0.05 {
+        push(
+            findings, "R6", "R6_ENERGY_IMBALANCE", Severity::Warning,
+            "进出口能量不守恒",
+            format!("入口 {inlet:.6} W、出口 {outlet:.6} W，相对偏差 {:.1}%（阈值 5%）。", relative * 100.0),
+            facts.setup_evidence("/energy_balance"),
+            "核对能量方程、壁面热流与出入口总温；偏差不能只靠放宽收敛阈值处理。",
+        );
+    }
+}
+
+/// ⑥ 质量/能量守恒与流量一致性：检测面几何自洽、落在计算域内且进出口流量/热量自洽。
 fn conservation_rule(facts: &Facts, findings: &mut Vec<Finding>) {
     let Some(setup) = facts.setup() else { return };
+    mass_balance(setup, facts, findings);
+    if setup["physics"]["energy"].as_bool() == Some(true) {
+        energy_balance(setup, facts, findings);
+    }
     let measurement = &setup["measurement"];
     if !measurement.is_object() {
         push(
@@ -617,16 +878,24 @@ fn solver_rule(facts: &Facts, findings: &mut Vec<Finding>, cfg: &crate::config::
                 "填写转速并按 rad/s 换算（RPM × π/30），方向与轴向要成对确认。",
             );
         }
-        let walls = setup["boundaries"].as_array().cloned().unwrap_or_default();
-        let has_rotating_wall = walls.iter().filter_map(Value::as_str).any(|name| boundary_names::reference_frame(name) == Some(1));
-        let frames_declared = setup["reference_frames"].as_array().is_some_and(|frames| !frames.is_empty());
-        if !has_rotating_wall && !frames_declared {
+        let frames = setup["reference_frames"].as_array().cloned().unwrap_or_default();
+        let rotating_zones = setup
+            .pointer("/mesh/zone_cells")
+            .and_then(Value::as_object)
+            .map(|zones| zones.keys().filter(|name| name.contains("rotating")).cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
+        let missing_zone = rotating_zones.iter().find(|zone| {
+            !frames.iter().any(|frame| {
+                frame["frame"].as_u64() == Some(1) && frame["zone"].as_str() == Some(zone.as_str())
+            })
+        });
+        if let Some(zone) = missing_zone {
             push(
                 findings, "R7", "R7_ROTATING_WALL_MISSING", Severity::Blocker,
-                "旋转壁面没有声明参考系",
-                "既有旋转区，但边界表里没有 Wall_rotating，也没有 reference_frames；壁面会按静止处理。",
-                facts.setup_evidence("/boundaries"),
-                format!("按命名表把旋转壁面标为 {}（唯一例外），或在 reference_frames 中显式声明。", boundary_names::WALL_ROTATING),
+                "旋转区没有声明参考系",
+                format!("{zone} 是旋转网格区，但 reference_frames 中没有该区 frame=1 的记录；壁面会按静止处理。"),
+                facts.setup_evidence("/reference_frames"),
+                "按网格区补 reference_frames（zone + frame=1 + 该区壁面），不要新增旋转壁面名。",
             );
         }
     }
@@ -747,26 +1016,107 @@ pub fn load_waivers(root: &Path) -> Result<Vec<Waiver>> {
     }
 }
 
-/// 追加豁免：同一 code 只保留最新一条，理由必填。
-pub fn add_waiver(root: &Path, code: &str, reason: &str, operator: Option<String>) -> Result<Waiver> {
+/// 追加豁免：code 必须在支持清单内、理由与操作者必填、有效期默认 7 天且最多 30 天。
+/// 旧记录不删除也不覆盖，撤销通过 `revoke_waiver` 留痕。
+pub fn add_waiver(
+    root: &Path,
+    code: &str,
+    reason: &str,
+    operator: Option<String>,
+    scope: Option<String>,
+    days: Option<u32>,
+) -> Result<Waiver> {
+    if !known_codes().contains(&code) {
+        bail!("未知预检 code：{code}；豁免只能引用预检报告里的稳定 code");
+    }
     if reason.trim().is_empty() {
         bail!("豁免必须填写理由");
     }
+    let operator = operator
+        .or_else(current_operator)
+        .filter(|value| !value.trim().is_empty())
+        .context("豁免必须记录操作者（无法从系统登录名推断时请显式传入 operator）")?;
+    let scope = scope.unwrap_or_else(|| "solve".into());
+    if !matches!(scope.trim(), "" | "case" | "solve" | "preprocess" | "partition" | "recombine") {
+        bail!("豁免作用域不合法：{scope}；只接受 solve / case / preprocess / partition / recombine");
+    }
+    let days = days.unwrap_or(7);
+    if !(1..=30).contains(&days) {
+        bail!("豁免有效期必须在 1~30 天之间");
+    }
+    let created_at = now();
+    let expires_at = (chrono::Local::now() + chrono::Duration::days(days as i64))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    let waiver = Waiver {
+        id: format!("W-{}", crate::run_store::unique_id()),
+        code: code.into(),
+        scope: scope.trim().into(),
+        reason: reason.trim().into(),
+        operator: Some(operator),
+        created_at,
+        expires_at,
+        revoked_at: None,
+        revoked_by: None,
+    };
     let mut waivers = load_waivers(root)?;
-    waivers.retain(|waiver| waiver.code != code);
-    let waiver = Waiver { code: code.into(), reason: reason.trim().into(), at: now(), operator };
     waivers.push(waiver.clone());
-    let directory = dir(root);
-    std::fs::create_dir_all(&directory)?;
-    crate::run_store::write_json(&directory.join("waivers.json"), &serde_json::to_value(&waivers)?)?;
+    save_waivers(root, &waivers)?;
     Ok(waiver)
 }
 
-fn evaluate(findings: Vec<Finding>, waivers: &[Waiver]) -> Gate {
+/// 撤销豁免：按 id 或 code 匹配当前生效记录，写入撤销时间与操作者。
+pub fn revoke_waiver(root: &Path, id_or_code: &str, operator: Option<String>) -> Result<Waiver> {
+    let operator = operator
+        .or_else(current_operator)
+        .filter(|value| !value.trim().is_empty())
+        .context("撤销豁免必须记录操作者")?;
+    let mut waivers = load_waivers(root)?;
+    let stamp = now();
+    let waiver = waivers
+        .iter_mut()
+        .rev()
+        .find(|waiver| {
+            (waiver.id == id_or_code || waiver.code == id_or_code)
+                && waiver.revoked_at.is_none()
+                && waiver.active("solve", &stamp)
+        })
+        .with_context(|| format!("没有可撤销的生效豁免：{id_or_code}"))?;
+    waiver.revoked_at = Some(stamp);
+    waiver.revoked_by = Some(operator);
+    let revoked = waiver.clone();
+    save_waivers(root, &waivers)?;
+    Ok(revoked)
+}
+
+fn save_waivers(root: &Path, waivers: &[Waiver]) -> Result<()> {
+    let directory = dir(root);
+    std::fs::create_dir_all(&directory)?;
+    crate::run_store::write_json(&directory.join("waivers.json"), &serde_json::to_value(waivers)?)
+}
+
+/// 当前阶段生效的豁免 code。
+#[allow(dead_code)]
+pub fn active_codes(root: &Path, stage: &str) -> Result<Vec<String>> {
+    let stamp = now();
+    Ok(load_waivers(root)?
+        .iter()
+        .filter(|waiver| waiver.active(stage, &stamp))
+        .map(|waiver| waiver.code.clone())
+        .collect())
+}
+
+fn evaluate(findings: Vec<Finding>, waivers: &[Waiver], stage: &str) -> Gate {
+    let stamp = now();
+    let active = waivers
+        .iter()
+        .filter(|waiver| waiver.active(stage, &stamp))
+        .map(|waiver| waiver.code.as_str())
+        .collect::<Vec<_>>();
     let mut blockers = Vec::new();
     let mut waived = Vec::new();
     for finding in findings.iter().filter(|finding| finding.severity == Severity::Blocker) {
-        if waivers.iter().any(|waiver| waiver.code == finding.code) {
+        if active.contains(&finding.code.as_str()) {
             waived.push(finding.code.clone());
         } else {
             blockers.push(finding.code.clone());
@@ -781,13 +1131,18 @@ fn evaluate(findings: Vec<Finding>, waivers: &[Waiver]) -> Gate {
 
 /// 运行预检并落盘：`00_agent/precheck/latest.json` + 带时间戳的历史副本。
 pub fn run(root: &Path, cfg: &crate::config::Config) -> Result<Report> {
+    run_for(root, cfg, "solve")
+}
+
+/// 按阶段运行预检：豁免只对匹配作用域生效（`case` 覆盖全部阶段）。
+pub fn run_for(root: &Path, cfg: &crate::config::Config, stage: &str) -> Result<Report> {
     if !root.is_dir() {
         bail!("案例目录不存在：{}", root.display());
     }
     let facts = Facts::collect(root);
     let findings = rules(&facts, cfg);
     let waivers = load_waivers(root)?;
-    let gate = evaluate(findings.clone(), &waivers);
+    let gate = evaluate(findings.clone(), &waivers, stage);
     let report = Report {
         schema: SCHEMA,
         naming_version: boundary_names::naming_version().into(),
@@ -796,10 +1151,12 @@ pub fn run(root: &Path, cfg: &crate::config::Config) -> Result<Report> {
         waivers,
         gate,
         inputs: json!({
+            "stage": stage,
             "mesh_report": facts.mesh.as_ref().map(|(path, _)| path.clone()),
             "geometry_report": facts.geometry.as_ref().map(|(path, _)| path.clone()),
             "setup": facts.setup.as_ref().map(|(path, _)| path.clone()),
             "qfx": facts.qfx.as_ref().map(|(path, bytes)| json!({"path": path, "bytes": bytes})),
+            "run_records": facts.run_records,
         }),
     };
     persist(root, &report)?;
@@ -845,7 +1202,7 @@ pub fn gate(root: &Path, cfg: &crate::config::Config) -> Result<Report> {
 /// 启动求解器时都必须走这里，避免只在前台路径生效、后台/MCP 路径被绕过。
 pub fn solve_gate(root: &Path, cfg: &crate::config::Config) -> Result<Report> {
     let report = gate(root, cfg)?;
-    crate::diagnosis::rerun_gate(root)?;
+    crate::diagnosis::rerun_gate(root, "solve")?;
     crate::diagnosis::consume(root);
     Ok(report)
 }
@@ -882,29 +1239,52 @@ pub fn render(report: &Report, include_info: bool) -> String {    let mut lines 
     if report.gate.passed {
         lines.push("- 阶段闸门：允许进入 Solve。结论来自已有回读证据，不等于网格/物理已被证明正确。".into());
     } else {
-        lines.push("- 阶段闸门：禁止进入 Solve。豁免必须用 qflux_precheck 的 waive_code/waive_reason 填写理由并留痕。".into());
+        lines.push("- 阶段闸门：禁止进入 Solve。豁免须用 qflux_precheck 的 waive_code/waive_reason 并记录操作者，有效期默认 7 天（最多 30 天），可用 revoke_code 撤销。".into());
     }
+    let active = report.waivers.iter().filter(|waiver| waiver.revoked_at.is_none()).count();
     if !report.waivers.is_empty() {
-        lines.push(format!("- 已登记豁免 {} 条，理由与时间见 00_agent/precheck/waivers.json。", report.waivers.len()));
+        lines.push(format!(
+            "- 豁免记录 {} 条（未撤销 {} 条）；理由、操作者、有效期与撤销记录见 00_agent/precheck/waivers.json。",
+            report.waivers.len(),
+            active
+        ));
     }
     lines.join("\n")
 }
 
-/// `qflux_precheck` 工具入口：可选登记豁免，然后重新预检并返回摘要。
+/// `qflux_precheck` 工具入口：可选登记/撤销豁免，然后重新预检并返回摘要。
 pub fn tool(args: &Value, ctx: &mut crate::tools::ToolCtx) -> Result<String> {
     use crate::tools::common::{get_str, paths::case_root};
     let root = case_root(ctx);
     if let Some(code) = get_str(args, "waive_code") {
         let reason = get_str(args, "waive_reason").unwrap_or_default();
-        let waiver = add_waiver(&root, &code, &reason, get_str(args, "operator"))?;
+        let waiver = add_waiver(
+            &root,
+            &code,
+            &reason,
+            get_str(args, "operator"),
+            get_str(args, "waive_scope"),
+            args["waive_days"].as_u64().map(|value| value as u32),
+        )?;
         (ctx.emit)(crate::tools::ToolEv::Log(format!(
-            "预检豁免已登记：{}（{}）",
-            waiver.code, waiver.at
+            "预检豁免已登记：{}（{}，作用域 {}，有效至 {}）",
+            waiver.code, waiver.id, waiver.scope, waiver.expires_at
         )));
     }
-    let report = run(&root, ctx.cfg)?;
+    if let Some(code) = get_str(args, "revoke_code") {
+        let waiver = revoke_waiver(&root, &code, get_str(args, "operator"))?;
+        (ctx.emit)(crate::tools::ToolEv::Log(format!(
+            "预检豁免已撤销：{}（{}）",
+            waiver.code,
+            waiver.revoked_at.unwrap_or_default()
+        )));
+    }
+    let stage = get_str(args, "stage").unwrap_or_else(|| "solve".into());
+    let report = run_for(&root, ctx.cfg, &stage)?;
     Ok(render(&report, args["include_info"].as_bool().unwrap_or(false)))
 }
 
+#[allow(dead_code)]
+pub(crate) mod samples;
 #[cfg(test)]
 mod tests;
