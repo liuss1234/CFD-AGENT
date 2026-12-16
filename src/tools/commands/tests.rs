@@ -211,6 +211,20 @@ fn solver_entry_detection_covers_configured_and_wrapped_solvers() {
     assert!(!looks_like_solver("gmsh", &["02_mesh/mesh.geo".into()], &cfg));
 }
 
+/// PowerShell 的 -EncodedCommand 及 -enc/-ec/-e 缩写都按 UTF-16LE 解码后再识别。
+#[test]
+fn powershell_encoded_command_variants_are_decoded() {
+    let (cfg, _wf, _cancel) = ctx_setup();
+    // base64(UTF-16LE("qcore -p"))
+    let payload = "cQBjAG8AcgBlACAALQBwAA==";
+    for flag in ["-EncodedCommand", "-enc", "-ec", "-e"] {
+        assert!(
+            looks_like_solver("powershell", &[flag.into(), payload.into()], &cfg),
+            "缩写 {flag} 未解码"
+        );
+    }
+}
+
 /// 离线/全局目录下的脚本与 shell 包裹也不能绕过：按脚本正文与内联命令识别。
 #[test]
 fn solver_entry_detection_covers_offline_scripts_and_shell_wrappers() {
