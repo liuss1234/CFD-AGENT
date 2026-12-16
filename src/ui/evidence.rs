@@ -12,6 +12,7 @@ pub(super) struct EvidenceView {
     pub warnings: usize,
     /// (code, 标题, 证据路径)
     pub findings: Vec<(String, String, String)>,
+    pub report: Option<String>,
     pub card_hash: Option<String>,
     pub message: Option<String>,
     pub error: Option<String>,
@@ -57,6 +58,22 @@ impl App {
                     Err(error) => EvidenceView { error: Some(format!("预检失败：{error:#}")), ..Default::default() },
                 });
             }
+            let report = ui.button("生成证据报告");
+            crate::harness::on("h:chat.evidence.report", crate::harness::Role::Button, &report, "生成证据报告");
+            if report.clicked() {
+                let result = crate::report::build(&root, &self.cfg);
+                let mut view = self.evidence.clone().unwrap_or_default();
+                match result {
+                    Ok(report) => {
+                        view.report = Some(report.path.display().to_string());
+                        view.card_hash = Some(report.card.deterministic_hash.clone());
+                        view.message = Some("证据报告已生成（离线 HTML）".into());
+                        view.error = None;
+                    }
+                    Err(error) => view.error = Some(format!("报告生成失败：{error:#}")),
+                }
+                self.evidence = Some(view);
+            }
             let card = ui.button("导出复现卡");
             crate::harness::on("h:chat.evidence.card", crate::harness::Role::Button, &card, "导出复现卡");
             if card.clicked() {
@@ -83,6 +100,15 @@ impl App {
         }
         if let Some(hash) = &view.card_hash {
             ui.label(RichText::new(format!("确定性哈希 {hash}")).size(9.5).color(pal.muted));
+        }
+        if let Some(path) = &view.report {
+            let open = ui.button("打开报告");
+            crate::harness::on("h:chat.evidence.open_report", crate::harness::Role::Button, &open, "打开报告");
+            if open.clicked() {
+                if let Err(error) = crate::markdown::open_path(std::path::Path::new(path)) {
+                    self.evidence = Some(EvidenceView { error: Some(format!("打开报告失败：{error:#}")), ..view.clone() });
+                }
+            }
         }
         for (code, title, evidence) in view.findings.iter().take(4) {
             ui.horizontal_wrapped(|ui| {
@@ -116,6 +142,7 @@ fn view_from_report(report: &crate::precheck::Report) -> EvidenceView {
             .filter(|finding| finding.severity != Severity::Info)
             .map(|finding| (finding.code.clone(), finding.title.clone(), finding.evidence.clone()))
             .collect(),
+        report: None,
         card_hash: None,
         message: None,
         error: None,
