@@ -49,6 +49,12 @@ pub struct Waiver {
     #[serde(default)]
     pub id: String,
     pub code: String,
+    /// 绑定创建该豁免时的预检报告编号，避免用旧报告或别的证据覆盖。
+    #[serde(default)]
+    pub precheck_id: String,
+    /// 绑定的 finding 证据（案例内相对路径 + JSON 指针），不可为空。
+    #[serde(default)]
+    pub evidence: String,
     /// 作用域：`solve`（默认）或 `case`（整个案例）。
     #[serde(default)]
     pub scope: String,
@@ -83,7 +89,7 @@ impl Waiver {
 /// 预检支持的全部稳定 code；豁免只能引用其中之一，避免拼写错误永久生效。
 pub fn known_codes() -> &'static [&'static str] {
     &[
-        "R0_NO_EVIDENCE",
+        "R0_NO_EVIDENCE", "R0_SETUP_MISSING",
         "R1_UNITS_NOT_METRIC", "R1_UNITS_UNKNOWN", "R1_BBOX_SCALE",
         "R2_LEGACY_BOUNDARY_NAME", "R2_UNKNOWN_BOUNDARY_NAME", "R2_INTERFACE_UNPAIRED",
         "R2_NO_BOUNDARY_NAMES", "R2_REFERENCE_FRAME_CONFLICT", "R2_REFERENCE_FRAME_UNSUPPORTED", "R2_EXCEPTION_NOT_ENABLED", "R2_INTERFACE_MISSING",
@@ -98,6 +104,8 @@ pub fn known_codes() -> &'static [&'static str] {
         "R7_UNSUPPORTED_PHYSICS", "R7_CONFIG_CORES",
         "R8_NAMING_VERSION_OLD", "R8_NAMING_VERSION_MISSING", "R8_MESH_HASH_PLACEHOLDER",
         "R8_SOURCE_MESH_MISSING", "R8_QFX_EMPTY", "R8_QFX_MISSING", "R8_QFLUX_ROOT",
+        "R9_TEMPLATE_SOLVER", "R9_TEMPLATE_BOUNDARY", "R9_TEMPLATE_MATERIAL",
+        "R9_TEMPLATE_MESH", "R9_TEMPLATE_REPAIR", "R9_TEMPLATE_VERSION_MISSING",
     ]
 }
 
@@ -120,6 +128,9 @@ pub struct Gate {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Report {
     pub schema: u32,
+    /// 报告编号：豁免与审计据此绑定同一次预检，不能只按 code 放行。
+    #[serde(default)]
+    pub id: String,
     pub naming_version: String,
     pub generated_at: String,
     pub findings: Vec<Finding>,
@@ -327,7 +338,34 @@ fn rules(facts: &Facts, cfg: &crate::config::Config) -> Vec<Finding> {
     conservation_rule(facts, &mut findings);
     solver_rule(facts, &mut findings, cfg);
     files_rule(facts, &mut findings, cfg);
+    template_rule(facts, &mut findings);
     findings
+}
+
+/// ⑨ 模板偏差：只检查案例显式引用的模板版本，缺失版本只告警，不回退到最新版本。
+fn template_rule(facts: &Facts, findings: &mut Vec<Finding>) {
+    let (deviations, missing) =
+        crate::templates::deviations(&facts.root, facts.setup(), facts.mesh());
+    for name in missing {
+        push(
+            findings, "R9", "R9_TEMPLATE_VERSION_MISSING", Severity::Warning,
+            "引用的模板版本不可用",
+            format!("案例引用了模板 {name}，但模板库中找不到该版本；不能静默改用最新版本。"),
+            "00_agent/templates/applied.json",
+            "导入缺失版本或由用户明确重新引用新版本。",
+        );
+    }
+    for deviation in deviations {
+        let severity = match deviation.severity.as_str() {
+            "blocker" => Severity::Blocker,
+            "info" => Severity::Info,
+            _ => Severity::Warning,
+        };
+        push(
+            findings, "R9", &deviation.code, severity, &deviation.title, &deviation.detail,
+            &deviation.evidence, &deviation.suggestion,
+        );
+    }
 }
 
 /// ⓪ 证据存在性：没有任何回读报告、setup、QFX 或运行记录时不得判为通过。
@@ -339,6 +377,16 @@ fn evidence_rule(facts: &Facts, findings: &mut Vec<Finding>) {
             "未找到网格/几何回读报告、setup 配置、QFX 工程或阶段运行记录；空案例不能判为预检通过。",
             "00_agent/runs",
             "先完成几何、网格与前处理并落盘独立回读证据，再运行预检。",
+        );
+    }
+    // S2-11：只有网格回读、没有 setup 时不能降级为「仅网格证据通过」。
+    if facts.setup.is_none() {
+        push(
+            findings, "R0", "R0_SETUP_MISSING", Severity::Blocker,
+            "缺少求解设置",
+            "案例只有网格/几何证据，没有 setup 配置；缺少边界、物性与求解器设置无法完成求解前判定。",
+            "03_project",
+            "完成前处理并生成 setup 配置（如 03_project/*.setup.json）后再运行预检。",
         );
     }
 }
@@ -386,6 +434,17 @@ fn units_rule(facts: &Facts, findings: &mut Vec<Finding>) {
 }
 
 /// ② 边界类型与命名（含交界面配对）：新命名表 + 旧名只读兼容。
+/// 旧名到规范名的只读映射；未知名保持原样，交给后续规则阻断。
+fn canonical_boundary(name: &str) -> String {
+    match boundary_names::resolve(name) {
+        boundary_names::Resolution::Canonical(target)
+        | boundary_names::Resolution::Legacy { target, .. } => target.to_string(),
+        boundary_names::Resolution::Ambiguous { .. } | boundary_names::Resolution::Unknown => {
+            name.to_string()
+        }
+    }
+}
+
 fn boundary_rule(facts: &Facts, findings: &mut Vec<Finding>) {
     let mut names = Vec::new();
     if let Some(groups) = facts.mesh().and_then(|mesh| mesh["physical_groups"].as_array()) {
@@ -450,8 +509,8 @@ fn boundary_rule(facts: &Facts, findings: &mut Vec<Finding>) {
         );
     }
     for (stationary, rotating, exception) in boundary_names::interface_pairs() {
-        let has_stationary = names.iter().any(|name| name == stationary);
-        let has_rotating = names.iter().any(|name| name == rotating);
+        let has_stationary = names.iter().any(|name| canonical_boundary(name) == stationary);
+        let has_rotating = names.iter().any(|name| canonical_boundary(name) == rotating);
         if has_stationary != has_rotating {
             let missing = if has_stationary { rotating } else { stationary };
             push(
@@ -527,13 +586,13 @@ fn boundary_rule(facts: &Facts, findings: &mut Vec<Finding>) {
         if two_zone {
             let names = setup["boundaries"]
                 .as_array()
-                .map(|items| items.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+                .map(|items| items.iter().filter_map(Value::as_str).map(canonical_boundary).collect::<Vec<_>>())
                 .unwrap_or_default();
             let missing = boundary_names::interface_pairs()
                 .iter()
                 .filter(|(_, _, exception)| *exception)
                 .flat_map(|(stationary, rotating, _)| [*stationary, *rotating])
-                .filter(|name| !names.contains(name))
+                .filter(|name| !names.iter().any(|value| value == *name))
                 .collect::<Vec<_>>();
             if !missing.is_empty() {
                 push(
@@ -553,9 +612,12 @@ fn boundary_rule(facts: &Facts, findings: &mut Vec<Finding>) {
             groups.iter().any(|group| group["dimension"] == 3 && group["name"] == name)
         };
         let declared = groups.iter().any(|group| {
-            group["name"]
-                .as_str()
-                .is_some_and(|name| name.starts_with("interface_"))
+            group["name"].as_str().is_some_and(|name| {
+                // S2-02：legacy if_rotor_* 视为交界面别名，只读兼容并告警，不因新规则阻断。
+                let canonical = canonical_boundary(name);
+                boundary_names::lookup(&canonical).is_some_and(|spec| spec.kind == "interface")
+                    || canonical.starts_with("interface_")
+            })
         });
         let already = findings.iter().any(|finding| finding.code == "R2_INTERFACE_MISSING");
         if zone("fluid_stationary") && zone("fluid_rotating") && !declared && !already {
@@ -1136,6 +1198,24 @@ pub fn add_waiver(
     if !(1..=30).contains(&days) {
         bail!("豁免有效期必须在 1~30 天之间");
     }
+    // S2-10：豁免必须绑定最近一次预检报告编号与具体 finding 证据，不能创建孤立豁免。
+    let latest: Report = std::fs::read(dir(root).join("latest.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .context("豁免必须绑定预检报告：请先运行 qflux_precheck 生成最新报告")?;
+    if latest.id.trim().is_empty() {
+        bail!("最近预检报告缺少编号，请重新运行 qflux_precheck 后再登记豁免");
+    }
+    let finding = latest
+        .findings
+        .iter()
+        .find(|finding| finding.code == code)
+        .with_context(|| format!("最近一次预检没有 {code}，不能豁免未出现的结论"))?;
+    if finding.evidence.trim().is_empty() {
+        bail!("{code} 缺少证据路径，不能登记豁免");
+    }
+    let precheck_id = latest.id.clone();
+    let evidence = finding.evidence.clone();
     let created_at = now();
     let expires_at = (chrono::Local::now() + chrono::Duration::days(days as i64))
         .format("%Y-%m-%d %H:%M:%S")
@@ -1143,6 +1223,8 @@ pub fn add_waiver(
     let waiver = Waiver {
         id: format!("W-{}", crate::run_store::unique_id()),
         code: code.into(),
+        precheck_id,
+        evidence,
         scope: scope.trim().into(),
         reason: reason.trim().into(),
         operator: Some(operator),
@@ -1235,10 +1317,13 @@ pub fn run_for(root: &Path, cfg: &crate::config::Config, stage: &str) -> Result<
     let findings = rules(&facts, cfg);
     let waivers = load_waivers(root)?;
     let gate = evaluate(findings.clone(), &waivers, stage);
+    let generated_at = now();
+    let id = report_id(&findings, &generated_at, stage);
     let report = Report {
         schema: SCHEMA,
+        id,
         naming_version: boundary_names::naming_version().into(),
-        generated_at: now(),
+        generated_at,
         findings,
         waivers,
         gate,
@@ -1255,8 +1340,21 @@ pub fn run_for(root: &Path, cfg: &crate::config::Config, stage: &str) -> Result<
     Ok(report)
 }
 
-fn persist(root: &Path, report: &Report) -> Result<()> {
-    let directory = dir(root);
+/// 报告编号：绑定 findings、阶段与生成时间；豁免只认与本次报告一致的编号。
+fn report_id(findings: &[Finding], generated_at: &str, stage: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    digest.update(stage.as_bytes());
+    digest.update(generated_at.as_bytes());
+    for finding in findings {
+        digest.update(finding.code.as_bytes());
+        digest.update(finding.evidence.as_bytes());
+    }
+    let hex = format!("{:x}", digest.finalize());
+    format!("PC-{}", &hex[..16])
+}
+
+fn persist(root: &Path, report: &Report) -> Result<()> {    let directory = dir(root);
     std::fs::create_dir_all(&directory)?;
     let value = serde_json::to_value(report)?;
     crate::run_store::write_json(&directory.join("latest.json"), &value)?;
@@ -1348,6 +1446,10 @@ pub fn render(report: &Report, include_info: bool) -> String {    let mut lines 
 pub fn tool(args: &Value, ctx: &mut crate::tools::ToolCtx) -> Result<String> {
     use crate::tools::common::{get_str, paths::case_root};
     let root = case_root(ctx);
+    let stage = get_str(args, "stage").unwrap_or_else(|| "solve".into());
+    // 先落盘最新报告，豁免才能绑定报告编号与证据；登记后再重跑以反映闸门结果。
+    let first = run_for(&root, ctx.cfg, &stage)?;
+    let changed = args["waive_code"].as_str().is_some() || args["revoke_code"].as_str().is_some();
     if let Some(code) = get_str(args, "waive_code") {
         let reason = get_str(args, "waive_reason").unwrap_or_default();
         let waiver = add_waiver(
@@ -1359,8 +1461,8 @@ pub fn tool(args: &Value, ctx: &mut crate::tools::ToolCtx) -> Result<String> {
             args["waive_days"].as_u64().map(|value| value as u32),
         )?;
         (ctx.emit)(crate::tools::ToolEv::Log(format!(
-            "预检豁免已登记：{}（{}，作用域 {}，有效至 {}）",
-            waiver.code, waiver.id, waiver.scope, waiver.expires_at
+            "预检豁免已登记：{}（{}，绑定 {}，作用域 {}，有效至 {}）",
+            waiver.code, waiver.id, waiver.precheck_id, waiver.scope, waiver.expires_at
         )));
     }
     if let Some(code) = get_str(args, "revoke_code") {
@@ -1371,8 +1473,7 @@ pub fn tool(args: &Value, ctx: &mut crate::tools::ToolCtx) -> Result<String> {
             waiver.revoked_at.unwrap_or_default()
         )));
     }
-    let stage = get_str(args, "stage").unwrap_or_else(|| "solve".into());
-    let report = run_for(&root, ctx.cfg, &stage)?;
+    let report = if changed { run_for(&root, ctx.cfg, &stage)? } else { first };
     Ok(render(&report, args["include_info"].as_bool().unwrap_or(false)))
 }
 

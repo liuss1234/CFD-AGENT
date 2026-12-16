@@ -211,18 +211,73 @@ fn solver_entry_detection_covers_configured_and_wrapped_solvers() {
     assert!(!looks_like_solver("gmsh", &["02_mesh/mesh.geo".into()], &cfg));
 }
 
-/// PowerShell 的 -EncodedCommand 及 -enc/-ec/-e 缩写都按 UTF-16LE 解码后再识别。
+/// PowerShell 的 -EncodedCommand 及 -enc/-ec/-e/-en/-enco 缩写都按 UTF-16LE 解码后再识别。
 #[test]
 fn powershell_encoded_command_variants_are_decoded() {
     let (cfg, _wf, _cancel) = ctx_setup();
     // base64(UTF-16LE("qcore -p"))
     let payload = "cQBjAG8AcgBlACAALQBwAA==";
-    for flag in ["-EncodedCommand", "-enc", "-ec", "-e"] {
+    for flag in ["-EncodedCommand", "-enc", "-enco", "-en", "-ec", "-e"] {
         assert!(
             looks_like_solver("powershell", &[flag.into(), payload.into()], &cfg),
             "缩写 {flag} 未解码"
         );
     }
+}
+
+/// S2-01：UTF-16LE/BE 脚本（含/不含 BOM）也要识别求解入口，UTF-8 正常脚本不误报。
+#[test]
+fn utf16_solver_scripts_are_detected() {
+    let (cfg, _wf, _cancel) = ctx_setup();
+    let dir = std::env::temp_dir().join(format!("qfa-solver-u16-{}", crate::run_store::unique_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = "from qfxPyApi import qxcmd\nqxcmd.ICmdRun()\n";
+    for (name, little, bom) in [
+        ("le-bom.py", true, true),
+        ("be-bom.py", false, true),
+        ("le.py", true, false),
+        ("be.py", false, false),
+    ] {
+        let mut bytes = Vec::new();
+        if bom {
+            bytes.extend_from_slice(if little { &[0xFF, 0xFE] } else { &[0xFE, 0xFF] });
+        }
+        for unit in source.encode_utf16() {
+            bytes.extend_from_slice(&if little { unit.to_le_bytes() } else { unit.to_be_bytes() });
+        }
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        assert!(
+            looks_like_solver("python", &[path.to_string_lossy().to_string()], &cfg),
+            "{name} 未识别"
+        );
+    }
+    // 普通 UTF-8 网格脚本不得误判为求解入口。
+    let mesh = dir.join("mesh.py");
+    std::fs::write(&mesh, "import gmsh\ngmsh.initialize()\n").unwrap();
+    assert!(!looks_like_solver("python", &[mesh.to_string_lossy().to_string()], &cfg));
+    // 10/10 UTF-8 常见样本不得误报。
+    let samples = [
+        "import gmsh\ngmsh.initialize()\n",
+        "import FreeCAD\nFreeCAD.newDocument()\n",
+        "print('postprocess residual curve')\n",
+        "mesh_file = 'mesh.msh'\n",
+        "run_geometry.py --input step\n",
+        "import numpy as np\nnp.zeros(3)\n",
+        "QFLUX 使用说明：后处理在 GUI 中完成\n",
+        "batch = ['case-a', 'case-b']\n",
+        "def solve_placeholder():\n    return None\n",
+        "# qflux 前处理脚本（非求解入口）\nprint('ok')\n",
+    ];
+    for (index, content) in samples.iter().enumerate() {
+        let path = dir.join(format!("plain-{index}.py"));
+        std::fs::write(&path, content).unwrap();
+        assert!(
+            !looks_like_solver("python", &[path.to_string_lossy().to_string()], &cfg),
+            "UTF-8 正常脚本误报：{content}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// 离线/全局目录下的脚本与 shell 包裹也不能绕过：按脚本正文与内联命令识别。

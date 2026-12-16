@@ -207,6 +207,7 @@ pub fn defs() -> Vec<ToolDef> {
                 "stage":{"type":"string","description":"失败发生的阶段，如 solve / partition / preprocess / validate"},
                 "log":{"type":"string","description":"案例内失败日志相对路径；留空使用 00_agent/diagnosis/source.log 或最近输出"},
                 "confirm_rerun":{"type":"boolean","description":"用户确认授权一次重跑；必须由用户明确要求，不能自动调用"},
+                "audit_export":{"type":"boolean","description":"导出重跑审计 JSONL（理由、证据、预检编号、操作者、时间，已脱敏）"},
                 "diagnosis_id":{"type":"string","description":"confirm_rerun 时对应的诊断编号，留空表示最近一次"}
             }}),
         },
@@ -217,6 +218,43 @@ pub fn defs() -> Vec<ToolDef> {
             parameters: json!({"type":"object","properties":{
                 "card_only":{"type":"boolean","description":"只导出复现卡 JSON，不生成 HTML 报告"}
             }}),
+        },
+        ToolDef {
+            name: "qflux_sweep".into(),
+            description: "参数扫描 v1（v0.1.60 B1）：一次规划 2–5 个工况并串行执行。参数只接受白名单字段（solver.cores、solver.max_iterations、solver.max_residual/residual_tolerance、physics.inlet_velocity、physics.rpm、mesh.cells、material.density_kg_m3），非法映射在执行前拒绝。mode=mock 用于契约层，真实模式在缺少许可证时标记 not_started，不伪造失败。已完成 run 续跑时跳过；单个 run 失败不影响其他 run；每个 run 有独立目录、日志、状态与复现卡。".into(),
+            parameters: json!({"type":"object","properties":{
+                "action":{"type":"string","enum":["plan","run","resume","status"],"description":"plan 创建计划；run 执行；resume 续跑；status 查看状态"},
+                "params":{"type":"array","description":"工况数组，2–5 项；每项 {case, values}","items":{"type":"object","properties":{
+                    "case":{"type":"string","description":"工况名，1–32 位英文字母/数字/横线/下划线"},
+                    "values":{"type":"object","description":"参数名到数值的映射，至少一个白名单字段"}
+                },"required":["case","values"]}},
+                "csv":{"type":"string","description":"或使用 CSV 文本：首行 case,参数1,参数2；2–5 行数据"},
+                "mode":{"type":"string","enum":["mock","real"],"description":"mock 契约层；real 需许可证，缺许可证标记 not_started，默认 mock"},
+                "sweep_id":{"type":"string","description":"已有扫描编号；留空使用最近一次"},
+                "fail_case":{"type":"string","description":"仅契约层测试：注入指定 run 失败，用于验证失败隔离"},
+                "base_setup":{"type":"string","description":"基准 setup 相对路径；留空取 03_project/*.setup.json"}
+            },"required":["action"]}),
+        },
+        ToolDef {
+            name: "qflux_compare".into(),
+            description: "多方案对比 v1（v0.1.60 B2）：把同一扫描的多个 run 汇总成对比表，选择 baseline 后给出残差与监控指标的 delta，并把差异定位到设置/输入/结果具体字段。action=export 时导出离线 HTML 与 CSV 到 04_results/reports/；不启动求解、不联网、数值直接来自扫描状态文件。".into(),
+            parameters: json!({"type":"object","properties":{
+                "action":{"type":"string","enum":["table","export"],"description":"table 返回对比摘要；export 导出 HTML+CSV"},
+                "sweep_id":{"type":"string","description":"扫描编号；留空使用最近一次"},
+                "baseline":{"type":"string","description":"baseline 工况名；留空只展示数值、不计算 delta"}
+            },"required":["action"]}),
+        },
+        ToolDef {
+            name: "qflux_template".into(),
+            description: "模板库与标准检查 v1（v0.1.60 B3）：内置求解器、边界、材料、网格、修复 5 类模板，均带版本、来源与适用范围。apply 会把案例固定引用到指定版本（历史引用不会被新版本静默改写）；import/export 用于企业标准交换；check 调用预检输出 R9 模板偏差（warning/blocker + 证据）。不自动改写工程。".into(),
+            parameters: json!({"type":"object","properties":{
+                "action":{"type":"string","enum":["list","show","apply","import","export","check"],"description":"模板操作"},
+                "kind":{"type":"string","enum":["solver","boundary","material","mesh","repair"],"description":"模板类型"},
+                "id":{"type":"string","description":"模板编号"},
+                "version":{"type":"string","description":"模板版本，必须精确匹配"},
+                "path":{"type":"string","description":"import 时的模板 JSON 路径（案例或允许目录内）"},
+                "source":{"type":"string","description":"导入时可覆盖来源标注，如企业标准名称"}
+            },"required":["action"]}),
         },
 
         ToolDef {
@@ -446,6 +484,9 @@ fn dispatch(config: &crate::workflow_config::WorkflowConfig, name: &str, raw_arg
         "qflux_precheck" => crate::precheck::tool(&args, ctx),
         "qflux_diagnose" => crate::diagnosis::tool(&args, ctx),
         "qflux_report" => crate::report::tool(&args, ctx),
+        "qflux_sweep" => crate::sweep::tool(&args, ctx),
+        "qflux_compare" => crate::compare::tool(&args, ctx),
+        "qflux_template" => crate::templates::tool(&args, ctx),
         "run_command" => tool_run_command(&args, ctx),
         "stop_process" => tool_stop(ctx),
         "get_output" => tool_get_output(&args, ctx),
