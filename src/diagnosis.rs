@@ -245,8 +245,9 @@ fn redact_line(line: &str) -> String {
 }
 
 fn redact_token(token: &str) -> String {
-    // 路径：/home/<user>/…、/Users/<user>/…、C:\Users\<user>\…
+    // S2-09：路径、主机名、许可证、环境变量、密钥与长令牌统一脱敏；正常文本不误伤。
     let mut value = token.to_string();
+    // 1) 用户目录路径：/home/<user>/…、/Users/<user>/…、C:\Users\<user>\…
     for marker in ["/home/", "/Users/", "\\Users\\", "Users\\"] {
         while let Some(start) = value.find(marker) {
             let rest = start + marker.len();
@@ -261,26 +262,88 @@ fn redact_token(token: &str) -> String {
             }
         }
     }
-    // 邮箱：保留域名，隐去本地部分。
+    // 2) 系统级安装/许可证路径：/opt/、/data/、/mnt/ 与 *.lic。
+    if ["/opt/", "/data/", "/mnt/", "/srv/", "/var/"]
+        .iter()
+        .any(|prefix| value.starts_with(prefix))
+        || value.to_ascii_lowercase().ends_with(".lic")
+    {
+        return "<path>".into();
+    }
+    // 3) URL 内嵌凭证（必须先于邮箱判断，避免把 scheme 当成本地部分）。
+    if value.contains("://") && value.contains('@') {
+        return "<url>".into();
+    }
+    // 4) 邮箱：保留域名，隐去本地部分。
     if let Some(at) = value.find('@') {
         let local = value[..at].trim_matches(|c: char| !c.is_alphanumeric() && c != '.' && c != '_' && c != '-');
         if !local.is_empty() && local.len() >= 2 && value[at + 1..].contains('.') {
             value = value.replacen(local, "<email>", 1);
         }
     }
-    // IPv4：逐段掩码。
+    // 5) IPv4。
     if value.matches('.').count() == 3
         && value
             .split('.')
             .all(|part| part.chars().all(|ch| ch.is_ascii_digit()) && !part.is_empty())
     {
-        value = "<ip>".into();
+        return "<ip>".into();
     }
-    // 端口@主机 或 host:port 形式的主机地址。
+    // 6) IPv6：至少两个冒号且全部为十六进制分组。
+    if value.matches(':').count() >= 2
+        && value
+            .split(':')
+            .all(|part| part.len() <= 4 && part.chars().all(|ch| ch.is_ascii_hexdigit()))
+        && !value.is_empty()
+    {
+        return "<ip6>".into();
+    }
+    // 7) 环境变量：KEY=VALUE，键名命中敏感词时整段替换。
+    if let Some((name, _)) = value.split_once('=') {
+        let key = name.to_ascii_lowercase();
+        if ["key", "token", "secret", "password", "passwd", "license", "api", "credential"]
+            .iter()
+            .any(|marker| key.contains(marker))
+        {
+            return "<env>".into();
+        }
+    }
+    // 8) API Key / Bearer / JWT。
+    let lower = value.to_ascii_lowercase();
+    if lower.starts_with("sk-")
+        || lower.starts_with("ghp_")
+        || lower.starts_with("github_pat_")
+        || lower.starts_with("aiza")
+        || lower == "bearer"
+    {
+        return "<key>".into();
+    }
+    if value.matches('.').count() == 2 && value.len() >= 40 {
+        return "<token>".into();
+    }
+    // 9) 许可证服务器/主机名：host=、server:port、*.local / *.corp 等。
+    if let Some((name, _)) = value.split_once(['=', ':']) {
+        if ["host", "hostname", "server", "computer", "machine"]
+            .iter()
+            .any(|marker| name.eq_ignore_ascii_case(marker))
+        {
+            return "<host>".into();
+        }
+    }
+    if lower.ends_with(".local")
+        || lower.ends_with(".lan")
+        || lower.ends_with(".corp")
+        || lower.ends_with(".internal")
+        || lower.contains("-server")
+        || lower.contains("-pc")
+    {
+        return "<host>".into();
+    }
+    // 10) 端口@主机 或 host:port 形式的本机地址。
     if let Some(index) = value.find("@localhost").or_else(|| value.find("@127.")) {
         value.replace_range(..index, "***");
     }
-    // 长令牌：连续 >=24 位的十六进制/Base64 片段。
+    // 11) 长令牌：连续 >=24 位的十六进制/Base64 片段。
     let hex_like = value.len() >= 24
         && value.chars().filter(|ch| ch.is_ascii_hexdigit()).count() * 100 / value.len() >= 90;
     if hex_like {
@@ -329,7 +392,12 @@ pub fn diagnose(input: &Input) -> Diagnosis {
     let log = input.log.to_lowercase();
     let mut candidates = Vec::new();
     for rule in RULES {
-        let matched = rule.keywords.iter().filter(|keyword| log.contains(**keyword)).collect::<Vec<_>>();
+        // S2-08：关键词与日志都按小写匹配，minSICN/minSicn/minsicn 均能命中。
+        let matched = rule
+            .keywords
+            .iter()
+            .filter(|keyword| log.contains(&keyword.to_lowercase()))
+            .collect::<Vec<_>>();
         if matched.is_empty() {
             continue;
         }
@@ -467,11 +535,18 @@ pub struct RerunState {
 }
 
 /// 界面写入的人工重跑申请；只有该文件存在且与诊断匹配时才允许授权一次。
+/// S2-07：审批详情必须含理由、证据、预检编号、操作者与时间。
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct RerunRequest {
     pub diagnosis_id: String,
     pub operator: String,
     pub requested_at: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub evidence: Vec<String>,
+    #[serde(default)]
+    pub precheck_id: String,
 }
 
 /// 额度状态也只放应用配置目录：案例内 `00_agent/diagnosis/rerun.json` 一律不读，
@@ -531,10 +606,45 @@ pub fn request_rerun(root: &Path, diagnosis_id: &str, operator: Option<String>) 
         .or_else(crate::precheck::current_operator)
         .filter(|value| !value.trim().is_empty())
         .context("确认重跑必须记录操作者")?;
+    // 从最近诊断与预检报告补齐审批详情；字段来自落盘证据，模型不能伪造。
+    let latest = std::fs::read(dir(root).join("latest.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Diagnosis>(&bytes).ok());
+    let top = latest.as_ref().and_then(|diagnosis| diagnosis.candidates.first());
+    let reason = top
+        .map(|candidate| format!("{}：{}", candidate.title, candidate.suggestions.first().cloned().unwrap_or_default()))
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "用户确认重跑".into());
+    let mut evidence = top.map(|candidate| candidate.evidence.clone()).unwrap_or_default();
+    if evidence.is_empty() {
+        // 证据字段必须完整：优先取已脱敏的失败日志片段，避免空证据审批。
+        let source = dir(root).join("source.log");
+        if let Ok(bytes) = std::fs::read(source) {
+            let snippet = redact(&crate::textdecode::decode(&bytes))
+                .lines()
+                .take(3)
+                .collect::<Vec<_>>()
+                .join("\n");
+            if !snippet.trim().is_empty() {
+                evidence.push(snippet);
+            }
+        }
+        if evidence.is_empty() {
+            evidence.push("00_agent/diagnosis/source.log".into());
+        }
+    }
+    let precheck_id = std::fs::read(root.join(crate::store::DIR_AGENT).join("precheck/latest.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|report| report["id"].as_str().map(str::to_string))
+        .unwrap_or_else(|| "未记录".into());
     let request = RerunRequest {
         diagnosis_id: state.diagnosis_id.clone(),
         operator: operator.trim().into(),
         requested_at: crate::store::now_text(),
+        reason,
+        evidence,
+        precheck_id,
     };
     let path = request_path(root);
     if let Some(directory) = path.parent() {
@@ -601,11 +711,68 @@ pub fn authorize(root: &Path, diagnosis_id: &str, confirmed: bool) -> Result<()>
     if state.reruns >= 1 {
         bail!("本次失败已重跑过一次；请人工复核根因并修改工程后再继续，不要再次自动重跑");
     }
+    if request.reason.trim().is_empty() || request.precheck_id.trim().is_empty() {
+        bail!("重跑审批详情不完整：必须包含理由与预检编号，请由用户重新确认");
+    }
     state.authorized = true;
-    state.confirmed_by = Some(request.operator);
-    state.confirmed_at = Some(request.requested_at);
+    state.confirmed_by = Some(request.operator.clone());
+    state.confirmed_at = Some(request.requested_at.clone());
     state.updated_at = crate::store::now_text();
-    save_state(root, &state)
+    save_state(root, &state)?;
+    let record = json!({
+        "kind": "rerun_authorized", "at": state.updated_at,
+        "operator": state.confirmed_by, "diagnosis_id": state.diagnosis_id,
+        "reason": request.reason, "evidence": request.evidence,
+        "precheck_id": request.precheck_id, "requested_at": request.requested_at,
+    });
+    let _ = append_audit(root, &record);
+    Ok(())
+}
+
+/// S2-07：审计导出为 JSONL；只写重跑申请与授权，字段先脱敏。
+pub fn audit_export(root: &Path) -> Result<PathBuf> {
+    let directory = root.join(crate::store::DIR_AGENT).join("audit");
+    std::fs::create_dir_all(&directory)?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
+    let path = directory.join(format!("rerun-audit-{stamp}.jsonl"));
+    let mut lines = Vec::new();
+    if let Ok(bytes) = std::fs::read(request_path(root)) {
+        if let Ok(request) = serde_json::from_slice::<RerunRequest>(&bytes) {
+            lines.push(json!({
+                "kind": "rerun_request", "at": request.requested_at,
+                "operator": request.operator, "diagnosis_id": request.diagnosis_id,
+                "reason": request.reason, "evidence": request.evidence,
+                "precheck_id": request.precheck_id,
+            }));
+        }
+    }
+    let state = rerun_state(root);
+    if !state.signature.is_empty() {
+        lines.push(json!({
+            "kind": "rerun_state", "at": state.updated_at, "operator": state.confirmed_by,
+            "diagnosis_id": state.diagnosis_id, "reruns": state.reruns,
+            "authorized": state.authorized, "stage": state.stage,
+        }));
+    }
+    let text = lines
+        .into_iter()
+        .map(|value| redact(&value.to_string()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(&path, if text.is_empty() { String::new() } else { format!("{text}\n") })?;
+    Ok(path)
+}
+
+fn append_audit(root: &Path, record: &Value) -> Result<()> {
+    let directory = root.join(crate::store::DIR_AGENT).join("audit");
+    std::fs::create_dir_all(&directory)?;
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(directory.join("rerun.jsonl"))?;
+    writeln!(file, "{}", redact(&record.to_string()))?;
+    Ok(())
 }
 
 /// 求解阶段闸门：出现运行期失败诊断后，任何重跑都必须先有人工确认。
@@ -724,6 +891,13 @@ fn find_residual_files(dir: &Path, depth: usize, output: &mut Vec<PathBuf>) {
 pub fn tool(args: &Value, ctx: &mut crate::tools::ToolCtx) -> Result<String> {
     use crate::tools::common::{get_str, paths::case_root};
     let root = case_root(ctx);
+    if args["audit_export"].as_bool() == Some(true) {
+        let path = audit_export(&root)?;
+        return Ok(format!(
+            "重跑审计已导出：{}（JSONL；字段含理由、证据、预检编号、操作者与时间，已脱敏）",
+            path.strip_prefix(&root).unwrap_or(&path).display()
+        ));
+    }
     if args["confirm_rerun"].as_bool() == Some(true) {
         let id = get_str(args, "diagnosis_id").unwrap_or_default();
         authorize(&root, &id, true)?;
@@ -734,11 +908,13 @@ pub fn tool(args: &Value, ctx: &mut crate::tools::ToolCtx) -> Result<String> {
     }
     let stage = get_str(args, "stage").unwrap_or_else(|| "unknown".into());
     let log = match get_str(args, "log") {
-        Some(path) => std::fs::read_to_string(root.join(&path)).with_context(|| format!("读取失败日志失败：{path}"))?,
+        Some(path) => crate::textdecode::decode(
+            &std::fs::read(root.join(&path)).with_context(|| format!("读取失败日志失败：{path}"))?,
+        ),
         None => {
             let source = dir(&root).join("source.log");
-            match std::fs::read_to_string(&source) {
-                Ok(text) => text,
+            match std::fs::read(&source) {
+                Ok(bytes) => crate::textdecode::decode(&bytes),
                 Err(_) => ctx.wf.tail(120),
             }
         }

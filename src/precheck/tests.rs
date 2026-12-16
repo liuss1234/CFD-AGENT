@@ -61,6 +61,176 @@ fn normal_samples_have_no_false_positive() {
     assert!(rate <= 0.1, "误报率 {rate:.2} 超过 10%：{noisy_samples:?}");
 }
 
+/// S2-10：有效豁免、缺预检、缺证据、撤销 4 类场景；不能创建孤立豁免。
+#[test]
+fn waivers_bind_precheck_report_and_evidence() {
+    let case = make("waiver-binding", Some(base_mesh()), Some({
+        let mut setup = base_setup();
+        setup["solver"]["cores"] = json!(0);
+        setup
+    }), Some(4096));
+    // 尚未运行预检：没有报告可绑定，必须拒绝。
+    let error = add_waiver(&case.root, "R7_CORES_INVALID", "单核许可", Some("工程师".into()), None, None)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("预检报告"), "{error}");
+    let report = gate(&case.root, &crate::config::Config::default()).unwrap_err();
+    assert!(report.to_string().contains("R7_CORES_INVALID"));
+    // 缺证据：把最近报告的 finding 证据清空后，不能登记豁免。
+    let latest_path = case.root.join("00_agent/precheck/latest.json");
+    let mut raw: Value = serde_json::from_slice(&std::fs::read(&latest_path).unwrap()).unwrap();
+    for finding in raw["findings"].as_array_mut().unwrap() {
+        finding["evidence"] = json!("");
+    }
+    std::fs::write(&latest_path, serde_json::to_vec(&raw).unwrap()).unwrap();
+    let error = add_waiver(&case.root, "R7_CORES_INVALID", "单核许可", Some("工程师".into()), None, None)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("缺少证据"), "{error}");
+    // 重新生成报告，恢复可绑定状态。
+    let _ = gate(&case.root, &crate::config::Config::default());
+    // 报告里没有的 code 不能豁免。
+    assert!(add_waiver(&case.root, "R5_MESH_EMPTY", "理由", Some("工程师".into()), None, None).is_err());
+    let waiver = add_waiver(&case.root, "R7_CORES_INVALID", "单核许可", Some("工程师".into()), None, None).unwrap();
+    let latest: crate::precheck::Report =
+        serde_json::from_slice(&std::fs::read(case.root.join("00_agent/precheck/latest.json")).unwrap()).unwrap();
+    assert_eq!(waiver.precheck_id, latest.id);
+    assert_eq!(waiver.evidence, latest.findings.iter().find(|f| f.code == "R7_CORES_INVALID").unwrap().evidence);
+    // 撤销后不再生效。
+    revoke_waiver(&case.root, &waiver.id, Some("安全员".into())).unwrap();
+    assert!(gate(&case.root, &crate::config::Config::default()).is_err());
+    // 所有未撤销记录都必须带绑定信息，不能存在孤立豁免。
+    for item in load_waivers(&case.root).unwrap().iter().filter(|item| item.revoked_at.is_none()) {
+        assert!(!item.precheck_id.is_empty() && !item.evidence.is_empty(), "存在孤立豁免：{item:?}");
+    }
+}
+
+/// S2-04：3 个缺失交界面样本触发 R2_INTERFACE_MISSING，3 个正常样本不误报。
+#[test]
+fn interface_missing_samples_are_reproducible() {
+    // 缺失 1：双区设置未声明内部交界面。
+    let mut setup = base_setup();
+    setup["boundaries"] = json!(["Wall"]);
+    let case = make("iface-missing-setup", Some(base_mesh()), Some(setup), Some(4096));
+    assert!(codes(&run_case(&case)).contains(&"R2_INTERFACE_MISSING"));
+    // 缺失 2：网格双区但没有 interface 组。
+    let mut mesh = base_mesh();
+    mesh["physical_groups"] = json!([
+        {"dimension": 2, "name": "Wall"},
+        {"dimension": 3, "name": "fluid_stationary"},
+        {"dimension": 3, "name": "fluid_rotating"}
+    ]);
+    let mut setup = base_setup();
+    setup["boundaries"] = json!(["Wall"]);
+    let case = make("iface-missing-mesh", Some(mesh), Some(setup), Some(4096));
+    assert!(codes(&run_case(&case)).contains(&"R2_INTERFACE_MISSING"));
+    // 缺失 3：网格与设置都缺。
+    let mut mesh = base_mesh();
+    mesh["physical_groups"] = json!([
+        {"dimension": 3, "name": "fluid_stationary"},
+        {"dimension": 3, "name": "fluid_rotating"}
+    ]);
+    let mut setup = base_setup();
+    setup["boundaries"] = json!(["inlet", "outlet", "Wall"]);
+    let case = make("iface-missing-both", Some(mesh), Some(setup), Some(4096));
+    let report = run_case(&case);
+    let found = codes(&report);
+    assert!(found.contains(&"R2_INTERFACE_MISSING"), "both: {found:?}");
+
+    // 正常 1：规范成对声明。
+    let case = make("iface-ok", Some(base_mesh()), Some(base_setup()), Some(4096));
+    assert!(!codes(&run_case(&case)).contains(&"R2_INTERFACE_MISSING"));
+    // 正常 2：单区静态案例不需要内部交界面。
+    let mut mesh = base_mesh();
+    mesh["physical_groups"] = json!([
+        {"dimension": 2, "name": "Wall"},
+        {"dimension": 3, "name": "fluid_stationary"}
+    ]);
+    let mut setup = base_setup();
+    setup["mesh"]["zone_cells"] = json!({"fluid_stationary": 330000});
+    setup["boundaries"] = json!(["Wall"]);
+    setup["interfaces"] = json!([]);
+    setup["exceptions"] = json!({});
+    let case = make("iface-single-zone", Some(mesh), Some(setup), Some(4096));
+    assert!(!codes(&run_case(&case)).contains(&"R2_INTERFACE_MISSING"));
+    // 正常 3：legacy 别名视为成对交界面（只告警，不阻断）。
+    let mut mesh = base_mesh();
+    mesh["physical_groups"] = json!([
+        {"dimension": 2, "name": "Wall"},
+        {"dimension": 2, "name": "if_rotor_stat"},
+        {"dimension": 2, "name": "if_rotor_rot"},
+        {"dimension": 3, "name": "fluid_stationary"},
+        {"dimension": 3, "name": "fluid_rotating"}
+    ]);
+    let mut setup = base_setup();
+    setup["boundaries"] = json!(["Wall", "if_rotor_stat", "if_rotor_rot"]);
+    setup["interfaces"] = json!([]);
+    let case = make("iface-legacy", Some(mesh), Some(setup), Some(4096));
+    let report = run_case(&case);
+    assert!(!codes(&report).contains(&"R2_INTERFACE_MISSING"), "{:?}", codes(&report));
+    assert!(codes(&report).contains(&"R2_LEGACY_BOUNDARY_NAME"));
+}
+
+/// S2-02：3 个 legacy if_rotor_* 案例只读兼容并告警，0 blocker；新案例不受影响。
+#[test]
+fn legacy_interface_names_are_read_only_compatible() {
+    for (index, mode) in ["setup", "mesh", "both"].iter().enumerate() {
+        let mut mesh = base_mesh();
+        let mut setup = base_setup();
+        if matches!(mode, &"mesh" | &"both") {
+            mesh["physical_groups"] = json!([
+                {"dimension": 2, "name": "Wall"},
+                {"dimension": 2, "name": "if_rotor_stat"},
+                {"dimension": 2, "name": "if_rotor_rot"},
+                {"dimension": 3, "name": "fluid_stationary"},
+                {"dimension": 3, "name": "fluid_rotating"}
+            ]);
+        }
+        if matches!(mode, &"setup" | &"both") {
+            setup["boundaries"] = json!(["Wall", "if_rotor_stat", "if_rotor_rot"]);
+            setup["interfaces"] = json!([]);
+        }
+        let case = make(&format!("legacy-{index}"), Some(mesh), Some(setup), Some(4096));
+        let report = run_case(&case);
+        let found = codes(&report);
+        assert!(found.contains(&"R2_LEGACY_BOUNDARY_NAME"), "{mode}: {found:?}");
+        assert!(!found.contains(&"R2_INTERFACE_MISSING") && !found.contains(&"R2_UNKNOWN_BOUNDARY_NAME"), "{mode}: {found:?}");
+        assert!(report.gate.passed, "{mode} 不应被 legacy 名阻断：{found:?}");
+    }
+    // 3 个新案例仍使用规范名，不受 legacy 兼容影响。
+    let new_cases = [
+        ("legacy-new", base_mesh(), base_setup()),
+        ("legacy-new-single", {
+            let mut mesh = base_mesh();
+            mesh["physical_groups"] = json!([
+                {"dimension": 2, "name": "Wall"},
+                {"dimension": 3, "name": "fluid_stationary"}
+            ]);
+            mesh
+        }, {
+            let mut setup = base_setup();
+            setup["mesh"]["zone_cells"] = json!({"fluid_stationary": 330000});
+            setup["rpm"] = json!(0);
+            setup["physics"]["omega_rad_s"] = json!(0);
+            setup["boundaries"] = json!(["Wall"]);
+            setup["interfaces"] = json!([]);
+            setup["exceptions"] = json!({});
+            setup
+        }),
+        ("legacy-new-boundary", base_mesh(), {
+            let mut setup = base_setup();
+            setup["boundaries"] = json!(["Wall", "interface_rotor_stator_stationary", "interface_rotor_stator_rotating"]);
+            setup
+        }),
+    ];
+    for (name, mesh, setup) in new_cases {
+        let case = make(name, Some(mesh), Some(setup), Some(4096));
+        let report = run_case(&case);
+        assert!(report.gate.passed, "{name} 新案例不应被阻断：{:?}", codes(&report));
+        assert!(!codes(&report).contains(&"R2_LEGACY_BOUNDARY_NAME"), "{name}");
+    }
+}
+
 /// 空案例没有任何证据时必须阻断，不能判为通过。
 #[test]
 fn empty_case_without_evidence_is_blocked() {
@@ -97,6 +267,8 @@ fn waivers_require_known_code_operator_and_expiry() {
     assert_eq!(first.code, "R7_CORES_INVALID");
     assert_eq!(first.operator.as_deref(), Some("测试工程师"));
     assert!(!first.expires_at.is_empty());
+    assert!(!first.precheck_id.is_empty(), "豁免必须绑定预检报告编号");
+    assert!(!first.evidence.is_empty(), "豁免必须绑定 finding 证据");
     let report = gate(&case.root, &cfg).unwrap();
     assert!(report.gate.passed);
     assert_eq!(report.gate.waived, vec!["R7_CORES_INVALID".to_string()]);
@@ -163,8 +335,9 @@ fn file_rules_cover_version_hash_and_qfx() {
 fn missing_setup_degrades_to_mesh_only() {
     let case = make("mesh-only-2", Some(base_mesh()), None, None);
     let report = run_case(&case);
-    assert!(report.gate.passed);
-    assert!(report.findings.iter().all(|finding| finding.code.starts_with("R1_") || finding.code.starts_with("R2_") || finding.code.starts_with("R5_")));
+    // S2-11：只有网格回读不得降级为通过，缺 setup 必须阻断。
+    assert!(!report.gate.passed, "缺 setup 不得判为通过");
+    assert!(codes(&report).contains(&"R0_SETUP_MISSING"), "{:?}", codes(&report));
 }
 
 /// ⑤ y+ 与 ⑥ 流量/能量守恒必须是实质规则，而不是只出 info。
