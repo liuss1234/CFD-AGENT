@@ -5,7 +5,7 @@
 ## A0 随包示例命名表修复（发布阻断）
 
 - 单一命名表：`assets/skills/ceiling-fan-cfd/references/boundary-names.json` 与 `assets/skills/freecad-gmsh-qflux/references/boundary-names.json` 内容完全一致；Rust 侧 `src/boundary_names.rs` 编译期内嵌并测试副本一致性。
-- 新命名表：`inlet`、`outlet`、`interface_inlet_stationary/rotating`、`interface_outlet_stationary/rotating`、`Wall`；仅两类例外：`Wall_rotating`（旋转参考系壁面，因 QFLUX 按名称设置参考系）与 `interface_rotor_stator_stationary/rotating`（内部交界面，默认不启用，待 V-1 回读）。
+- 新命名表：`inlet`、`outlet`、`interface_inlet_stationary/rotating`、`interface_outlet_stationary/rotating`、`Wall`；旋转参考系按网格区声明（`reference_frames[].zone`），不再保留 `Wall_rotating`。命名表只允许唯一例外 `interface_rotor_stator_stationary/rotating`（内部交界面），`enabled_by_default=false`，需 V-1 真机回读后在 `case.json` 的 `exceptions.internal_interface` 显式启用；示例与脚本默认一律不启用。
 - 旧名（`wall_blades`、`wall_hub`、`if_rotor_*` 等）只读兼容并提示迁移；新示例、模板、脚本与报告不再生成逐面壁面名。`qflux-handoff.md` 保留旧名表格但移到「历史兼容：旧名（仅只读兼容）」附录。
 - 落地文件：`ceiling-fan-cfd` 的 `qflux.setup.example.json`、`mesh.md`、`domain.md`、`solver.md`、`gmsh_surfaces.py`、`qflux_adapter.py`、`make_qflux_config.py`、`self_test.py`、`check_poly_mesh.py`、`build_room_domain.py`、`MeshCeilingFan.java.in`；`freecad-gmsh-qflux` 的 `qflux-handoff.md`、`fan-example.md`、`build_fan_cfd.py`、`mesh_fan_gmsh.py`、`export_fan_si.py`、`check_fan_mesh.py`、`export_face_signatures.py`、`qflux_handoff.py`。
 - 顺带修复 `export_fan_si.py` 的跨区同名边界面漏面问题（`source_data` 原先按单区归属取面，统一 `Wall` 后会漏掉其他区的壁面）。
@@ -13,7 +13,7 @@
 ## A1 求解前预检
 
 - 新增 `src/precheck.rs` 与工具 `qflux_precheck`：8 类规则、blocker/warning/info 三级结论、证据路径（案例内相对路径 + JSON 指针）、可执行建议。
-- 阶段闸门：`qflux_run` 的 `solve` 阶段在启动前强制预检；存在未豁免 blocker 直接拒绝，并附报告路径。豁免必须填写理由，写入 `00_agent/precheck/waivers.json`（含登记人与时间），报告存 `00_agent/precheck/latest.json` 与带时间戳历史。
+- 阶段闸门：所有求解入口共用同一闸门（`qflux_run solve`、`qflux_job start`、GUI `qflux_execute`、MCP `run_qfx_python` 求解脚本、`run_command` 直接调用求解器/`mpiexec`/`qflux_runs` 脚本）；存在未豁免 blocker 直接拒绝，并附报告路径。豁免按 `code` 校验、必须填理由与操作者、带作用域与有效期（默认 7 天、最多 30 天），追加留痕不覆盖旧记录，可 `revoke_code` 撤销；报告存 `00_agent/precheck/latest.json`。空案例没有任何证据时以 `R0_NO_EVIDENCE` 阻断，不再判为通过。
 - 结果页新增「预检与证据」卡片：运行预检、结论列表、一键打开证据文件、生成证据报告、导出复现卡；控件挂测试桩语义 ID（`h:chat.evidence.*`）。
 - 自测：20 个缺陷样本召回 20/20（要求 ≥80%），10 个正常样本误报 0/10（要求 ≤10%）。
 
@@ -22,7 +22,7 @@
 - 新增 `src/diagnosis.rs` 与工具 `qflux_diagnose`：模式库 + 残差趋势，输出最多 3 条根因候选（类别、规则、置信度、证据行号、最小修复建议）。
 - 覆盖类别：输入/路径、许可/环境、MPI/并行、内存/资源、网格/区域、边界/命名、数值发散、求解器/版本、GUI/宿主、未知。
 - 失败自动诊断：`qflux_run`/`qflux_validate` 的运行期失败会记录 `00_agent/diagnosis/latest.json` 并在工具消息中附诊断摘要；纯契约拒绝不进入诊断，避免误占重跑额度。
-- 重跑控制：同一失败签名连续出现时程序停止自动重跑；用户确认后 `confirm_rerun=true` 授权一次，仍失败即停下。
+- 重跑控制：出现运行期失败诊断后，任何重跑都必须先由用户在界面「预检与证据」卡片确认，写入 `00_agent/diagnosis/rerun-request.json`；模型调用 `confirm_rerun=true` 不能自签，没有人工申请一律拒绝。授权一次后仍失败即停下，重跑额度只约束同一阶段。证据行按字符边界截断，用户目录/邮箱/IP/长令牌在进入模型前脱敏，原始 `source.log` 仅留本地。
 - 自测：20 个历史失败样本 top-3 命中 20/20（要求 ≥70%）。
 
 ## A3 证据报告
@@ -39,13 +39,13 @@
 
 ## A5 Bench v0
 
-- 新增 `src/bench.rs` 与 `--bench` 入口：一条命令跑完 mock/契约层 12 个任务（预检 6、诊断 3、报告 1、复现卡 1、重跑额度 1），输出 `validation/bench/out/bench-latest.json` 与 `bench-latest.html`，并与上一版本结果对比。
+- 新增 `src/bench.rs` 与 `--bench` 入口：一条命令跑完 mock/契约层 12 个任务，另 12 个真实层任务因无 CI 许可证明确记为 `not_run`（规划 24 / 已实现 12 / 未运行 12，不伪造成功率）。所有验收指标由本次运行计算（预检召回、误报、诊断 top-3、报告 20/20、复现 3/3），JSON 含 `cases[]` 明细；输出 `bench-latest.json/html` 与文件名稳定的 `bench-v<version>.json`，不再写带时间戳副本。
 
 ```bash
 cargo run --locked -- --bench mock --out validation/bench/out
 ```
 
-- 报告含通过数、首次通过率、调用次数、人工干预次数、耗时、失败类别、验收指标与版本对比；契约层 token 记为 0 并注明原因。
+- 报告含通过数、首次通过率、调用次数、人工干预次数、耗时、失败类别、实测验收指标与版本对比；契约层 token 记为 0 并注明原因。
 
 ## 版本与文档
 
@@ -55,16 +55,21 @@ cargo run --locked -- --bench mock --out validation/bench/out
 
 ## 自测结果
 
-- `cargo test --locked`：**376 passed / 0 failed / 3 ignored**（基线 348 passed / 3 ignored；3 个 ignored 为既有显式用例）。
+- `cargo test --locked`：**381 passed / 0 failed / 3 ignored**（基线 348 passed / 3 ignored；3 个 ignored 为既有显式用例）。
 - 编译告警与基线一致（Linux 2 条既有 dead_code）。
-- `python3 assets/skills/ceiling-fan-cfd/scripts/self_test.py`：11 项通过（含旧名质量报告迁移用例）。
+- `python3 assets/skills/ceiling-fan-cfd/scripts/self_test.py`：12 项通过（含唯一例外默认拒绝与旧名迁移用例）。
 - 两套技能全部 Python 脚本 `py_compile` 通过；无 FreeCAD/Gmsh/QFLUX 实跑。
-- Bench：`12/12` 通过，首次通过 10（豁免与重跑额度用例各计 1 次人工干预）。
+- Bench：mock/契约层 `12/12` 通过，首次通过 10（豁免与重跑额度用例各计 1 次人工干预），真实层 12 项 `not_run`。
 
 ## 待真机确认（V-1 及外部链路）
 
-1. QFLUX 是否接受统一 `Wall`（同区多壁面合并为一个边界），以及 `Wall_rotating` 是否能按名称正确设置旋转参考系；若必须按区/按面区分，按命名表已预留的唯一例外扩展，不恢复逐面壁面名。
+1. QFLUX 是否接受统一 `Wall`（同区多壁面合并为一个边界）以及按网格区声明的旋转参考系；这是 V-1 待裁定项：若按名称设置参考系的接口无法表达同名跨区壁面，只能等真机回读后再裁定实现方式，不恢复逐面壁面名，也不默认启用例外。
 2. QFLUX 是否要求内部旋转/静止交界面独立配对（`interface_rotor_stator_*`），以及同区同名边界的去重/校验规则。
 3. `export_fan_si.py` 跨区同名壁面的 CGNS 写入与 QFLUX 回读结果；管壁并入 `Wall` 后网格加密范围是否仍与 2026-10-14 基线一致。
 4. FreeCAD/Gmsh/QFLUX 全链路与许可证环境未在本机执行；本版只验证契约层与真实回读报告格式，不宣称真实 CFD 已通过。
 5. 诊断模式库来自历史失败日志与手册，置信度为规则权重归一化的相对可信度，不是概率；真实故障需按 top-3 候选人工复核。
+
+## A6 / A7 顺延
+
+- A6（真实链路 Bench 补齐）与 A7（真实故障诊断抽样）本版不实现：无 CI 许可证，且需要 FreeCAD/Gmsh/QFLUX 真实安装与工程数据；Bench 将其明确标记为 `not_run`，不以 mock 结果替代。
+- 真实层的人工抽样与 V-1 回读结论将作为 A6/A7 的前置输入；在此之前不宣称真实 CFD 链路已通过。
