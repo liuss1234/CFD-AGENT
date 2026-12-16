@@ -7,7 +7,7 @@
 - 新增 `src/sweep.rs` 与 `qflux_sweep`：一次规划 2–5 个工况，支持 `params` 数组或 CSV。
 - 参数映射白名单：`solver.cores`、`solver.max_iterations`、`solver.max_residual`/`solver.residual_tolerance`、`physics.inlet_velocity`、`physics.rpm`、`mesh.cells`、`material.density_kg_m3`；未知字段、非数值、越界、重复工况名在执行前拒绝并说明原因。
 - 默认串行；每个 run 独立 `00_agent/sweep/<id>/runs/<case>/` 目录、`setup.json`、`log.txt`、状态与 `repro.json` 复现卡。已完成 run 续跑时跳过；单 run 失败隔离，不污染其他 run。
-- 许可感知：`mode=real` 且未配置 QFLUX/许可证时标记 `not_started`，不标记 `failed`；契约层 `mode=mock` 生成可比较的合成残差与指标，明确不宣称真实 CFD。
+- 许可感知：真实模式尚未接入许可证/并发探测，`mode=real` 统一标记 `not_started` 并提示人工确认，不标记 `failed`，也不暗示有证就会自动运行；契约层 `mode=mock` 生成可比较的合成残差与指标，明确不宣称真实 CFD。
 
 ## B2 多方案对比 v1
 
@@ -20,7 +20,7 @@
 
 - 新增 `assets/templates/` 5 类内置模板（求解器、边界、材料、网格、修复），均带 `kind/id/version/source/scope/summary/checks`。
 - 新增 `src/templates.rs` 与 `qflux_template`：`list/show/apply/import/export/check`。
-- 案例通过 `00_agent/templates/applied.json` 固定引用具体版本；新版本不会静默改写历史引用。导入同名同版本拒绝覆盖，导出保留来源与版本。
+- 案例通过应用控制目录的 `template-control/<案例键>/applied.json` 固定引用具体版本；该目录不在案例内，模型无法用 `write_file` 绕过 apply/import 伪造引用。新版本不会静默改写历史引用；导入同名同版本拒绝覆盖，导出写到案例 `04_results/templates/export/` 并保留来源与版本。
 - 预检新增 R9 规则：`R9_TEMPLATE_SOLVER/BOUNDARY/MATERIAL/MESH/REPAIR` 与 `R9_TEMPLATE_VERSION_MISSING`，输出 warning/blocker 与证据路径。
 
 ## S2 收口
@@ -61,7 +61,7 @@
 
 ## 自测
 
-- `cargo test --locked`：**420 passed / 0 failed / 3 ignored**（v0.1.59 基线 395；3 个 ignored 为既有显式用例）。
+- `cargo test --locked`：**425 passed / 0 failed / 3 ignored**（v0.1.59 基线 395；3 个 ignored 为既有显式用例）。
 - Bench 发布门禁：`cargo run --locked -- --bench mock --out validation/bench/out` 保持 **12/12**；真实层 12 项 `not_run`。
 - Bench 扩展集：`cargo run --locked -- --bench extension --out validation/bench/out` 覆盖 B1 映射/三工况/许可、B2 差异、B3 五类模板，输出 `bench-extension.json/html`，不覆盖基线产物。
 - Linux 编译告警与基线一致（2 条既有 `dead_code`）。
@@ -71,5 +71,14 @@
 
 1. 直接用 v0.1.60 覆盖 v0.1.59 程序；旧案例目录与配置保持可读。
 2. 需要模板检查时，先运行 `qflux_template list`，再用 `apply` 固定版本；历史案例不会因模板升级改变引用。
-3. 参数扫描默认 `mode=mock` 仅供契约层；真实扫描需先按 D-1 提供 QFLUX 许可证，再切换到 `mode=real`。
+3. 参数扫描默认 `mode=mock` 仅供契约层；真实模式尚未接入许可证探测，切换 `mode=real` 也只会标记 `not_started`，需人工确认许可证后再规划后续真实执行。
+
+## 审核修复（r2）
+
+- **S0 路径穿越**：`qflux_sweep` 的 `base_setup` 与 `sweep_id`、`qflux_compare` 的 `sweep_id` 复用路径校验；基准设置强制留在案例内，编号只允许安全字符；新增两条越界测试。
+- **S1 断点续跑**：每个 run 的状态、日志、复现卡与总状态逐次落盘，新增 `status.json`；模拟中断后续跑不重复已完成 run。
+- **S1 许可文案**：真实模式统一说明“未接入许可证/并发探测，需人工确认”，不再暗示有证自动运行。
+- **S1 模板控制面**：`applied.json` 与导入库移到应用控制目录，模型不可通过 `write_file` 伪造；导出改到案例结果目录。
+- **S1 样本集**：`mesh-only` 从正常样本移入缺陷样本（`R0_SETUP_MISSING`），正常样本补足 10 条，误报保持 0/10。
+- **S2 批量修正**：mock 对比结论改为 `mock_only`；输入差异改用不含结果的 `input_sha`；浮点差异用相对容差；CSV 完整引号转义；`latest.json` 原子写；每 run 增加状态文件；BLOCKED 责任人填实；R9 证据指针补模板 id 与版本。
 4. S2-05/06 在环境恢复后先补跑对应验收，再更新状态；BLOCKED 不得计入 PASS。
