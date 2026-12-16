@@ -104,7 +104,7 @@ def check_topology(tets, zones, coords, centers, volume, manifest):
         bad_incidence = int(np.count_nonzero(right-left != required_incidence))
         if name.startswith("interface_"):
             interface_triangles += len(triangles)
-            other = "fluid_stationary_inlet" if name == "interface_inlet" else "fluid_stationary_outlet"
+            other = "fluid_stationary_inlet" if name.startswith("interface_inlet") else "fluid_stationary_outlet"
             expected_zones = np.sort([region_entities["fluid_rotating"],region_entities[other]])
             valid = right-left == 2
             actual_zones = np.sort(np.stack([zones[order[left[valid]]//4],

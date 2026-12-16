@@ -102,8 +102,7 @@ class WorkflowTest(unittest.TestCase):
         mesh=self.root/'mesh.cgns';mesh.write_bytes(b'synthetic mesh hash fixture')
         quality=self.root/'quality.json'
         record=dict(passed=True,mesh_sha256=digest(mesh),cells_total=5,zones={
-            'fluid_stationary_surfaces_m':dict(cells=3,boundaries=['Wall']),
-            'fluid_rotating_surfaces_m':dict(cells=2,boundaries=['Wall'])})
+            'fluid_stationary_surfaces_m':dict(cells=5,boundaries=['Wall'])})
         write_json(quality,record)
         out=make(self.case,quality,mesh,self.root/'new.qfx',self.root/'result',self.root/'setup.json')
         self.assertEqual(out['measurement']['center_m'],[0.,0.,1.3])
@@ -114,10 +113,9 @@ class WorkflowTest(unittest.TestCase):
         self.assertTrue(out['solver']['run_full_iterations'])
         self.assertEqual(out['naming_version'],'v0.1.59')
         self.assertEqual(out['boundaries'],['Wall'])
-        self.assertEqual(out['boundary_zones']['fluid_rotating'],['Wall'])
+        self.assertEqual(out['boundary_zones'],{'fluid_stationary':['Wall']})
         self.assertEqual(out['reference_frames'],[
-            dict(zone='fluid_stationary',boundaries=['Wall'],frame=0),
-            dict(zone='fluid_rotating',boundaries=['Wall'],frame=1)])
+            dict(zone='fluid_stationary',boundaries=['Wall'],frame=0)])
         self.assertEqual(out['interfaces'],[])
         self.assertEqual(out['exceptions'],{'internal_interface':False})
         mesh.write_bytes(b'changed mesh')
@@ -149,25 +147,34 @@ class WorkflowTest(unittest.TestCase):
         groups=groups_for('fluid_stationary',labels,enabled)
         self.assertIn('interface_rotor_stator_stationary',groups)
 
+    def test_two_zone_wall_is_refused_until_v1(self):
+        """双区同名 Wall 的旋转案例属 V-1：脚本拒绝生成，不作为默认示例。"""
+        mesh=self.root/'two_zone.cgns';mesh.write_bytes(b'two zone mesh fixture')
+        quality=self.root/'two_zone_quality.json'
+        write_json(quality,dict(passed=True,mesh_sha256=digest(mesh),cells_total=5,zones={
+            'fluid_stationary_surfaces_m':dict(cells=3,boundaries=['Wall']),
+            'fluid_rotating_surfaces_m':dict(cells=2,boundaries=['Wall'])}))
+        with self.assertRaises(ValueError) as caught:
+            make(self.case,quality,mesh,self.root/'two_zone.qfx',self.root/'two_zone_result',self.root/'two_zone_setup.json')
+        self.assertIn('V-1',str(caught.exception))
+
     def test_legacy_quality_report_migrates_to_naming_table(self):
         """旧名质量报告只读兼容：产物只写命名表名称，并给出迁移提示。"""
-        self.cfg['exceptions']={'internal_interface':True}
         write_json(self.case/CONFIG_REL,self.cfg)
         mesh=self.root/'legacy.cgns';mesh.write_bytes(b'legacy mesh hash fixture')
         quality=self.root/'legacy_quality.json'
         write_json(quality,dict(passed=True,mesh_sha256=digest(mesh),cells_total=5,zones={
-            'fluid_stationary_surfaces_m':dict(cells=3,boundaries=['if_rotor_stat','wall_floor','wall_ceiling']),
-            'fluid_rotating_surfaces_m':dict(cells=2,boundaries=['if_rotor_rot','wall_blades','wall_hub'])}))
+            'fluid_stationary_surfaces_m':dict(cells=5,boundaries=['wall_floor','wall_ceiling'])}))
         err=io.StringIO()
         with contextlib.redirect_stderr(err):
             out=make(self.case,quality,mesh,self.root/'legacy.qfx',self.root/'legacy_result',self.root/'legacy_setup.json')
-        self.assertEqual(out['boundaries'],['Wall','interface_rotor_stator_rotating','interface_rotor_stator_stationary'])
+        self.assertEqual(out['boundaries'],['Wall'])
         self.assertEqual(out['naming_version'],'v0.1.59')
-        self.assertEqual(out['interfaces'][0]['stationary'],'interface_rotor_stator_stationary')
+        self.assertEqual(out['interfaces'],[])
         self.assertIn('MIGRATION',err.getvalue())
         self.assertIn('仅只读兼容',err.getvalue())
         text=(self.root/'legacy_setup.json').read_text(encoding='utf8')
-        for legacy in ['wall_floor','wall_ceiling','wall_blades','wall_hub','if_rotor_stat','if_rotor_rot']:
+        for legacy in ['wall_floor','wall_ceiling']:
             self.assertNotIn(legacy,text)
 
 
