@@ -901,15 +901,25 @@ fn should_record(state: &Value) -> bool {
 
 /// 把后台失败写入统一诊断（含来源日志尾部），由预检闸门按同一失败签名计额度。
 fn record_failure(root: &Path, dir: &Path, state: &Value) {
+    const TAIL_BYTES: u64 = 16 * 1024;
     let mut log = state["error"].as_str().unwrap_or_default().to_string();
     // 求解输出分散在四类文件：worker 错误、solver 的 stdout/stderr、监控时间线。
+    // 按字节定位尾部，避免整份读入；from_utf8_lossy 保证 GBK 等非 UTF-8 日志不会整份被跳过。
     for name in ["stdout.log", "stderr.log", "timeline.txt", "worker.log"] {
-        let Ok(text) = std::fs::read_to_string(dir.join(name)) else { continue };
-        let tail = text.chars().rev().take(8000).collect::<String>().chars().rev().collect::<String>();
+        let Ok(mut file) = std::fs::File::open(dir.join(name)) else { continue };
+        let Ok(meta) = file.metadata() else { continue };
+        use std::io::{Read, Seek, SeekFrom};
+        if meta.len() > TAIL_BYTES && file.seek(SeekFrom::Start(meta.len() - TAIL_BYTES)).is_err() {
+            continue;
+        }
+        let mut buffer = Vec::new();
+        if file.take(TAIL_BYTES).read_to_end(&mut buffer).is_err() {
+            continue;
+        }
         log.push_str("\n--- ");
         log.push_str(name);
         log.push_str(" ---\n");
-        log.push_str(&tail);
+        log.push_str(&String::from_utf8_lossy(&buffer));
     }
     if crate::diagnosis::looks_runtime(&log) {
         let _ = crate::diagnosis::from_failure(root, "solve", &log);
@@ -1741,6 +1751,22 @@ mod r5_tests {
         let quota = crate::diagnosis::rerun_state(&root);
         assert!(quota.diagnosis_id.is_empty(), "取消不得写诊断");
         assert!(crate::diagnosis::rerun_gate(&root, "solve").is_ok(), "取消不得占重跑额度");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// GBK 等非 UTF-8 日志按字节读尾部并容错解码，不能整份跳过。
+    #[test]
+    fn background_failure_tolerates_non_utf8_logs() {
+        let root = std::env::temp_dir().join(format!("qfa-job-gbk-{}", crate::run_store::unique_id()));
+        let dir = root.join(DIR_PROJECT).join("qflux_runs/job-gbk");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut bytes = vec![0xD0u8; 40 * 1024];
+        bytes.extend_from_slice("License checkout failed: license server not responding\n".as_bytes());
+        std::fs::write(dir.join("stderr.log"), &bytes).unwrap();
+        let state = json!({"state": "failed", "job_id": "gbk", "error": ""});
+        record_failure(&root, &dir, &state);
+        assert!(!crate::diagnosis::rerun_state(&root).diagnosis_id.is_empty(), "GBK 日志不得被整份跳过");
+        crate::diagnosis::clear(&root);
         let _ = std::fs::remove_dir_all(root);
     }
 
