@@ -86,14 +86,14 @@ pub fn known_codes() -> &'static [&'static str] {
         "R0_NO_EVIDENCE",
         "R1_UNITS_NOT_METRIC", "R1_UNITS_UNKNOWN", "R1_BBOX_SCALE",
         "R2_LEGACY_BOUNDARY_NAME", "R2_UNKNOWN_BOUNDARY_NAME", "R2_INTERFACE_UNPAIRED",
-        "R2_NO_BOUNDARY_NAMES", "R2_REFERENCE_FRAME_CONFLICT", "R2_REFERENCE_FRAME_UNSUPPORTED", "R2_EXCEPTION_NOT_ENABLED",
+        "R2_NO_BOUNDARY_NAMES", "R2_REFERENCE_FRAME_CONFLICT", "R2_REFERENCE_FRAME_UNSUPPORTED", "R2_EXCEPTION_NOT_ENABLED", "R2_INTERFACE_MISSING",
         "R3_MATERIAL_INVALID",
         "R4_INITIAL_INVALID", "R4_INITIAL_TEMPERATURE",
         "R5_MESH_EMPTY", "R5_MESH_DIMENSION", "R5_MESH_QUALITY", "R5_MESH_QUALITY_WARN",
         "R5_ZONE_CELLS_MISSING", "R5_ZONE_CELL_MISMATCH", "R5_ZONE_COUNT",
-        "R5_YPLUS_HIGH", "R5_BOUNDARY_LAYER_MISSING",
+        "R5_YPLUS_HIGH", "R5_YPLUS_UNKNOWN", "R5_BOUNDARY_LAYER_MISSING",
         "R6_MEASUREMENT_MISSING", "R6_MEASUREMENT_GEOMETRY", "R6_MEASUREMENT_OUTSIDE",
-        "R6_MASS_IMBALANCE", "R6_ENERGY_IMBALANCE",
+        "R6_MASS_IMBALANCE", "R6_ENERGY_IMBALANCE", "R6_CONSERVATION_EVIDENCE_UNKNOWN",
         "R7_CORES_INVALID", "R7_MRF_NO_ROTATION", "R7_ROTATING_WALL_MISSING",
         "R7_UNSUPPORTED_PHYSICS", "R7_CONFIG_CORES",
         "R8_NAMING_VERSION_OLD", "R8_NAMING_VERSION_MISSING", "R8_MESH_HASH_PLACEHOLDER",
@@ -515,6 +515,34 @@ fn boundary_rule(facts: &Facts, findings: &mut Vec<Finding>) {
                 facts.setup_evidence("/reference_frames"),
                 "等待 V-1 回读：若求解器支持按区参考系则扩展适配器；否则按命名表唯一例外为内部交界面单独命名，不恢复逐面壁面名。",
             );
+        }
+    }
+    // 双区（静止+旋转）必须显式声明内部交界面；缺省时不能靠「例外默认关闭」蒙混过闸。
+    if let Some(setup) = facts.setup() {
+        let zones = setup.pointer("/mesh/zone_cells").and_then(Value::as_object);
+        let two_zone = zones.is_some_and(|zones| {
+            zones.contains_key("fluid_stationary") && zones.contains_key("fluid_rotating")
+        });
+        if two_zone {
+            let names = setup["boundaries"]
+                .as_array()
+                .map(|items| items.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+                .unwrap_or_default();
+            let missing = boundary_names::interface_pairs()
+                .iter()
+                .filter(|(_, _, exception)| *exception)
+                .flat_map(|(stationary, rotating, _)| [*stationary, *rotating])
+                .filter(|name| !names.contains(name))
+                .collect::<Vec<_>>();
+            if !missing.is_empty() {
+                push(
+                    findings, "R2", "R2_INTERFACE_MISSING", Severity::Blocker,
+                    "双区网格缺少内部交界面",
+                    format!("存在 fluid_stationary 与 fluid_rotating 双区，但 boundaries 缺少 {missing:?}；双区必须声明内部交界面，即使例外默认关闭也不能省略。"),
+                    facts.setup_evidence("/boundaries"),
+                    "在网格中标注 interface_rotor_stator_stationary/rotating 并成对声明；V-1 回读前该案例只作待裁定，不进入默认示例。",
+                );
+            }
         }
     }
     // 未验证例外必须由配置显式启用；默认配置里出现例外名只提示，不静默当作通过。

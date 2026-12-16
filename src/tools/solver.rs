@@ -129,6 +129,17 @@ pub(super) fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx, outcome: &mut supe
     if !root.is_dir() {
         bail!("案例目录不存在：{}", root.display());
     }
+    // 分区/合并同样是求解入口：失败后重跑必须有人工申请，额度按阶段计数。
+    // preprocess 只读网格，不进入求解额度；solve 由 workflow_config::prepare 的 solve_gate 统一处理。
+    let quota_stage = match stage {
+        QStage::Partition => Some("partition"),
+        QStage::Recombine => Some("recombine"),
+        _ => None,
+    };
+    if let Some(stage_key) = quota_stage {
+        crate::diagnosis::rerun_gate(&root, stage_key)?;
+        crate::diagnosis::consume(&root);
+    }
     let case_name = match get_str(args, "case") {
         Some(c) => c.trim_end_matches(".case").to_string(),
         None => root

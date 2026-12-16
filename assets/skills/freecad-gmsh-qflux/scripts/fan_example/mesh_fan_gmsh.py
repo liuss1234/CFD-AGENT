@@ -80,8 +80,10 @@ def classify_surfaces(regions, signatures):
         if len(adjacent) == 2:
             if set(adjacent) == {"fluid_rotating", "fluid_stationary_inlet"}:
                 patch = "interface_inlet"
+                patches = ["interface_inlet_stationary", "interface_inlet_rotating"]
             elif set(adjacent) == {"fluid_rotating", "fluid_stationary_outlet"}:
                 patch = "interface_outlet"
+                patches = ["interface_outlet_stationary", "interface_outlet_rotating"]
             else:
                 raise RuntimeError(f"不合理区域接口：{adjacent}")
         elif len(adjacent) == 1:
@@ -100,15 +102,20 @@ def classify_surfaces(regions, signatures):
                 raise RuntimeError(f"原始面被重复匹配：{item}")
             used_signatures.add(index)
             patch = item["patch"]
+            patches = [patch]
             record.update(source_face=item["face"], area_relative_error=area_error,
                           center_distance_mm=distance, duct=bool(item.get("duct")))
         else:
             raise RuntimeError(f"面 {tag} 有 {len(adjacent)} 个相邻体")
-        groups.setdefault(patch, []).append(int(tag))
+        # 交界面两侧分别进入命名表的 *_stationary / *_rotating，避免输出歧义旧名。
+        for name in patches:
+            groups.setdefault(name, []).append(int(tag))
         record["patch"] = patch
+        record["patches"] = patches
         matches.append(record)
     required = {i["patch"] for i in signatures if not i["patch"].startswith("interface_")}
-    required.update(["interface_inlet", "interface_outlet"])
+    required.update(["interface_inlet_stationary", "interface_inlet_rotating",
+                     "interface_outlet_stationary", "interface_outlet_rotating"])
     if set(groups) != required or len(used_signatures) != len(signatures) - 4:
         raise RuntimeError("边界面覆盖不完整")
     return groups, matches

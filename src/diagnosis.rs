@@ -436,6 +436,11 @@ pub fn signature(input: &Input) -> String {
     let mut digest = Sha256::new();
     digest.update(input.stage.as_bytes());
     digest.update([0u8]);
+    if let Some(state) = input.state.as_ref() {
+        let job = state["job_id"].as_str().or_else(|| state["id"].as_str()).unwrap_or("");
+        digest.update(job.as_bytes());
+        digest.update([0u8]);
+    }
     digest.update(tail.as_bytes());
     digest.update([0u8]);
     digest.update(residual.as_bytes());
@@ -469,8 +474,10 @@ pub struct RerunRequest {
     pub requested_at: String,
 }
 
+/// 额度状态也只放应用配置目录：案例内 `00_agent/diagnosis/rerun.json` 一律不读，
+/// 避免模型通过写案例文件清零额度。
 fn state_path(root: &Path) -> PathBuf {
-    dir(root).join("rerun.json")
+    control_dir().join(format!("{}.state.json", case_key(root)))
 }
 
 /// 人工申请目录：放在应用配置目录，不在案例内，模型无法通过 write_file 写入。
@@ -481,13 +488,16 @@ pub(crate) fn control_dir() -> PathBuf {
         .unwrap_or_else(|| std::env::temp_dir().join("qflux-agent-rerun-requests"))
 }
 
-/// 用案例绝对路径哈希做键，同一案例固定对应一份申请，避免多个案例互相覆盖。
-fn request_path(root: &Path) -> PathBuf {
+/// 用案例绝对路径哈希做键，同一案例固定对应一份申请与额度状态，避免多个案例互相覆盖。
+fn case_key(root: &Path) -> String {
     let path = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut digest = Sha256::new();
     digest.update(path.to_string_lossy().as_bytes());
-    let key = format!("{:x}", digest.finalize());
-    control_dir().join(format!("{}.json", &key[..32]))
+    format!("{:x}", digest.finalize())[..32].to_string()
+}
+
+fn request_path(root: &Path) -> PathBuf {
+    control_dir().join(format!("{}.json", case_key(root)))
 }
 
 /// 统一阶段标识：工具名与阶段名归一，重跑额度与诊断落盘使用同一键。
@@ -737,9 +747,13 @@ pub fn tool(args: &Value, ctx: &mut crate::tools::ToolCtx) -> Result<String> {
     let state = crate::solver_job::latest_status(&root);
     let input = Input { stage, log, residuals, state };
     let diagnosis = diagnose(&input);
-    let path = record(&root, &diagnosis, &input)?;
-    let relative = path.strip_prefix(&root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
-    Ok(format!("{}\n- 诊断记录：{relative}", render(&diagnosis)))
+    // 手动诊断只返回结论，不写 rerun 状态：否则换 stage/log 参数即可清零重跑额度。
+    // 自动诊断（工具真实失败）才由 from_failure 落盘并计数。
+    let relative = format!("{}/diagnosis/{}.json", crate::store::DIR_AGENT, diagnosis.id);
+    let value = serde_json::to_value(&diagnosis)?;
+    std::fs::create_dir_all(dir(&root))?;
+    crate::run_store::write_json(&dir(&root).join(format!("{}.json", diagnosis.id)), &value)?;
+    Ok(format!("{}\n- 诊断记录：{relative}（未改变重跑额度）", render(&diagnosis)))
 }
 
 #[cfg(test)]

@@ -405,7 +405,7 @@ mod tests {
         ))
         .expect("case.example.json 必须是合法 JSON");
         config["case_id"] = serde_json::json!("example_fan");
-        config["operating"]["rpm"] = serde_json::json!(180.0);
+        config["operating"]["rpm"] = serde_json::json!(0.0);
         config["operating"]["direction_viewed_from_plus_z"] = serde_json::json!("clockwise");
         config["geometry"]["swept_diameter_m"] = serde_json::json!(1.4);
         config["acceptance"]["blade_full_layer_min_fraction"] = serde_json::json!(0.9);
@@ -424,8 +424,7 @@ mod tests {
                 "mesh_sha256": crate::validation::sha256(&mesh).unwrap(),
                 "cells_total": 50,
                 "zones": {
-                    "fluid_stationary_surfaces_m": {"cells": 30, "boundaries": ["Wall"]},
-                    "fluid_rotating_surfaces_m": {"cells": 20, "boundaries": ["Wall"]}
+                    "fluid_stationary_surfaces_m": {"cells": 50, "boundaries": ["Wall"]}
                 }
             }))
             .unwrap(),
@@ -465,6 +464,34 @@ mod tests {
         assert_eq!(produced["reference_frames"], example["reference_frames"]);
         assert_eq!(produced["interfaces"], example["interfaces"]);
         assert_eq!(produced["naming_version"], example["naming_version"]);
+        // 双区同名 Wall 的旋转案例属 V-1 待裁定：脚本必须拒绝，而不是生成会被预检阻断的默认示例。
+        let two_zone = dir.join("quality-two-zone.json");
+        std::fs::write(
+            &two_zone,
+            serde_json::to_vec(&serde_json::json!({
+                "passed": true,
+                "mesh_sha256": crate::validation::sha256(&mesh).unwrap(),
+                "cells_total": 50,
+                "zones": {
+                    "fluid_stationary_surfaces_m": {"cells": 30, "boundaries": ["Wall"]},
+                    "fluid_rotating_surfaces_m": {"cells": 20, "boundaries": ["Wall"]}
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let rejected = std::process::Command::new(crate::test_python())
+            .arg(script)
+            .arg("--case").arg(&case)
+            .arg("--quality").arg(&two_zone)
+            .arg("--mesh").arg(&mesh)
+            .arg("--target").arg(dir.join("fan.qfx"))
+            .arg("--result-dir").arg(dir.join("result"))
+            .arg("--output").arg(dir.join("setup-two-zone.json"))
+            .output()
+            .unwrap();
+        assert!(!rejected.status.success(), "双区同名 Wall 必须被拒绝");
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains("V-1"), "{}", String::from_utf8_lossy(&rejected.stderr));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

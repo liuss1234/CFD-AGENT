@@ -347,3 +347,23 @@ fn restricted_mode_rejects_inline_interpreter_code() {
         out.content
     );
 }
+
+/// r4：相对路径脚本按 cwd 解析；PowerShell -EncodedCommand 也要还原后识别求解器。
+#[test]
+fn solver_detection_resolves_relative_cwd_and_encoded_powershell() {
+    let dir = std::env::temp_dir().join(format!("qfa-solver-cwd-{}", crate::run_store::unique_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("wrap.py"), "from qfxPyApi import qxcmd\nqxcmd.ICmdRun()\n").unwrap();
+    let (cfg, _wf, _cancel) = ctx_setup();
+    assert!(looks_like_solver_in("python", &["wrap.py".into()], &cfg, Some(&dir)));
+    assert!(!looks_like_solver_in("python", &["wrap.py".into()], &cfg, None));
+    let encoded = "bQBwAGkAZQB4AGUAYwAgAC0AbgAgADQAIABxAGMAbwByAGUAIABjAGEAcwBlAC4AcQBmAHgA";
+    assert!(looks_like_solver_in(
+        "powershell",
+        &["-EncodedCommand".into(), encoded.into()],
+        &cfg,
+        None
+    ));
+    let _ = std::fs::remove_dir_all(dir);
+}
+

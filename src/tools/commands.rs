@@ -228,7 +228,7 @@ pub(super) fn tool_run_command(args: &Value, ctx: &mut ToolCtx) -> Result<String
     };
     guard_live_qflux_command(&program, &parts, cwd.as_deref(), ctx.cfg)?;
     // v0.1.59 S0：run_command 直接起求解器时同样过统一预检闸门，不能靠白名单绕过。
-    if looks_like_solver(&program, &parts, ctx.cfg) {
+    if looks_like_solver_in(&program, &parts, ctx.cfg, cwd.as_deref()) {
         let root = case_root(ctx);
         crate::precheck::solve_gate(&root, ctx.cfg)
             .map_err(|error| anyhow::anyhow!("{error:#}"))?;
@@ -301,6 +301,10 @@ fn script_mentions_solver(path: &Path) -> bool {
 /// 该命令是否会启动求解器：程序名、参数 token、脚本正文或 shell 包裹命中即视为求解入口。
 /// 不依赖脚本位于 `03_project/qflux_runs`，离线/全局模式同样生效。
 pub(super) fn looks_like_solver(program: &str, args: &[String], cfg: &Config) -> bool {
+    looks_like_solver_in(program, args, cfg, None)
+}
+
+pub(super) fn looks_like_solver_in(program: &str, args: &[String], cfg: &Config, cwd: Option<&Path>) -> bool {
     let base = program_basename(program);
     let core = program_basename(&cfg.qflux.qcore);
     let matches_solver = |name: &str| {
@@ -309,6 +313,18 @@ pub(super) fn looks_like_solver(program: &str, args: &[String], cfg: &Config) ->
     };
     if matches_solver(&base) {
         return true;
+    }
+    // PowerShell 的 -EncodedCommand/-enc/-e 用 base64(UTF-16LE) 传命令，需先解码再匹配。
+    if matches!(base.as_str(), "powershell" | "pwsh") {
+        if let Some(decoded) = powershell_encoded(args) {
+            let lowered = decoded.to_ascii_lowercase();
+            if SOLVER_MARKERS.iter().any(|marker| lowered.contains(marker))
+                || (lowered.contains("mpiexec")
+                    && (lowered.contains("qcore") || lowered.contains("qsolver") || lowered.contains("qflux")))
+            {
+                return true;
+            }
+        }
     }
     for argument in args {
         let argument = argument.trim().trim_matches('"');
@@ -331,8 +347,17 @@ pub(super) fn looks_like_solver(program: &str, args: &[String], cfg: &Config) ->
             if matches_solver(&program_basename(token)) {
                 return true;
             }
-            let path = Path::new(token.trim_matches('"'));
-            if script_mentions_solver(path) {
+            let token = token.trim_matches('"');
+            let path = Path::new(token);
+            // 相对路径脚本按实际 cwd 解析，避免只检查进程当前目录漏掉包裹脚本。
+            let resolved = if path.is_absolute() {
+                path.to_path_buf()
+            } else if let Some(cwd) = cwd {
+                cwd.join(path)
+            } else {
+                path.to_path_buf()
+            };
+            if script_mentions_solver(&resolved) {
                 return true;
             }
         }
@@ -343,6 +368,51 @@ pub(super) fn looks_like_solver(program: &str, args: &[String], cfg: &Config) ->
         }
     }
     false
+}
+
+/// 从 PowerShell 编码参数取回 UTF-16LE 命令文本；解不出来时返回 None。
+fn powershell_encoded(args: &[String]) -> Option<String> {
+    let mut iter = args.iter();
+    while let Some(argument) = iter.next() {
+        let flag = argument.trim().to_ascii_lowercase();
+        if matches!(flag.as_str(), "-encodedcommand" | "-enc" | "-e") {
+            let payload = iter.next()?.trim().trim_matches('"');
+            let bytes = base64_decode(payload)?;
+            let units = bytes
+                .chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .collect::<Vec<_>>();
+            return Some(String::from_utf16_lossy(&units));
+        }
+    }
+    None
+}
+
+/// 最小 base64 解码，避免为一条检测引入新依赖；非法字符返回 None。
+fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    let mut output = Vec::new();
+    let mut buffer = 0u32;
+    let mut bits = 0u32;
+    for byte in text.bytes() {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return None,
+        } as u32;
+        buffer = (buffer << 6) | value;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            output.push((buffer >> bits) as u8);
+            buffer &= (1 << bits) - 1;
+        }
+    }
+    Some(output)
 }
 
 /// 危险命令黑名单（防误触破坏系统）

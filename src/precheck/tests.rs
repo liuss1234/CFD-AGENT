@@ -183,17 +183,25 @@ fn yplus_and_conservation_are_substantive_rules() {
     assert!(!report.gate.passed, "y+ 340 与 59% 流量偏差应阻断");
 }
 
-/// 示例的同名跨区 Wall 在 V-1 回读前必须阻断，不能静默判通过。
+/// 默认示例必须是单区静态；跨区 MRF 示例单独标注 V-1 并被阻断。
 #[test]
-fn example_cross_zone_wall_frames_are_blocked_until_v1() {
-    let setup: Value = serde_json::from_str(include_str!(
+fn default_example_is_single_zone_and_mrf_example_is_blocked() {
+    let default: Value = serde_json::from_str(include_str!(
         "../../assets/skills/ceiling-fan-cfd/assets/qflux.setup.example.json"
     ))
     .unwrap();
-    let case = make("example-frames", Some(base_mesh()), Some(setup), Some(4096));
+    let case = make("default-example", Some(base_mesh()), Some(default), Some(4096));
+    let report = run_case(&case);
+    assert!(!codes(&report).contains(&"R2_REFERENCE_FRAME_UNSUPPORTED"), "默认示例不得包含跨区帧：{:?}", codes(&report));
+
+    let mrf: Value = serde_json::from_str(include_str!(
+        "../../assets/skills/ceiling-fan-cfd/assets/qflux.setup.mrf.example.json"
+    ))
+    .unwrap();
+    let case = make("mrf-example", Some(base_mesh()), Some(mrf), Some(4096));
     let report = run_case(&case);
     assert!(codes(&report).contains(&"R2_REFERENCE_FRAME_UNSUPPORTED"), "{:?}", codes(&report));
-    assert!(!report.gate.passed, "未验证的跨区参考系不能判为通过");
+    assert!(!report.gate.passed, "V-1 待裁定的跨区参考系不能判为通过");
 }
 
 /// P2：y+ 与流量证据无法解析时要明确提示；证据指针必须指向实际命中的字段。
