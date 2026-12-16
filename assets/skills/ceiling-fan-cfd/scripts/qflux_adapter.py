@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import traceback
+from fan_case import boundary_frame, boundary_kind, boundary_pairs, boundary_table, canonical_boundary
 
 # 可调参数全部来自显式配置；安装目录可由命令行或环境变量提供。
 CLI=argparse.ArgumentParser(description=__doc__)
@@ -20,6 +21,61 @@ ROOT=Path(ARGS.output_dir).resolve();ROOT.mkdir(parents=True,exist_ok=True)
 CFG=json.loads(Path(ARGS.config).read_text(encoding='utf-8-sig'))
 if CFG['physics'].get('energy',False) or CFG['physics'].get('gravity',False):
     raise ValueError('当前适配器仅支持无重力、等温空气MRF；其他物理需单独适配')
+# 边界口径只来自技能内命名表；旧名在内存中映射并提示，不改写用户文件。
+TABLE = boundary_table()
+VERSION = TABLE['naming_version']
+
+
+def migrate(message):
+    """迁移提示只写stderr，不静默改写配置或网格里的旧称。"""
+    print('MIGRATION: '+message, file=sys.stderr, flush=True)
+
+
+def prepared():
+    """把配置的边界名、交界面对与参考系校正到命名表；旧口径仅只读兼容。"""
+    raw = CFG.get('boundaries') or []
+    if not raw:raise ValueError('配置缺少boundaries：'+str(ARGS.config))
+    names = sorted({canonical_boundary(name) for name in raw})
+    if CFG.get('naming_version') != VERSION:
+        migrate('配置未记录 naming_version=%s（当前为 %r）；只读兼容，请重新生成 setup' % (VERSION, CFG.get('naming_version')))
+    for zone, items in (CFG.get('boundary_zones') or {}).items():
+        for name in items:
+            if canonical_boundary(name) not in names:raise ValueError('boundary_zones 的%s不在boundaries：%s' % (zone, name))
+    declared = CFG.get('interfaces')
+    if declared:
+        pairs = [(canonical_boundary(item['stationary']), canonical_boundary(item['rotating'])) for item in declared]
+    else:
+        pairs = [(a, b) for a, b, _ in boundary_pairs() if a in names and b in names]
+    for stationary, rotating in pairs:
+        if not {stationary, rotating} <= set(names):
+            raise ValueError('交界面必须成对出现：%s / %s' % (stationary, rotating))
+    frames = CFG.get('reference_frames')
+    if frames:
+        frames = [dict(zone=item.get('zone'), frame=int(item['frame']),
+                       boundaries=sorted({canonical_boundary(name) for name in item['boundaries']})) for item in frames]
+    else:
+        legacy = CFG.get('rotating_wall_boundaries') or []
+        if legacy:
+            migrate('旧配置 rotating_wall_boundaries 只读兼容；按命名表视为旋转壁面 Wall_rotating，请改用 reference_frames')
+            rotating = {'Wall_rotating' if boundary_kind(canonical_boundary(name)) == 'wall' else canonical_boundary(name) for name in legacy}
+            names = sorted(set(names) | rotating)
+        else:
+            rotating = {name for name in names if boundary_frame(name) == 1}
+            if not rotating and any('rotating' in zone for zone in CFG['mesh'].get('zone_cells', {})):
+                migrate('未声明旋转壁面参考系；请按命名表把旋转区壁面标为 Wall_rotating 并写入 reference_frames')
+        walls = {name for name in names if boundary_kind(name) == 'wall'}
+        frames = [dict(zone='fluid_stationary', frame=0, boundaries=sorted(walls - rotating)),
+                  dict(zone='fluid_rotating', frame=1, boundaries=sorted(walls & rotating))]
+    for frame in frames:
+        for name in frame['boundaries']:
+            if boundary_kind(name) != 'wall':raise ValueError('参考系只用于壁面名：'+name)
+            if boundary_frame(name) != frame['frame']:
+                raise ValueError('壁面名与参考系冲突：%s 属frame %s，不能放进frame %d' % (name, boundary_frame(name), frame['frame']))
+    return names, pairs, frames
+
+
+EXPECTED, PAIRS, FRAMES = prepared()
+AUTODETECT = [name for name in EXPECTED if boundary_kind(name) in ('inlet', 'outlet')]
 QHOME=Path(ARGS.qflux_home).resolve()
 if not (QHOME/'qfxPyApi').is_dir():raise FileNotFoundError('安装目录缺少qfxPyApi')
 sys.path.insert(0,str(QHOME))
@@ -110,25 +166,29 @@ def configure():
     qxcmd.ICmdSetRegionMaterial('air', air.name)
     KEEP.append(air)
     boundaries = {b.name: b for b in m.boundaryMng}
-    expected = set(CFG['boundaries'])
-    if set(boundaries) != expected:
-        raise RuntimeError('边界列表不同：'+repr(set(boundaries)^expected))
-    for name in boundaries:
-        condition = bc.CBCInterfaceBoundary() if name.startswith('if_rotor_') else bc.CBCWall()
-        if name.startswith('if_rotor_'):
+    if set(boundaries) != set(EXPECTED):
+        raise RuntimeError('边界列表不同：'+repr(set(boundaries)^set(EXPECTED)))
+    # 壁面名按命名表设类型；进出口交由QFLUX自动识别，不在这里造壁面。
+    for name in EXPECTED:
+        kind = boundary_kind(name)
+        if kind in ('inlet', 'outlet'):
+            continue
+        condition = bc.CBCWall() if kind == 'wall' else bc.CBCInterfaceBoundary()
+        if kind == 'interface':
             pri = condition.pri
             pri.mergeable = True
             condition.pri = pri
             KEEP.append(pri)
         qxcmd.ICmdSetBoundaryCondition(name, condition)
         KEEP.append(condition)
-    interface = bc.CBCInterfaceBoundary()
-    pri = interface.pri
-    pri.mergeable = True
-    interface.pri = pri
-    interface.surfaceId = boundaries['if_rotor_rot'].id
-    qxcmd.ICmdSetBoundaryPaired('if_rotor_stat', 'if_rotor_rot', interface)
-    KEEP.extend([interface, pri])
+    for stationary, rotating in PAIRS:
+        interface = bc.CBCInterfaceBoundary()
+        pri = interface.pri
+        pri.mergeable = True
+        interface.pri = pri
+        interface.surfaceId = boundaries[rotating].id
+        qxcmd.ICmdSetBoundaryPaired(stationary, rotating, interface)
+        KEEP.extend([interface, pri])
     motion = dm.txDynMeshRegion.Create(0)
     motion.name = 'rotor_MRF'
     motion.motionType = 0
@@ -149,8 +209,10 @@ def configure():
     coord.unitOrigin = origin
     body.rigidCoordSystem = coord
     qxcmd.ICmdAddRigidBody('air', actual.id, body)
-    qxcmd.ICmdSetBoundaryReferenceFrame(CFG['rotating_wall_boundaries'], 1)
-    qxcmd.ICmdSetBoundaryReferenceFrame(sorted(expected-set(CFG['rotating_wall_boundaries'])-{'if_rotor_stat','if_rotor_rot'}), 0)
+    # 参考系按配置的reference_frames逐条写入；不做逐部件名清单。
+    for frame in FRAMES:
+        if frame['boundaries']:
+            qxcmd.ICmdSetBoundaryReferenceFrame(frame['boundaries'], frame['frame'])
     KEEP.extend([motion, actual, body, rotate, coord, origin])
     operation = m.regionMng[0].operationCondition
     pressure = operation.unitPress
@@ -223,10 +285,11 @@ def configure():
     face = monitor.txMonitorFaceDefine()
     face.postFaceNames = ['customface']
     monitor_face(m,CFG['measurement']['name'],face,monitor.txMonitorFaceMethod.VolumeFlowRate)
-    for name in ['if_rotor_rot','if_rotor_stat']:
-        face = monitor.txMonitorFaceDefine()
-        face.ids = [boundaries[name].id]
-        monitor_face(m,'mass_'+name,face,monitor.txMonitorFaceMethod.MassFlowRate)
+    for stationary, rotating in PAIRS:
+        for name in (stationary, rotating):
+            face = monitor.txMonitorFaceDefine()
+            face.ids = [boundaries[name].id]
+            monitor_face(m,'mass_'+name,face,monitor.txMonitorFaceMethod.MassFlowRate)
     KEEP.extend([circ,geom])
     mpi = solverset.txMPIParallel()
     mpi.flagMPI = True
@@ -266,6 +329,7 @@ def configure():
     qxcmd.ICmdSaveCase(save)
     os.replace(str(staging), str(target))
     print('QFLUX_SETUP_SAVED_NO_SOLVE', target, flush=True)
+    if AUTODETECT:print('QFLUX_BOUNDARY_AUTODETECT', AUTODETECT, flush=True)
 
 
 def readback():
@@ -278,12 +342,17 @@ def readback():
     qxcmd.ICmdExportCaseJson(str(settings_path))
     settings = json.loads(settings_path.read_text(encoding='utf-8'))
     r = settings['region'][0]
+    # 新配置必须记录命名口径；旧配置只读兼容（已在prepared中提示迁移）。
+    if CFG.get('naming_version'):
+        assert CFG['naming_version'] == VERSION, CFG['naming_version']
+    elif CFG.get('boundary_zones'):
+        raise AssertionError('setup缺少naming_version')
     turb = r['solver']['turbModel']['RANS']
     assert turb['type'] == 2 and turb['subType'] == 2 and turb['wallFunction'] == 3, turb
     assert settings['couplingSolver']['mpi']['core'] == CFG['solver']['cores']
     assert sum(z.cellCount for z in m.qxZoneMng) == CFG['mesh']['cells']
     assert {z.name: z.cellCount for z in m.qxZoneMng} == CFG['mesh']['zone_names_cells']
-    assert {b.name for b in m.boundaryMng} == set(CFG['boundaries'])
+    assert {b.name for b in m.boundaryMng} == set(EXPECTED)
     assert r['numericMethod']['linearEquation']['pressure']['nonOrthCorrs'] == 2
     assert r['solver']['time'] == 1 and not r['solver']['energy']
     assert not r['operationCondition']['gravity']['on']
@@ -305,19 +374,28 @@ def readback():
     omega = [v*axisangle['velocity']['const'][0] for v in axisangle['axis']]
     assert abs(omega[2]-CFG['physics']['omega_rad_s'])<1e-10
     assert rigid['coordSystem']['origin']['value'] == CFG['physics']['axis_origin_m']
-    for b in r['bc']:
-        if b['name'].startswith('wall_'):
-            expected_frame = int(b['name'] in CFG['rotating_wall_boundaries'])
-            assert b['type'] == 1 and b['publicData']['momentum']['referenceSystem'] == expected_frame,b['name']
-    pair = settings['interfaceGroup'][0]
-    ids = {b.name:b.id for b in m.boundaryMng}
-    assert set(pair['sideA']+pair['sideB']) == {ids['if_rotor_stat'],ids['if_rotor_rot']}
+    by_name = {item['name']: item for item in r['bc']}
+    frames = {name: frame['frame'] for frame in FRAMES for name in frame['boundaries']}
+    for name in EXPECTED:
+        if boundary_kind(name) != 'wall':
+            continue
+        entry = by_name.get(name)
+        assert entry is not None, name
+        assert entry['type'] == 1, name
+        assert entry['publicData']['momentum']['referenceSystem'] == frames.get(name, boundary_frame(name)), name
+    ids = {b.name: b.id for b in m.boundaryMng}
+    interfaces = []
+    for stationary, rotating in PAIRS:
+        pair = next((item for item in settings['interfaceGroup']
+                     if set(item['sideA'] + item['sideB']) == {ids[stationary], ids[rotating]}), None)
+        assert pair is not None, '内部交界面未在interfaceGroup注册：%s/%s' % (stationary, rotating)
+        interfaces.append(dict(stationary=stationary, rotating=rotating, group=pair))
     assert settings['couplingSolver']['steady']['iters'] == CFG['solver']['max_iterations']
     assert settings['couplingSolver']['steady']['savedIters'] == CFG['solver']['save_interval']
     assert settings['couplingSolver']['save']['path'] == CFG['qflux_run']
     monitor_names = {item['name'] for item in settings['monitor']}
     assert CFG['measurement']['name'] in monitor_names, monitor_names
-    assert {'mass_if_rotor_rot','mass_if_rotor_stat'} <= monitor_names, monitor_names
+    assert {'mass_'+name for pair in PAIRS for name in pair} <= monitor_names, monitor_names
     face_monitor = next(item for item in settings['monitor'] if item['name'] == CFG['measurement']['name'])
     assert face_monitor['type'] == int(monitor.txMonitorType.Face) and face_monitor['on'] == 1
     native_monitor = next(item for item in m.monitorMng if item.name == CFG['measurement']['name'])
@@ -328,15 +406,17 @@ def readback():
     if CFG['solver'].get('run_full_iterations',False):
         assert all(not criterion[key]['on'] for key in ['continuity','momentum','turbulence'])
     for b in m.boundaryMng:
-        if b.name.startswith('if_rotor_'):
+        if boundary_kind(b.name) == 'interface':
             assert b.bCondition.isPaired() and b.bCondition.pri.mergeable, b.name
     report = {'passed': True, 'independent_readback': True, 'setup_only': True, 'solved': False,
+              'naming_version': CFG.get('naming_version') or VERSION,
               'qfx_sha256':digest(CFG['files']['QFlux']), 'source_mesh_sha256':digest(CFG['mesh']['source_cgns']),
               'turbulence_RANS': turb, 'cells_total':sum(z.cellCount for z in m.qxZoneMng),
               'material_name':actual_material['name'],'omega_vector_rad_s':omega,
               'mrf_origin_m':rigid['coordSystem']['origin']['value'],
               'initial_values':explicit['publicData'],'save':settings['couplingSolver']['save'],
-              'numericMethod':r['numericMethod'],'interface':pair,
+              'numericMethod':r['numericMethod'],'interfaces':interfaces,'reference_frames':FRAMES,
+              'auto_detected_boundaries':AUTODETECT,
               'zones':[{'name':z.name,'cells':z.cellCount,'nodes':z.pointCount,'bbox':list(z.aabb)} for z in m.qxZoneMng],
               'boundaries':[{'name':b.name,'type':type(b.bCondition).__name__} for b in m.boundaryMng]}
     (ROOT/'qflux_readback.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
