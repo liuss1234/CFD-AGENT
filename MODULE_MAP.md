@@ -10,7 +10,7 @@
 | 指标 | 数值 |
 |---|---|
 | Rust 源文件 | 98 个（含测试文件） |
-| 非空代码行 | 44,175 |
+| 非空代码行 | 44,270 |
 | 顶层模块 | 37 个（main.rs 声明） |
 | 对外工具 | 24 个（`tools::defs()`；`qflux_job` 7 个动作） |
 | 界面视图 | 4 个（Chat / History / Results / Settings） |
@@ -106,10 +106,10 @@
 | `tools/common.rs` + `common/paths.rs` | 268 + 167 | `ToolCtx`、案例根目录与越界校验 |
 | `tools/outcome.rs` | 181 | `ToolOutcome` 结构化结果与 JSON 落盘 |
 | `workflow.rs` | 226 | 四阶段状态机 `Workflow`、步骤记录、失败记录 |
-| `workflow_config.rs` + `post.rs` | 555 + 173 | 声明式阶段配置、前置条件、glob 越界校验、阶段推进与回退 |
+| `workflow_config.rs` + `post.rs` | 563 + 173 | 声明式阶段配置、前置条件、glob 越界校验、阶段推进与回退 |
 | `progress.rs` | 245 | 依据命令/工具特征推断阶段 |
 | `run_store.rs` | 131 | run 目录、唯一 ID、当前 run 检索 |
-| `solver_job.rs` | 1,614 | 离线 QSolver 任务：提交、状态派生、监控、校验、中止 `stop`、异常处置 `inspect` / `resolve_failed` |
+| `solver_job.rs` | 1,651 | 离线 QSolver 任务：提交、状态派生、监控、校验、中止 `stop`、异常处置 `inspect` / `resolve_failed` |
 | `pdf.rs` | 1,177 | PDF 文本层抽取、页标记、失败分级、SHA256 缓存与 `read_pdf` 工具 |
 
 ### 3.4 宿主与外部程序
@@ -133,8 +133,9 @@
 | `atomic_file.rs` | 49 | 原子写：同目录临时文件 + 替换；不保留 `.bak`（状态备份由运行目录自行管理） |
 | `diagnostics.rs` | 174 | 运行环境诊断汇总（工具探测、路径与版本） |
 | `boundary_names.rs` | 463 | v0.1.59 边界面命名表（编译期内嵌 JSON、旧名迁移与审计） |
-| `precheck.rs` | 1,308 | 求解前预检：8 类规则、三级结论、豁免留痕与阶段闸门 |
-| `precheck/tests.rs` | 214 | 预检召回/误报回归（20 缺陷 + 10 正常样本） |
+| `precheck.rs` | 1,330 | 求解前预检：8 类规则、三级结论、豁免留痕与阶段闸门 |
+| `precheck/samples.rs` | 232 | 预检与 Bench 共用的 20 个缺陷、10 个正常与 20 个诊断样本构造器 |
+| `precheck/tests.rs` | 231 | 预检召回/误报回归（20 缺陷 + 10 正常样本） |
 | `diagnosis.rs` | 717 | 失败诊断：模式库 + 残差趋势、top-3 候选与重跑额度 |
 | `diagnosis/tests.rs` | 237 | 诊断 top-3 命中率与重跑额度回归 |
 | `repro.rs` | 347 | 复现卡：确定性字段哈希、输入/环境/阶段快照 |
