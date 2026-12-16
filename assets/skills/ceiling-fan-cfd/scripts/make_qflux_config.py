@@ -23,12 +23,13 @@ def make(case, quality, mesh, target, result_dir, output):
     """路径显式指定；源网格哈希匹配验收记录后才生成设置。"""
     cfg=read_json(Path(case)/CONFIG_REL);derived=validate_config(cfg);q=read_json(quality)
     if not q.get('passed') or digest(mesh)!=q.get('mesh_sha256'):raise ValueError('网格验收记录或哈希不符')
-    if len(q['zones'])!=2 or sum(r['cells'] for r in q['zones'].values())!=q['cells_total']:raise ValueError('双区网格单元统计不一致')
+    if len(q['zones']) not in (1,2) or sum(r['cells'] for r in q['zones'].values())!=q['cells_total']:raise ValueError('网格区数或单元统计不一致（只支持单区静态或双区）')
     semantic={};zones={}
     for name,row in q['zones'].items():
         kind=zone_key(name)
         if kind is None or kind in semantic:raise ValueError('网格区语义不唯一')
         semantic[kind]=row['cells'];zones[kind]=named(row)
+    if len(semantic)==2 and set(semantic)!={'fluid_stationary','fluid_rotating'}:raise ValueError('双区网格必须同时包含 fluid_stationary 与 fluid_rotating')
     boundaries=sorted({n for names in zones.values() for n in names})
     # 未验证例外默认关闭：网格里出现例外名时必须由配置显式启用，否则拒绝生成设置。
     enabled=enabled_exceptions(cfg)
@@ -53,6 +54,12 @@ def make(case, quality, mesh, target, result_dir, output):
     out['reference_frames']=[dict(zone=zone,boundaries=[n for n in names if boundary_kind(n)=='wall'],
         frame=1 if 'rotating' in zone else 0)
         for zone,names in ((zone,zones.get(zone,[])) for zone in ('fluid_stationary','fluid_rotating')) if any(boundary_kind(n)=='wall' for n in names)]
+    name_frames={}
+    for frame in out['reference_frames']:
+        for name in frame['boundaries']:name_frames.setdefault(name,set()).add(frame['frame'])
+    conflicts=sorted(n for n,v in name_frames.items() if len(v)>1)
+    if conflicts:
+        raise ValueError('同名壁面跨区参考系（%s）无法按 QFLUX 名称接口表达，V-1 待真机回读；已拒绝生成。默认示例只提供单区静态，请等待按区参考系接口或唯一例外扩展' % ', '.join(conflicts))
     specs={s['name']:s for s in boundary_table()['names']}
     out['interfaces']=[dict(stationary=a,rotating=b,kind=specs[a].get('side'),
         exception='exception' in specs[a],requires_v1_readback='exception' in specs[a]) for a,b in pairs]

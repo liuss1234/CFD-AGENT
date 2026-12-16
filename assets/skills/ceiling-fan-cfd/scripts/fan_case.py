@@ -113,9 +113,15 @@ def validate_config(cfg):
     """核对工况并推导角速度、检测面及首层理论厚度。"""
     if cfg.get('schema_version') != 1:raise ValueError('不支持的配置版本')
     if cfg['units']['cad'] not in ('mm', 'm') or cfg['units']['mesh'] != 'm':raise ValueError('需显式CAD单位及m制网格')
-    rpm = positive(cfg['operating']['rpm'], 'rpm')
+    raw_rpm = cfg['operating']['rpm']
+    if isinstance(raw_rpm, bool) or not isinstance(raw_rpm, (int, float)) or not math.isfinite(raw_rpm) or raw_rpm < 0:
+        raise ValueError('rpm必须为有限非负数（0 表示单区静态示例）')
+    rpm = float(raw_rpm)
     direction = cfg['operating']['direction_viewed_from_plus_z']
-    if direction not in ('clockwise', 'counterclockwise'):raise ValueError('需明确从+Z看的转向')
+    if rpm == 0:
+        direction = 'clockwise'
+    elif direction not in ('clockwise', 'counterclockwise'):
+        raise ValueError('需明确从+Z看的转向')
     diameter = positive(cfg['geometry']['swept_diameter_m'], 'swept_diameter_m')
     room = cfg['room'];outer = positive(room['outer_width_m'], 'outer_width_m')
     inner = positive(room['inner_width_m'], 'inner_width_m');height = positive(room['height_m'], 'height_m')
