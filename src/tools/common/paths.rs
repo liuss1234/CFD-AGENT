@@ -95,6 +95,18 @@ pub(crate) fn resolve_write_path(ctx: &ToolCtx, p: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// 解析案例内路径并强制包含关系：用于必须留在案例内的控制输入（如扫描基准设置）。
+pub(crate) fn resolve_case_path(root: &Path, p: &str) -> Result<PathBuf> {
+    let raw = PathBuf::from(p);
+    let joined = if raw.is_absolute() { raw } else { root.join(raw) };
+    let norm = real_path(&joined);
+    let base = real_path(root);
+    if !norm.starts_with(&base) {
+        bail!("路径越界：只允许案例目录内文件：{}", norm.display());
+    }
+    Ok(norm)
+}
+
 /// 解析真实路径：存在的路径直接规范化（解开符号链接/junction），
 /// 不存在的路径则规范化最近的已存在父目录后再拼接剩余部分。
 pub(crate) fn real_path(p: &Path) -> PathBuf {

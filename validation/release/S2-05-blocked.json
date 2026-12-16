@@ -2,7 +2,7 @@
   "id": "S2-05",
   "title": "真实链路 Bench / CI 许可证",
   "status": "BLOCKED",
-  "owner": "测试 / 产品（许可证与 CI 环境责任人待指派）",
+  "owner": "测试组（许可证与 CI 环境执行）；产品负责人升级复核",
   "reason": "本机与 CI 均无 QFLUX 测试许可证，无法执行 12 条真实层 Bench；按范围定稿只允许记录 BLOCKED，不得写成 PASS。",
   "evidence": [
     "validation/bench/out/bench-latest.json 中 12 条 real:* 均为 not_run，reason 明确为缺少许可证/真实环境",

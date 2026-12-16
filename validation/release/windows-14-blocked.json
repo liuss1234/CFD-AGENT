@@ -2,7 +2,7 @@
   "id": "PLATFORM-WINDOWS-14",
   "title": "Windows 14 条平台专属用例",
   "status": "BLOCKED",
-  "owner": "测试（Windows 真机责任人待指派）",
+  "owner": "测试组（Windows x64 真机执行）；产品负责人升级复核",
   "reason": "本版在 Linux 容器内完成构建与回归，无 Windows x64 真机；平台专属用例无法执行。",
   "evidence": [
     "测试验收清单要求 Windows 14 条平台专属用例真机 PASS 或 BLOCKED",
