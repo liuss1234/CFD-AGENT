@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "kind": "material",
+  "id": "material-air-298k",
+  "version": "v0.1.60.1",
+  "source": "builtin",
+  "scope": "298.15 K、常压空气",
+  "summary": "密度约 1.184 kg/m³、粘度约 1.849e-5 Pa·s，温度 298.15 K。",
+  "checks": [
+    {"pointer": "/physics/density_kg_m3", "op": "range", "min": 1.0, "max": 1.4, "severity": "warning", "title": "密度偏离空气标准值", "suggestion": "常温空气取 1.184 kg/m³，或改用材料模板。"},
+    {"pointer": "/physics/viscosity_Pa_s", "op": "max", "value": 0.0001, "severity": "warning", "title": "粘度过高", "suggestion": "常温空气粘度约 1.849e-5 Pa·s。"},
+    {"pointer": "/physics/temperature_K", "op": "range", "min": 280, "max": 320, "severity": "warning", "title": "温度超出模板范围", "suggestion": "非等温案例请导入企业材料标准。"}
+  ]
+}

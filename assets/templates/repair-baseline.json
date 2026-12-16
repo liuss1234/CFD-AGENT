@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "kind": "repair",
+  "id": "repair-baseline",
+  "version": "v0.1.60.1",
+  "source": "builtin",
+  "scope": "常见几何/网格修复策略",
+  "summary": "修复规则不得为空，单次自动重试不超过 3 次。",
+  "checks": [
+    {"pointer": "/repair/rules", "op": "exists", "severity": "warning", "title": "未记录修复规则", "suggestion": "在 setup.repair.rules 记录采用的修复策略。"},
+    {"pointer": "/repair/max_retries", "op": "max", "value": 3, "severity": "warning", "title": "自动重试次数过多", "suggestion": "单次修复自动重试不超过 3 次，失败后转人工。"}
+  ]
+}

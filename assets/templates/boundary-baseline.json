@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "kind": "boundary",
+  "id": "boundary-baseline",
+  "version": "v0.1.60.1",
+  "source": "builtin",
+  "scope": "风扇/风道类单出口案例",
+  "summary": "边界必须包含入口 inlet、出口 outlet 与统一壁面 Wall；旧名只读兼容。",
+  "checks": [
+    {"pointer": "/boundaries", "op": "contains", "value": "inlet", "severity": "warning", "title": "缺少入口边界", "suggestion": "按命名表补充 inlet。"},
+    {"pointer": "/boundaries", "op": "contains", "value": "outlet", "severity": "warning", "title": "缺少出口边界", "suggestion": "按命名表补充 outlet。"},
+    {"pointer": "/boundaries", "op": "contains", "value": "Wall", "severity": "warning", "title": "缺少统一壁面", "suggestion": "按命名表使用 Wall。"}
+  ]
+}
