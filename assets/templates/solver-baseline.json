@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "kind": "solver",
+  "id": "solver-baseline",
+  "version": "v0.1.60.1",
+  "source": "builtin",
+  "scope": "单区/双区稳态 MRF 默认设置",
+  "summary": "核数不少于 1，最大残差阈值不高于 1e-4，最大迭代次数不少于 100。",
+  "checks": [
+    {"pointer": "/solver/cores", "op": "min", "value": 1, "severity": "warning", "title": "核数低于模板下限", "suggestion": "按许可证与机器核数设置 solver.cores。"},
+    {"pointer": "/solver/max_residual", "op": "max", "value": 0.0001, "severity": "warning", "title": "残差阈值高于模板", "suggestion": "稳态案例建议 max_residual ≤ 1e-4。"},
+    {"pointer": "/solver/max_iterations", "op": "min", "value": 100, "severity": "warning", "title": "迭代上限过低", "suggestion": "至少保留 100 次迭代，避免未收敛即停止。"}
+  ]
+}
