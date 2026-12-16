@@ -728,6 +728,7 @@
     "search_kb",
     "read_kb",
     "read_pdf",
-    "qflux_precheck"
+    "qflux_precheck",
+    "qflux_diagnose"
   ]
 }
