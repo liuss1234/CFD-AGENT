@@ -217,17 +217,27 @@ def main():
             shape.check(True)
 
         progress(6, "识别入口、出口、静止壁、转动壁和配对接口")
+        # 命名按 references/boundary-names.json 的 v0.1.59 表：壁面只按参考系区分，
+        # Wall = 该区内所有绝对静止壁，Wall_rotating = 旋转参考系内的壁面（转子接触面），不再按部件或逐面命名。
         patches = {}
         face_map = {}
-        def assign(name, region_name, face_index, face):
+        def assign(name, region_name, face_index, face, duct=False):
             patches.setdefault(name, []).append(face)
-            face_map.setdefault(name, {"region": region_name, "faces": [], "area_mm2": 0.0})
-            face_map[name]["faces"].append("Face%d" % face_index)
-            face_map[name]["area_mm2"] += face.Area
+            entry = face_map.setdefault(name, {"regions": [], "faces": [], "faces_by_region": {}, "area_mm2": 0.0})
+            if region_name not in entry["regions"]:
+                entry["regions"].append(region_name)
+            face_name = "Face%d" % face_index
+            entry["faces"].append(face_name)
+            entry["faces_by_region"].setdefault(region_name, []).append(face_name)
+            entry["area_mm2"] += face.Area
+            if duct:
+                # 仅记录几何细节，供网格脚本保持原有加密范围；不作为边界名。
+                entry.setdefault("duct_faces", []).append(face_name)
 
         for region_name, shape in fluids.items():
             for face_index, face in enumerate(shape.Faces, 1):
                 patch = None
+                duct_face = False
                 if planar_at(face, inlet_z):
                     patch = "inlet"
                 elif planar_at(face, outlet_z):
@@ -237,18 +247,23 @@ def main():
                 elif planar_at(face, rotor_lower):
                     patch = "interface_outlet_rotating" if region_name == "fluid_rotating" else "interface_outlet_stationary"
                 elif is_duct_face(face, bore_radius):
-                    patch = "wall_duct_" + region_name.replace("fluid_", "")
+                    patch, duct_face = "Wall", True
                 else:
                     rotor_contact = face.common(rotor).Area
                     stator_contact = face.common(stator).Area
                     threshold = face.Area*(1-AREA_REL_TOLERANCE)
                     if rotor_contact >= threshold:
-                        patch = "wall_rotor_" + region_name.replace("fluid_", "")
+                        patch = "Wall_rotating"
                     elif stator_contact >= threshold:
-                        patch = "wall_stator_" + region_name.replace("fluid_", "")
+                        patch = "Wall"
                     else:
                         raise RuntimeError("无法归类的边界面：%s Face%d，面积 %.9g，转子/定子接触 %.9g / %.9g" % (region_name, face_index, face.Area, rotor_contact, stator_contact))
-                assign(patch, region_name, face_index, face)
+                assign(patch, region_name, face_index, face, duct_face)
+
+        # 同名边界可能跨多个区域收集面：单区域保留 region 字符串，多区域只给 regions 列表。
+        for entry in face_map.values():
+            if len(entry["regions"]) == 1:
+                entry["region"] = entry["regions"][0]
 
         interface_checks = []
         for side in ("inlet", "outlet"):
@@ -293,7 +308,7 @@ def main():
         for name, faces in patches.items():
             obj = feature(name, Part.makeCompound(faces), boundary_group)
             obj.addProperty("App::PropertyString", "AdjacentRegion", "CFD")
-            obj.AdjacentRegion = face_map[name]["region"]
+            obj.AdjacentRegion = "/".join(face_map[name]["regions"])
             obj.addProperty("App::PropertyStringList", "RegionFaces", "CFD")
             obj.RegionFaces = face_map[name]["faces"]
             boundary_objects.append(obj)
@@ -347,7 +362,7 @@ def main():
             "notes": [
                 "采用圆管内流模型；延长段长度是初始几何假设，需要后续检查边界距离敏感性。",
                 "旋转区延伸至圆管内壁，避免人为制造狭窄静止环隙；该区圆管壁必须设置为绝对静止壁。",
-                "电机壳有少量同轴表面位于旋转流体区；wall_stator_rotating 必须设置绝对静止，不能随转子旋转。",
+                "电机壳有少量同轴表面位于旋转流体区；这些静止面统一命名 Wall，必须设置绝对静止，不能随转子旋转。",
                 "接口为几何重合的两侧独立面；导入网格器后需共享拓扑，或配置非共形配对接口。",
                 "Face 编号对应本 FCStd 文件；STEP 导入器可能重排编号，请结合 boundary_patches.step 的命名面核对。",
                 "仅完成几何准备与 CAD 检查；尚未生成体网格，也未设置转速、流量、湍流模型或求解器。",
@@ -399,12 +414,13 @@ def write_readme(output, report):
         lines.append("| %s | %s | %.6f | 是 |" % (name, "旋转" if name == "fluid_rotating" else "静止", info["volume_mm3"]))
     lines += ["", "## 边界与接口", "", "| 名称 | 相邻流体区 | 面积 mm² |", "|---|---|---:|"]
     for name, info in report["boundary_patches"].items():
-        lines.append("| %s | %s | %.6f |" % (name, info["region"], info["area_mm2"]))
+        lines.append("| %s | %s | %.6f |" % (name, "/".join(info["regions"]), info["area_mm2"]))
     lines += [
         "", "- inlet/outlet 的具体边界类型由后续工况决定；当前仅作几何命名。",
         "- interface_inlet_rotating ↔ interface_inlet_stationary 配对；interface_outlet_rotating ↔ interface_outlet_stationary 配对。",
-        "- wall_rotor_rotating 是转子壁，在 MRF 中相对旋转区静止。",
-        "- 所有 wall_duct_* 和 wall_stator_* 均为绝对静止壁；尤其不能将 wall_duct_rotating 或 wall_stator_rotating 设成随旋转区运动。", "",
+        "- Wall_rotating 是旋转参考系内的壁面（转子接触面），在 MRF 中相对旋转区静止。",
+        "- Wall 是同区内所有绝对静止壁的统一名称；尤其是旋转区内的管壁和电机壳仍为 Wall，不能设成随旋转区运动。",
+        "- 命名策略版本为 v0.1.59：Wall / Wall_rotating 按参考系划分，不按部件或逐面划分。", "",
         "## 几何验收", "",
         "- 三个流体区均通过有效性、封闭壳体、单一连通实体及 OCC 布尔检查。",
         "- 区域体积和误差：%.9g mm³；允许的数值公差：%.9g mm³。" % (v["volume_sum_error_mm3"], v["volume_tolerance_mm3"]),
