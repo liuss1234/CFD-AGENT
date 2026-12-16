@@ -6,6 +6,17 @@ import json
 import sys
 from pathlib import Path
 from fan_case import CONFIG_REL,SKILL,read_json,write_json,validate_config,digest
+from fan_case import boundary_frame,boundary_kind,boundary_pairs,boundary_table,canonical_boundary
+
+
+def zone_key(name):
+    """质量报告里的区名带后缀，这里只取静止/旋转语义。"""
+    return 'fluid_rotating' if 'rotating' in name else 'fluid_stationary' if 'stationary' in name else None
+
+
+def named(row):
+    """质量报告可能仍是旧名：映射到命名表名称并提示迁移，未知名直接报错。"""
+    return sorted({canonical_boundary(name) for name in row['boundaries']})
 
 
 def make(case, quality, mesh, target, result_dir, output):
@@ -13,20 +24,33 @@ def make(case, quality, mesh, target, result_dir, output):
     cfg=read_json(Path(case)/CONFIG_REL);derived=validate_config(cfg);q=read_json(quality)
     if not q.get('passed') or digest(mesh)!=q.get('mesh_sha256'):raise ValueError('网格验收记录或哈希不符')
     if len(q['zones'])!=2 or sum(r['cells'] for r in q['zones'].values())!=q['cells_total']:raise ValueError('双区网格单元统计不一致')
-    semantic={}
+    semantic={};zones={}
     for name,row in q['zones'].items():
-        kind='fluid_rotating' if 'rotating' in name else 'fluid_stationary' if 'stationary' in name else None
+        kind=zone_key(name)
         if kind is None or kind in semantic:raise ValueError('网格区语义不唯一')
-        semantic[kind]=row['cells']
+        semantic[kind]=row['cells'];zones[kind]=named(row)
+    boundaries=sorted({n for names in zones.values() for n in names})
+    for a,b,_ in boundary_pairs():
+        if (a in boundaries)!=(b in boundaries):raise ValueError('交界面必须成对出现：%s / %s'%(a,b))
+    pairs=[(a,b) for a,b,_ in boundary_pairs() if {a,b}<=set(boundaries)]
     out=copy.deepcopy(read_json(SKILL/'assets/qflux.setup.example.json'))
     out.update(model=cfg['case_id'],rpm=cfg['operating']['rpm'],qflux_run=str(Path(result_dir).resolve()))
+    out['naming_version']=boundary_table()['naming_version']
     out['mesh']=dict(source_cgns=str(Path(mesh).resolve()),sha256=digest(mesh),cells=q['cells_total'],
         zone_cells=semantic,zone_names_cells={n:r['cells'] for n,r in q['zones'].items()})
     out['files']['QFlux']=str(Path(target).resolve())
     out['names']=dict(QFlux=Path(target).stem,rotor='rotor_%grpm'%cfg['operating']['rpm'])
     out['physics'].update(omega_rad_s=derived['omega_vector_rad_s'][2],axis_origin_m=cfg['operating']['axis_origin_m'],
         temperature_K=cfg['fluid']['temperature_K'],density_kg_m3=cfg['fluid']['density_kg_m3'],viscosity_Pa_s=cfg['fluid']['viscosity_Pa_s'])
-    out['boundaries']=sorted({n for r in q['zones'].values() for n in r['boundaries']})
+    out['boundaries']=boundaries
+    out['boundary_zones']=zones
+    # 参考系按命名表声明的frame分组，不写逐部件壁面名清单。
+    out['reference_frames']=[dict(zone=zone,boundaries=[n for n in names if boundary_kind(n)=='wall' and boundary_frame(n)==frame],frame=frame)
+        for zone,names in zones.items() for frame in (0,1)
+        if any(boundary_kind(n)=='wall' and boundary_frame(n)==frame for n in names)]
+    specs={s['name']:s for s in boundary_table()['names']}
+    out['interfaces']=[dict(stationary=a,rotating=b,kind=specs[a].get('side'),
+        exception='exception' in specs[a],requires_v1_readback='exception' in specs[a]) for a,b in pairs]
     out['solver'].update(cores=cfg['solver']['cores'],max_iterations=cfg['solver']['iterations'],save_interval=cfg['solver']['save_interval'],run_full_iterations=cfg['solver'].get('run_full_iterations',False))
     out['measurement'].update(name='measurement_signed_volume_flux',
         height_above_floor_m=cfg['measurement']['height_above_floor_m'],diameter_offset_m=cfg['measurement']['diameter_offset_m'],
