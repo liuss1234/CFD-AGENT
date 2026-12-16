@@ -13,6 +13,7 @@ from fan_case import SKILL,CONFIG_REL,TOP_DIRS,initialize,read_json,write_json,v
 from analyze_history import analyze
 from render_star_macro import render
 from make_qflux_config import make
+from gmsh_surfaces import groups_for
 from fan_case import digest
 
 
@@ -133,6 +134,20 @@ class WorkflowTest(unittest.TestCase):
         with self.assertRaises(ValueError) as caught:
             make(self.case,quality,mesh,self.root/'exception.qfx',self.root/'exception_result',self.root/'exception_setup.json')
         self.assertIn('未启用例外',str(caught.exception))
+
+    def test_gmsh_surface_groups_match_example_and_exception_switch(self):
+        """表面分组与示例对账：默认只有 Wall；启用例外后才要求内部交界面成对出现。"""
+        labels={1:'Wall',2:'Wall'}
+        groups=groups_for('fluid_stationary',labels,self.cfg)
+        self.assertEqual(sorted(groups),['Wall'])
+        example=read_json(SKILL/'assets/qflux.setup.example.json')
+        self.assertEqual(sorted(groups),example['boundaries'])
+        enabled=copy.deepcopy(self.cfg);enabled['exceptions']={'internal_interface':True}
+        with self.assertRaises(ValueError):
+            groups_for('fluid_stationary',labels,enabled)
+        labels.update({3:'interface_rotor_stator_stationary',4:'interface_rotor_stator_rotating'})
+        groups=groups_for('fluid_stationary',labels,enabled)
+        self.assertIn('interface_rotor_stator_stationary',groups)
 
     def test_legacy_quality_report_migrates_to_naming_table(self):
         """旧名质量报告只读兼容：产物只写命名表名称，并给出迁移提示。"""

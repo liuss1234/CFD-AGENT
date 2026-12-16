@@ -283,8 +283,23 @@ fn exec_root(ctx: &ToolCtx) -> PathBuf {
     }
 }
 
-/// 该命令是否会启动求解器：程序名命中配置的求解器/QSolver，或参数里带求解器，
-/// 或用解释器执行 `03_project/qflux_runs` 下的脚本。命中即视为求解入口。
+/// 求解器/求解脚本特征：解释器、shell 包裹、离线与全局目录都按同一组标记识别。
+const SOLVER_MARKERS: &[&str] = &[
+    "qfxpyapi", "icmdrun", "icmdopencase", "qsolver", "qcore", "tf-qflux", "qflux_solver",
+];
+
+fn script_mentions_solver(path: &Path) -> bool {
+    let Ok(meta) = path.metadata() else { return false };
+    if !meta.is_file() || meta.len() > 512 * 1024 {
+        return false;
+    }
+    let Ok(bytes) = std::fs::read(path) else { return false };
+    let text = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
+    SOLVER_MARKERS.iter().any(|marker| text.contains(marker))
+}
+
+/// 该命令是否会启动求解器：程序名、参数 token、脚本正文或 shell 包裹命中即视为求解入口。
+/// 不依赖脚本位于 `03_project/qflux_runs`，离线/全局模式同样生效。
 pub(super) fn looks_like_solver(program: &str, args: &[String], cfg: &Config) -> bool {
     let base = program_basename(program);
     let core = program_basename(&cfg.qflux.qcore);
@@ -295,14 +310,39 @@ pub(super) fn looks_like_solver(program: &str, args: &[String], cfg: &Config) ->
     if matches_solver(&base) {
         return true;
     }
-    args.iter().any(|argument| {
+    for argument in args {
         let argument = argument.trim().trim_matches('"');
-        if matches_solver(&program_basename(argument)) {
+        let lowered = argument.to_ascii_lowercase();
+        // shell/python -c 等内联命令：直接看命令行文本。
+        if SOLVER_MARKERS.iter().any(|marker| lowered.contains(marker)) {
             return true;
         }
+        if lowered.contains("mpiexec")
+            && (lowered.contains("qcore") || lowered.contains("qsolver") || lowered.contains("qflux"))
+        {
+            return true;
+        }
+        for token in argument.split(|c: char| {
+            c.is_whitespace() || matches!(c, '"' | '\'' | ';' | '|' | '&' | '(' | ')' | '<' | '>')
+        }) {
+            if token.is_empty() {
+                continue;
+            }
+            if matches_solver(&program_basename(token)) {
+                return true;
+            }
+            let path = Path::new(token.trim_matches('"'));
+            if script_mentions_solver(path) {
+                return true;
+            }
+        }
+        // 兼容旧路径约定：qflux_runs 下的 Python 脚本一律视为求解入口。
         let normalized = argument.replace('\\', "/").to_ascii_lowercase();
-        normalized.contains("03_project/qflux_runs") && normalized.ends_with(".py")
-    })
+        if normalized.contains("03_project/qflux_runs") && normalized.ends_with(".py") {
+            return true;
+        }
+    }
+    false
 }
 
 /// 危险命令黑名单（防误触破坏系统）

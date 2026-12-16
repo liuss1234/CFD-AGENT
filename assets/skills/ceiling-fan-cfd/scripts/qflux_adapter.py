@@ -82,6 +82,13 @@ def prepared():
                 raise ValueError('参考系只用于壁面名：' + name)
             if zones.get(frame['zone']) is not None and name not in zones[frame['zone']]:
                 raise ValueError('%s 不属于 %s 的 boundary_zones' % (name, frame['zone']))
+    name_frames = {}
+    for frame in frames:
+        for name in frame['boundaries']:
+            name_frames.setdefault(name, set()).add(frame['frame'])
+    conflicts = sorted(name for name, values in name_frames.items() if len(values) > 1)
+    if conflicts:
+        raise ValueError('同名壁面跨区参考系无法按名称表达（%s）：QFLUX 的 ICmdSetBoundaryReferenceFrame 只接受边界名，同一 Wall 不能同时设为静止与旋转；V-1 待真机回读，已拒绝生成设置。请按区参考系接口或命名表唯一例外扩展后再继续' % ', '.join(conflicts))
     return names, pairs, frames
 
 
@@ -220,16 +227,13 @@ def configure():
     coord.unitOrigin = origin
     body.rigidCoordSystem = coord
     qxcmd.ICmdAddRigidBody('air', actual.id, body)
-    # 参考系按网格区声明；同名壁面跨区时，按名称设置参考系的接口无法表达，只记录不猜测。
+    # 参考系按网格区声明；prepared 已拒绝同名跨区壁面，这里所有名称都只有唯一参考系。
     name_frames = {}
     for frame in FRAMES:
         for name in frame['boundaries']:
             name_frames.setdefault(name, set()).add(frame['frame'])
     for name, values in sorted(name_frames.items()):
-        if len(values) == 1:
-            qxcmd.ICmdSetBoundaryReferenceFrame([name], next(iter(values)))
-        else:
-            migrate('壁面 %s 同时出现在静止区与旋转区，按名称设置参考系的接口无法区分；已跳过，需 V-1 真机回读确认按区生效' % name)
+        qxcmd.ICmdSetBoundaryReferenceFrame([name], next(iter(values)))
     KEEP.extend([motion, actual, body, rotate, coord, origin])
     operation = m.regionMng[0].operationCondition
     pressure = operation.unitPress
@@ -392,16 +396,13 @@ def readback():
     assert abs(omega[2]-CFG['physics']['omega_rad_s'])<1e-10
     assert rigid['coordSystem']['origin']['value'] == CFG['physics']['axis_origin_m']
     by_name = {item['name']: item for item in r['bc']}
-    # 只有唯一参考系的壁面名才能按名称回读核对；跨区同名壁面（Wall）交给 V-1 真机回读。
-    unique_frames = {name: next(iter(values)) for name, values in name_frames.items() if len(values) == 1}
     for name in EXPECTED:
         if boundary_kind(name) != 'wall':
             continue
         entry = by_name.get(name)
         assert entry is not None, name
         assert entry['type'] == 1, name
-        if name in unique_frames:
-            assert entry['publicData']['momentum']['referenceSystem'] == unique_frames[name], name
+        assert entry['publicData']['momentum']['referenceSystem'] == next(iter(name_frames[name])), name
     ids = {b.name: b.id for b in m.boundaryMng}
     interfaces = []
     for stationary, rotating in PAIRS:
