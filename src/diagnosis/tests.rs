@@ -175,3 +175,32 @@ fn diagnosis_is_persisted_with_evidence() {
     assert_eq!(stored["candidates"][0]["category"], "mpi");
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// 真实失败路径：工具名 qflux_run 落盘为 solve 阶段，闸门必须拦截；申请文件在案例外。
+#[test]
+fn tool_failure_normalizes_stage_and_blocks_real_gate() {
+    use crate::precheck::samples;
+    let case = samples::make(
+        "diag-stage",
+        Some(samples::base_mesh()),
+        Some(samples::base_setup()),
+        Some(4096),
+    );
+    let (diagnosis, text) = from_failure(
+        &case.root,
+        "qflux_run",
+        "License checkout failed: license server not responding",
+    )
+    .expect("运行期失败应生成诊断");
+    assert_eq!(diagnosis.stage, "solve");
+    assert_eq!(rerun_state(&case.root).stage, "solve");
+    assert!(text.contains("重跑"), "诊断文本应提示人工确认：{text}");
+    assert!(!request_path(&case.root).starts_with(&case.root), "申请文件必须移出案例目录");
+    assert!(rerun_gate(&case.root, "solve").is_err());
+    assert!(rerun_gate(&case.root, "mesh").is_ok());
+    request_rerun(&case.root, &diagnosis.id, Some("集成测试".into())).unwrap();
+    authorize(&case.root, &diagnosis.id, true).unwrap();
+    rerun_gate(&case.root, "solve").unwrap();
+    clear(&case.root);
+    assert!(!request_path(&case.root).exists(), "成功后应清理申请文件");
+}
