@@ -26,6 +26,20 @@ def imported(gmsh, path, name, scale):
     return volumes[0][1]
 
 
+def groups_for(zone, face_labels, cfg):
+    """按区聚合面标签：内部交界面只在例外显式启用时才要求成对出现。"""
+    if zone not in ZONES:raise ValueError('未知网格区：'+zone)
+    enabled=enabled_exceptions(cfg)
+    present=set(face_labels.values())
+    if (present & set(PAIR)) and not set(PAIR) <= enabled:
+        raise ValueError('内部交界面是命名表唯一例外（V-1 待真机回读）；请在 case.json 的 exceptions.internal_interface 显式启用后再生成网格')
+    groups={}
+    for tag,name in face_labels.items():groups.setdefault(name,[]).append(tag)
+    if set(PAIR) <= enabled and INTERFACE[zone] not in groups:
+        raise ValueError('缺内部交界面对应侧：'+INTERFACE[zone])
+    return groups
+
+
 def run(action, case, domain, labels, output, cad_unit):
     """inspect生成待标注清单；mesh拒绝来源/版本不符及漏标面，旧名只提示迁移。"""
     import gmsh
@@ -52,14 +66,7 @@ def run(action, case, domain, labels, output, cad_unit):
                 if expected['source_sha256']!=sha:raise ValueError('CAD来源已改变，请重新标面')
                 face_labels={int(k):canonical_boundary(v) for k,v in expected['face_labels'].items()}
                 if set(face_labels)!=set(oriented):raise ValueError('面标签有缺失或多余：'+zone)
-                # 内部交界面是命名表唯一例外：未显式启用时不生成，避免把未验证例外固化成默认。
-                enabled=enabled_exceptions(cfg)
-                if ({PAIR[0],PAIR[1]} & set(face_labels.values())) and not {PAIR[0],PAIR[1]} <= enabled:
-                    raise ValueError('内部交界面是命名表唯一例外（V-1 待真机回读）；请在 case.json 的 exceptions.internal_interface 显式启用后再生成网格')
-                groups={}
-                for tag,name in face_labels.items():groups.setdefault(name,[]).append(tag)
-                interface=INTERFACE[zone]
-                if interface not in groups:raise ValueError('缺内部交界面对应侧：'+interface)
+                groups=groups_for(zone,face_labels,cfg)
                 for name,tags in groups.items():gmsh.model.addPhysicalGroup(2,tags,name=name)
                 gmsh.model.addPhysicalGroup(3,[vol],name=zone)
                 # 逐部件壁面名退役后，全部壁面统一为 Wall；旋转区参考系由该区声明，不靠名称区分加密面。
