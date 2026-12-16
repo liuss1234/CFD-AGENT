@@ -18,14 +18,17 @@ REGION_NAMES = {
 }
 BOUNDARY_NAMES = {
     "inlet": "inlet", "outlet": "outlet",
-    "Wall": "Wall", "Wall_rotating": "Wall_rotating",
-    "interface_inlet": "interface_inlet",
-    "interface_outlet": "interface_outlet",
+    "Wall": "Wall",
+    "interface_inlet_stationary": "interface_inlet_stationary",
+    "interface_inlet_rotating": "interface_inlet_rotating",
+    "interface_outlet_stationary": "interface_outlet_stationary",
+    "interface_outlet_rotating": "interface_outlet_rotating",
 }
-# CGNS 边界类型码：9 入口、13 出口、20 壁面、1 交界面；接口与壁面的 *_stationary/_rotating 后缀在查询前去掉了。
+# CGNS 边界类型码：9 入口、13 出口、20 壁面、1 交界面；接口名称直接使用命名表的完整两侧名。
 BOUNDARY_TYPE_CODES = {
-    "inlet": 9, "outlet": 13, "Wall": 20, "Wall_rotating": 20,
-    "interface_inlet": 1, "interface_outlet": 1,
+    "inlet": 9, "outlet": 13, "Wall": 20,
+    "interface_inlet_stationary": 1, "interface_inlet_rotating": 1,
+    "interface_outlet_stationary": 1, "interface_outlet_rotating": 1,
 }
 
 import datetime
@@ -42,11 +45,7 @@ import numpy as np
 
 
 def boundary_type(name):
-    """按去掉参考系后缀的基名查 CGNS 边界类型码；未知名称直接报错，不静默降级。"""
-    for suffix in ("_stationary", "_rotating"):
-        if name.endswith(suffix):
-            name = name[:-len(suffix)]
-            break
+    """按完整边界名查 CGNS 边界类型码；未知名称直接报错，不静默降级。"""
     if name not in BOUNDARY_TYPE_CODES:
         raise KeyError("未登记的边界名称：" + name)
     return BOUNDARY_TYPE_CODES[name]
@@ -97,13 +96,14 @@ def source_data(manifest):
         zone_patches = {}
         for old_name, triangles in patches.items():
             # 同名壁面组（Wall）跨多个网格区：区域归属取该组的全部相邻区，三角形按区筛选。
-            adjacent = {region for m in manifest["surface_matching"] if m["patch"] == old_name
+            adjacent = {region for m in manifest["surface_matching"]
+                        if old_name in m.get("patches", [m["patch"]])
                         for region in m["adjacent_regions"]}
             if old_region not in adjacent:
                 continue
             target = BOUNDARY_NAMES[old_name]
-            if old_name.startswith("interface_"):
-                target += "_rotating" if old_region == "fluid_rotating" else "_stationary"
+            if old_name.startswith("interface_") and not old_name.endswith(("_stationary", "_rotating")):
+                raise KeyError("交界面必须使用完整两侧名：" + old_name)
             sorted_faces = np.sort(triangles,axis=1)
             keys = row_keys(sorted_faces)
             index = np.minimum(np.searchsorted(boundary_keys,keys), len(boundary_keys)-1)
@@ -197,16 +197,17 @@ def write_cgns(path, zones):
                 offset += len(faces)
             for interface,other in (("interface_inlet","fluid_inlet"),("interface_outlet","fluid_outlet")):
                 if name == "fluid_rotating":
-                    target,suffix = other,"_rotating"
+                    target,side = other,"_rotating"
                 elif name == other:
-                    target,suffix = "fluid_rotating","_stationary"
+                    target,side = "fluid_rotating","_stationary"
                 else:
                     continue
-                nodes = np.unique(data["patches"][interface+suffix]["global_faces"])
+                patch_name = interface + side
+                nodes = np.unique(data["patches"][patch_name]["global_faces"])
                 own = np.ascontiguousarray(data["local_map"][nodes],dtype=np.int64)
                 donor = np.ascontiguousarray(zones[target]["local_map"][nodes],dtype=np.int64)
                 index = integer()
-                call("cg_conn_write",fn,base,zone,(interface+suffix).encode(),2,4,2,len(own),own.ctypes.data_as(p_size),
+                call("cg_conn_write",fn,base,zone,patch_name.encode(),2,4,2,len(own),own.ctypes.data_as(p_size),
                      target.encode(),3,3,6,len(donor),donor.ctypes.data_as(p_size),ct.byref(index))
     finally:
         call("cg_close",fn)
@@ -285,7 +286,7 @@ def main():
                   "naming_version":"v0.1.59",
                   "boundary_type_codes":BOUNDARY_TYPE_CODES,
                   "rotation":{"axis":[0,0,1],"origin_m":[0,0,0],"rpm":None},
-                  "walls_in_rotating_zone":{"absolute_stationary":["Wall"],"rotating_frame":["Wall_rotating"]}}
+                  "reference_frames":"按网格区（zone）声明；壁面统一为 Wall"}
         (directory/"si_export_check.json").write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
         (WORK_DIRECTORY/"latest_qflux_si.json").write_text(json.dumps({"output_directory":str(directory)},indent=2),encoding="utf-8")
         print(json.dumps({"output_directory":str(directory),"zones":report["zone_count"],"boundary_sides":report["boundary_side_count"],"tetrahedra":reimport_count,"units":"m"},ensure_ascii=False),flush=True)

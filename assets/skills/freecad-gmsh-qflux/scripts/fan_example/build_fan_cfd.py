@@ -217,8 +217,8 @@ def main():
             shape.check(True)
 
         progress(6, "识别入口、出口、静止壁、转动壁和配对接口")
-        # 命名按 references/boundary-names.json 的 v0.1.59 表：壁面只按参考系区分，
-        # Wall = 该区内所有绝对静止壁，Wall_rotating = 旋转参考系内的壁面（转子接触面），不再按部件或逐面命名。
+        # 命名按 references/boundary-names.json 的 v0.1.59 表：壁面只保留统一 Wall，
+        # 旋转参考系由网格区声明（reference_frames.zone），不再按部件或逐面命名。
         patches = {}
         face_map = {}
         def assign(name, region_name, face_index, face, duct=False):
@@ -252,9 +252,8 @@ def main():
                     rotor_contact = face.common(rotor).Area
                     stator_contact = face.common(stator).Area
                     threshold = face.Area*(1-AREA_REL_TOLERANCE)
-                    if rotor_contact >= threshold:
-                        patch = "Wall_rotating"
-                    elif stator_contact >= threshold:
+                    if rotor_contact >= threshold or stator_contact >= threshold:
+                        # 绝对静止与随转子静止的壁面都并入统一 Wall；参考系由所在网格区声明。
                         patch = "Wall"
                     else:
                         raise RuntimeError("无法归类的边界面：%s Face%d，面积 %.9g，转子/定子接触 %.9g / %.9g" % (region_name, face_index, face.Area, rotor_contact, stator_contact))
@@ -418,9 +417,8 @@ def write_readme(output, report):
     lines += [
         "", "- inlet/outlet 的具体边界类型由后续工况决定；当前仅作几何命名。",
         "- interface_inlet_rotating ↔ interface_inlet_stationary 配对；interface_outlet_rotating ↔ interface_outlet_stationary 配对。",
-        "- Wall_rotating 是旋转参考系内的壁面（转子接触面），在 MRF 中相对旋转区静止。",
-        "- Wall 是同区内所有绝对静止壁的统一名称；尤其是旋转区内的管壁和电机壳仍为 Wall，不能设成随旋转区运动。",
-        "- 命名策略版本为 v0.1.59：Wall / Wall_rotating 按参考系划分，不按部件或逐面划分。", "",
+        "- Wall 是同区内所有壁面的统一名称：绝对静止壁与随转子静止的壁面都不再单列；旋转参考系由所在网格区声明。",
+        "- 命名策略版本为 v0.1.59：壁面只保留 Wall，旋转参考系按网格区（zone）表达，不按部件或逐面划分。", "",
         "## 几何验收", "",
         "- 三个流体区均通过有效性、封闭壳体、单一连通实体及 OCC 布尔检查。",
         "- 区域体积和误差：%.9g mm³；允许的数值公差：%.9g mm³。" % (v["volume_sum_error_mm3"], v["volume_tolerance_mm3"]),

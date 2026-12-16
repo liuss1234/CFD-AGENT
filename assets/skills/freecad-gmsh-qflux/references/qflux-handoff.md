@@ -2,18 +2,18 @@
 
 ## 名称与单位
 
-名称使用无空格的稳定英文标识符。边界命名按 `references/boundary-names.json`（命名策略 v0.1.59）：只保留入口、出口、进出口交界面和统一壁面 `Wall`。`inlet` / `outlet` 被 QFlux 自动识别为进出口属于预期行为；用户关心的是每个边界独立可见、可选且名称完整。保存工程时显式设定 `Wall` / `Wall_rotating` 的壁面类别。
+名称使用无空格的稳定英文标识符。边界命名按 `references/boundary-names.json`（命名策略 v0.1.59）：只保留入口、出口、进出口交界面和统一壁面 `Wall`。`inlet` / `outlet` 被 QFlux 自动识别为进出口属于预期行为；用户关心的是每个边界独立可见、可选且名称完整。保存工程时显式设定 `Wall` 的壁面类别；旋转参考系按网格区（`reference_frames[].zone`）声明。
 
 | 对象 | 本例名称 |
 |---|---|
 | 流体网格区 | `fluid_inlet`、`fluid_rotating`、`fluid_outlet` |
 | 入口/出口 | `inlet`、`outlet` |
 | 静止壁面（管壁、机框、电机壳、支撑） | `Wall` |
-| 旋转参考系壁面（转子：叶片、轮毂、锥罩表面） | `Wall_rotating` |
+| 旋转参考系壁面（转子：叶片、轮毂、锥罩表面） | `Wall`（与静止壁同名，参考系由 `fluid_rotating` 区声明；同名跨区在 V-1 回读前被适配器与预检拒绝，待裁定） |
 | 上游接口 | `interface_inlet_stationary` ↔ `interface_inlet_rotating` |
 | 下游接口 | `interface_outlet_stationary` ↔ `interface_outlet_rotating` |
 
-两个壁面名按参考系划分，不按部件或逐面划分：静止区内的管壁、电机壳、支撑与机框全部并入 `Wall`；旋转区内也只有 `Wall`（绝对静止）与 `Wall_rotating`（随旋转参考系静止）。命名表里另有的内部旋转/静止交界面 `interface_rotor_stator_stationary` / `_rotating` 是第二类例外，本例不使用。旧名只读兼容，见文末附录。
+壁面只保留统一 `Wall`，不按部件或逐面划分：静止区内的管壁、电机壳、支撑与机框，以及旋转区内的转子接触面，全部并入 `Wall`；旋转参考系由网格区声明，不再写成独立壁面名。命名表只允许一类例外：内部旋转/静止交界面 `interface_rotor_stator_stationary` / `_rotating`（默认关闭，须 V-1 回读后显式启用），本例不使用。旧名只读兼容，见文末附录。
 
 这些是本例命名，不能作为所有模型固定的 3 区/8 边界约束。通用检查脚本从外部清单读取期望对象。
 
@@ -37,7 +37,7 @@ mm → m 要对节点坐标乘 0.001。面积乘 1e-6，体积乘 1e-9。仅改�
 - 结论：MSH 路径只能做单区单面组的拓扑最小验证；双区 MRF 与命名边界**必须**用多区 CGNS，没有等价的 MSH 路径。
 - 写 CGNS 用安装目录自带的 `qxcgns340.dll`（本机实测 `cgsize_t` 为 8 字节），不要换其他 CGNS 库，也不要手工用 h5py 拼节点。换库前必须重新确认 ABI 与单位表。
 - 转换要点：只读打开 MSH，按 Physical Volume 拆 Zone；由正体积四面体统计三角面出现次数提取外表面（1 次=外表面，2 次=内部面，>2 次=非流形直接报错）；接口节点在两个 Zone 各存一份；每个 Physical Surface 只归入其实际作为外表面的那一区；写完后用 h5py 独立回读核对节点数、单元数、面数、包围盒与有向体积。
-- 本机实测结果（历史记录，边界名为当时的旧命名，不代表当前命名表）：33 万单元双区网格转换为 14.6 MB CGNS，导入回读得到 `rotating_zone`（264,090 面）与 `static_zone`（447,858 面），以及 6 个命名边界（`interface_1`/`rotor`/`rod_1`、`interface_2`/`inlet`/`outlet`/`walls`/`rod_2`）；独立 h5py 回读 31 项检查 0 失败，界面几何位置核对 inlet 在 z=3.0 顶面、outlet 在 z=0 地面、walls 在 x/y=±2.0。按 v0.1.59 命名表，这类逐部件壁面名（`walls`/`rotor`/`rod_*`）现在统一为 `Wall` 与 `Wall_rotating`。
+- 本机实测结果（历史记录，边界名为当时的旧命名，不代表当前命名表）：33 万单元双区网格转换为 14.6 MB CGNS，导入回读得到 `rotating_zone`（264,090 面）与 `static_zone`（447,858 面），以及 6 个命名边界（`interface_1`/`rotor`/`rod_1`、`interface_2`/`inlet`/`outlet`/`walls`/`rod_2`）；独立 h5py 回读 31 项检查 0 失败，界面几何位置核对 inlet 在 z=3.0 顶面、outlet 在 z=0 地面、walls 在 x/y=±2.0。按 v0.1.59 命名表，这类逐部件壁面名（`walls`/`rotor`/`rod_*`）现在统一为 `Wall`，旋转参考系改按网格区声明。
 
 ## QFlux 组织规则
 
@@ -168,7 +168,7 @@ $handoffScript = 'skills/freecad-gmsh-qflux/scripts/qflux_handoff.py'
 
 | 对象 | 旧名称 | 现在应改为 |
 |---|---|---|
-| 转子壁面 | `wall_rotor`（脚本内为 `wall_rotor_rotating`） | `Wall_rotating` |
+| 转子壁面 | `wall_rotor`（脚本内为 `wall_rotor_rotating`） | `Wall`（参考系由网格区声明） |
 | 静止部件壁面 | `wall_stator`、`wall_stator_rotating`、`wall_stator_stationary_outlet` | `Wall` |
 | 管壁 | `wall_duct_upstream`、`wall_duct_rotating`、`wall_duct_downstream` | `Wall` |
 | 上游接口 | `interface_inlet`（语义含两侧） | `interface_inlet_stationary` / `interface_inlet_rotating` |

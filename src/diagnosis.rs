@@ -87,6 +87,7 @@ pub struct Diagnosis {
 }
 
 impl Diagnosis {
+    #[cfg(test)]
     pub fn top(&self) -> Option<&Candidate> {
         self.candidates.first()
     }
@@ -194,11 +195,98 @@ fn evidence_lines(log: &str, keyword: &str) -> Vec<String> {
         .filter(|(_, line)| line.to_lowercase().contains(keyword))
         .take(MAX_EVIDENCE_LINES)
         .map(|(index, line)| {
-            let text = line.trim();
-            let text = if text.len() > 240 { format!("{}…", &text[..240]) } else { text.to_string() };
+            let text = truncate_chars(&redact(line.trim()), 240);
             format!("第 {} 行：{text}", index + 1)
         })
         .collect()
+}
+
+/// 按字符边界截断，避免中英混排日志被按字节切开而 panic。
+fn truncate_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut output = text.chars().take(max).collect::<String>();
+    output.push('…');
+    output
+}
+
+/// 发送给模型前脱敏：用户目录、邮箱、IPv4、长令牌、端口@主机。
+/// 原始日志仍保留在 `00_agent/diagnosis/source.log`，只在本地可查。
+pub fn redact(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    for (index, line) in text.lines().enumerate() {
+        if index > 0 {
+            output.push('\n');
+        }
+        output.push_str(&redact_line(line));
+    }
+    output
+}
+
+fn redact_line(line: &str) -> String {
+    let mut result = String::with_capacity(line.len());
+    let mut token = String::new();
+    for ch in line.chars() {
+        if ch.is_whitespace() {
+            if !token.is_empty() {
+                result.push_str(&redact_token(&token));
+                token.clear();
+            }
+            result.push(ch);
+        } else {
+            token.push(ch);
+        }
+    }
+    if !token.is_empty() {
+        result.push_str(&redact_token(&token));
+    }
+    result
+}
+
+fn redact_token(token: &str) -> String {
+    // 路径：/home/<user>/…、/Users/<user>/…、C:\Users\<user>\…
+    let mut value = token.to_string();
+    for marker in ["/home/", "/Users/", "\\Users\\", "Users\\"] {
+        while let Some(start) = value.find(marker) {
+            let rest = start + marker.len();
+            let end = value[rest..]
+                .find(['/', '\\'])
+                .map(|offset| rest + offset)
+                .unwrap_or(value.len());
+            if end > rest && &value[rest..end] != "<user>" {
+                value.replace_range(rest..end, "<user>");
+            } else {
+                break;
+            }
+        }
+    }
+    // 邮箱：保留域名，隐去本地部分。
+    if let Some(at) = value.find('@') {
+        let local = value[..at].trim_matches(|c: char| !c.is_alphanumeric() && c != '.' && c != '_' && c != '-');
+        if !local.is_empty() && local.len() >= 2 && value[at + 1..].contains('.') {
+            value = value.replacen(local, "<email>", 1);
+        }
+    }
+    // IPv4：逐段掩码。
+    if value.matches('.').count() == 3
+        && value
+            .split('.')
+            .all(|part| part.chars().all(|ch| ch.is_ascii_digit()) && !part.is_empty())
+    {
+        value = "<ip>".into();
+    }
+    // 端口@主机 或 host:port 形式的主机地址。
+    if let Some(index) = value.find("@localhost").or_else(|| value.find("@127.")) {
+        value.replace_range(..index, "***");
+    }
+    // 长令牌：连续 >=24 位的十六进制/Base64 片段。
+    let hex_like = value.len() >= 24
+        && value.chars().filter(|ch| ch.is_ascii_hexdigit()).count() * 100 / value.len() >= 90;
+    if hex_like {
+        value = "<token>".into();
+    }
+    value
 }
 
 fn residual_candidates(input: &Input, candidates: &mut Vec<Candidate>) {
@@ -301,7 +389,7 @@ pub fn diagnose(input: &Input) -> Diagnosis {
         schema: SCHEMA,
         id,
         generated_at: crate::store::now_text(),
-        stage: input.stage.clone(),
+        stage: stage_key(&input.stage),
         beta: true,
         summary,
         candidates,
@@ -337,7 +425,7 @@ pub fn render(diagnosis: &Diagnosis) -> String {
             lines.push(format!("   建议：{suggestion}"));
         }
     }
-    lines.push("- 重跑：确认后最多一次；未确认前不要重复提交同一算例。".into());
+    lines.push("- 重跑：需由用户在界面确认并写入人工申请后授权一次；模型不能自签 confirm_rerun。".into());
     lines.join("\n")
 }
 
@@ -348,6 +436,11 @@ pub fn signature(input: &Input) -> String {
     let mut digest = Sha256::new();
     digest.update(input.stage.as_bytes());
     digest.update([0u8]);
+    if let Some(state) = input.state.as_ref() {
+        let job = state["job_id"].as_str().or_else(|| state["id"].as_str()).unwrap_or("");
+        digest.update(job.as_bytes());
+        digest.update([0u8]);
+    }
     digest.update(tail.as_bytes());
     digest.update([0u8]);
     digest.update(residual.as_bytes());
@@ -358,15 +451,64 @@ pub fn signature(input: &Input) -> String {
 pub struct RerunState {
     pub signature: String,
     pub diagnosis_id: String,
+    /// 失败所属阶段；重跑额度只约束同一阶段，不能因分区失败拦住首次求解。
+    #[serde(default)]
+    pub stage: String,
     pub reruns: u32,
-    /// 同一失败签名连续出现的次数；≥2 说明自动重试没有生效，必须人工确认。
+    /// 同一失败签名连续出现的次数；仅用于提示，不再据此免确认。
     pub streak: u32,
     pub authorized: bool,
+    /// 人工确认留痕：由界面写入的重跑申请决定，模型不能自签。
+    #[serde(default)]
+    pub confirmed_by: Option<String>,
+    #[serde(default)]
+    pub confirmed_at: Option<String>,
     pub updated_at: String,
 }
 
+/// 界面写入的人工重跑申请；只有该文件存在且与诊断匹配时才允许授权一次。
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct RerunRequest {
+    pub diagnosis_id: String,
+    pub operator: String,
+    pub requested_at: String,
+}
+
+/// 额度状态也只放应用配置目录：案例内 `00_agent/diagnosis/rerun.json` 一律不读，
+/// 避免模型通过写案例文件清零额度。
 fn state_path(root: &Path) -> PathBuf {
-    dir(root).join("rerun.json")
+    control_dir().join(format!("{}.state.json", case_key(root)))
+}
+
+/// 人工申请目录：放在应用配置目录，不在案例内，模型无法通过 write_file 写入。
+pub(crate) fn control_dir() -> PathBuf {
+    crate::config::Config::path()
+        .parent()
+        .map(|parent| parent.join("rerun-requests"))
+        .unwrap_or_else(|| std::env::temp_dir().join("qflux-agent-rerun-requests"))
+}
+
+/// 用案例绝对路径哈希做键，同一案例固定对应一份申请与额度状态，避免多个案例互相覆盖。
+fn case_key(root: &Path) -> String {
+    let path = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut digest = Sha256::new();
+    digest.update(path.to_string_lossy().as_bytes());
+    format!("{:x}", digest.finalize())[..32].to_string()
+}
+
+fn request_path(root: &Path) -> PathBuf {
+    control_dir().join(format!("{}.json", case_key(root)))
+}
+
+/// 统一阶段标识：工具名与阶段名归一，重跑额度与诊断落盘使用同一键。
+pub fn stage_key(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "qflux_run" | "qflux_validate" | "solve" | "solver" | "validate" | "求解" => "solve".into(),
+        "run_mesh" | "mesh" | "网格" => "mesh".into(),
+        "run_geometry" | "geometry" | "几何" => "geometry".into(),
+        "qflux_verify" | "post" | "postprocess" | "后处理" => "post".into(),
+        other => other.into(),
+    }
 }
 
 pub fn rerun_state(root: &Path) -> RerunState {
@@ -374,6 +516,32 @@ pub fn rerun_state(root: &Path) -> RerunState {
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default()
+}
+
+/// 界面确认重跑：写入申请文件，随后由 [`authorize`] 校验并授权。
+pub fn request_rerun(root: &Path, diagnosis_id: &str, operator: Option<String>) -> Result<RerunRequest> {
+    let state = rerun_state(root);
+    if state.signature.is_empty() {
+        bail!("当前没有待处理的失败诊断，无需申请重跑");
+    }
+    if !diagnosis_id.is_empty() && diagnosis_id != state.diagnosis_id {
+        bail!("诊断编号不匹配：当前待处理诊断为 {}，请确认后再申请", state.diagnosis_id);
+    }
+    let operator = operator
+        .or_else(crate::precheck::current_operator)
+        .filter(|value| !value.trim().is_empty())
+        .context("确认重跑必须记录操作者")?;
+    let request = RerunRequest {
+        diagnosis_id: state.diagnosis_id.clone(),
+        operator: operator.trim().into(),
+        requested_at: crate::store::now_text(),
+    };
+    let path = request_path(root);
+    if let Some(directory) = path.parent() {
+        std::fs::create_dir_all(directory)?;
+    }
+    crate::run_store::write_json(&path, &serde_json::to_value(&request)?)?;
+    Ok(request)
 }
 
 fn save_state(root: &Path, state: &RerunState) -> Result<()> {
@@ -390,7 +558,7 @@ pub fn record(root: &Path, diagnosis: &Diagnosis, input: &Input) -> Result<PathB
     let mut state = rerun_state(root);
     // 签名变化说明是新的一次失败：重置额度；同一失败重复诊断不清零。
     if state.signature != signature {
-        state = RerunState { signature: signature.clone(), diagnosis_id: diagnosis.id.clone(), reruns: 0, streak: 1, authorized: false, updated_at: crate::store::now_text() };
+        state = RerunState { signature: signature.clone(), diagnosis_id: diagnosis.id.clone(), stage: stage_key(&input.stage), reruns: 0, streak: 1, authorized: false, confirmed_by: None, confirmed_at: None, updated_at: crate::store::now_text() };
     } else {
         state.streak += 1;
         state.diagnosis_id = diagnosis.id.clone();
@@ -400,16 +568,25 @@ pub fn record(root: &Path, diagnosis: &Diagnosis, input: &Input) -> Result<PathB
     let value = serde_json::to_value(diagnosis)?;
     crate::run_store::write_json(&directory.join(format!("{}.json", diagnosis.id)), &value)?;
     crate::run_store::write_json(&directory.join("latest.json"), &value)?;
+    // source.log 保留原始日志（可能含本机路径），只在本地可查，不进入模型。
     if !input.log.trim().is_empty() {
         std::fs::write(directory.join("source.log"), &input.log)?;
     }
     Ok(directory.join(format!("{}.json", diagnosis.id)))
 }
 
-/// 用户确认后授权一次重跑；必须显式 confirm。
+/// 授权一次重跑：必须存在界面写入的申请文件，且操作者、诊断编号匹配。
+/// 模型调用 `confirm_rerun=true` 不能自签；没有人工申请一律拒绝。
 pub fn authorize(root: &Path, diagnosis_id: &str, confirmed: bool) -> Result<()> {
     if !confirmed {
-        bail!("重跑需要用户确认；请由用户显式确认后再授权");
+        bail!("重跑需要用户确认；请由用户在界面确认后再授权");
+    }
+    let request: RerunRequest = std::fs::read(request_path(root))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .context("缺少人工重跑申请：请由用户在界面「预检与证据」卡片确认重跑，模型不能自行授权")?;
+    if request.operator.trim().is_empty() {
+        bail!("重跑申请缺少操作者，请由用户重新确认");
     }
     let mut state = rerun_state(root);
     if state.signature.is_empty() {
@@ -418,19 +595,24 @@ pub fn authorize(root: &Path, diagnosis_id: &str, confirmed: bool) -> Result<()>
     if !diagnosis_id.is_empty() && diagnosis_id != state.diagnosis_id {
         bail!("诊断编号不匹配：当前待处理诊断为 {}，请确认后再授权", state.diagnosis_id);
     }
+    if request.diagnosis_id != state.diagnosis_id {
+        bail!("重跑申请对应的诊断已过期（申请 {}，当前 {}），请由用户重新确认", request.diagnosis_id, state.diagnosis_id);
+    }
     if state.reruns >= 1 {
         bail!("本次失败已重跑过一次；请人工复核根因并修改工程后再继续，不要再次自动重跑");
     }
     state.authorized = true;
+    state.confirmed_by = Some(request.operator);
+    state.confirmed_at = Some(request.requested_at);
     state.updated_at = crate::store::now_text();
     save_state(root, &state)
 }
 
-/// 求解阶段闸门：同一失败未确认时禁止重跑。
-pub fn rerun_gate(root: &Path) -> Result<()> {
+/// 求解阶段闸门：出现运行期失败诊断后，任何重跑都必须先有人工确认。
+/// 只约束同一阶段：其它阶段的首次尝试不因历史失败被误拦。
+pub fn rerun_gate(root: &Path, stage: &str) -> Result<()> {
     let state = rerun_state(root);
-    if state.signature.is_empty() || state.authorized || state.streak < 2 {
-        // 首次失败允许用户自行重试；同一失败再次出现才需要确认。
+    if state.signature.is_empty() || (!state.stage.is_empty() && state.stage != stage_key(stage)) {
         return Ok(());
     }
     if state.reruns >= 1 {
@@ -439,10 +621,13 @@ pub fn rerun_gate(root: &Path) -> Result<()> {
             state.diagnosis_id
         );
     }
+    if state.authorized {
+        return Ok(());
+    }
     bail!(
-        "同一失败已连续出现 {} 次（诊断 {}），不确认不再自动重跑。请查看 00_agent/diagnosis/latest.json，由用户确认后用 qflux_diagnose 传 confirm_rerun=true 授权一次重跑。",
-        state.streak,
-        state.diagnosis_id
+        "存在未处理的失败诊断 {}（同一失败已连续 {} 次）。重跑必须由用户在界面确认并写入人工申请后授权一次；模型不能自签 confirm_rerun。",
+        state.diagnosis_id,
+        state.streak.max(1)
     )
 }
 
@@ -466,16 +651,27 @@ pub fn clear(root: &Path) {
     if path.exists() {
         let _ = std::fs::remove_file(path);
     }
+    let _ = std::fs::remove_file(request_path(root));
 }
 
 /// 失败里是否包含运行期证据（进程/许可/残差等）；纯契约拒绝不进入诊断，
-/// 避免把“参数不对”误记成求解失败并占用重跑额度。
+/// 避免把“参数不对/预检拦截”误记成求解失败并占用重跑额度。
 pub fn looks_runtime(text: &str) -> bool {
     let text = text.to_lowercase();
+    // 契约拒绝与用户取消不是求解失败，不生成诊断、不占用重跑额度。
+    let contract = [
+        "拒绝沿用旧结果", "已取消", "取消等待", "不在允许清单", "策略拒绝",
+        "求解前预检未通过", "预检未通过", "会话已结束",
+    ];
+    if contract.iter().any(|marker| text.contains(marker)) {
+        return false;
+    }
     [
-        "退出码", "exit code", "exit status", "日志", "stderr", "license", "许可证", "mpi",
-        "out of memory", "内存", "残差", "residual", "diverg", "nan", "timeout", "超时",
-        "negative volume", "boundary", "interface",
+        "退出码", "exit code", "exit status", "license", "许可证", "mpi", "hydra",
+        "out of memory", "内存不足", "bad_alloc", "no space left", "磁盘空间",
+        "残差", "residual", "diverg", "nan", "timeout", "超时",
+        "negative volume", "floating point", "segmentation", "core dumped",
+        "failed to open", "无法打开", "permission denied", "access is denied",
     ]
     .iter()
     .any(|marker| text.contains(marker))
@@ -490,7 +686,8 @@ pub fn from_failure(root: &Path, stage: &str, log: &str) -> Option<(Diagnosis, S
     if let Err(error) = record(root, &diagnosis, &input) {
         return Some((diagnosis.clone(), format!("失败诊断未能落盘：{error:#}")));
     }
-    let text = render(&diagnosis);
+    // 只把脱敏后的文本交给模型；原始日志留在 00_agent/diagnosis/source.log。
+    let text = redact(&render(&diagnosis));
     Some((diagnosis, text))
 }
 
@@ -550,9 +747,13 @@ pub fn tool(args: &Value, ctx: &mut crate::tools::ToolCtx) -> Result<String> {
     let state = crate::solver_job::latest_status(&root);
     let input = Input { stage, log, residuals, state };
     let diagnosis = diagnose(&input);
-    let path = record(&root, &diagnosis, &input)?;
-    let relative = path.strip_prefix(&root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
-    Ok(format!("{}\n- 诊断记录：{relative}", render(&diagnosis)))
+    // 手动诊断只返回结论，不写 rerun 状态：否则换 stage/log 参数即可清零重跑额度。
+    // 自动诊断（工具真实失败）才由 from_failure 落盘并计数。
+    let relative = format!("{}/diagnosis/{}.json", crate::store::DIR_AGENT, diagnosis.id);
+    let value = serde_json::to_value(&diagnosis)?;
+    std::fs::create_dir_all(dir(&root))?;
+    crate::run_store::write_json(&dir(&root).join(format!("{}.json", diagnosis.id)), &value)?;
+    Ok(format!("{}\n- 诊断记录：{relative}（未改变重跑额度）", render(&diagnosis)))
 }
 
 #[cfg(test)]

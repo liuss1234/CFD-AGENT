@@ -1,93 +1,10 @@
 //! A1 预检回归：20 个已知缺陷样本（召回）与 10 个正常样本（误报）。
 //!
-//! 样本只写合成契约文件（回读报告 + setup 配置 + 空 QFX），不启动 FreeCAD/Gmsh/QFLUX。
+//! 样本来自 `precheck::samples`，与 Bench 共用，避免两套指标口径。
 
+use super::samples::{base_mesh, base_setup, defect_samples, make, normal_samples, Case};
 use super::*;
 use serde_json::json;
-
-struct Case {
-    root: PathBuf,
-}
-
-impl Drop for Case {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
-}
-
-fn base_mesh() -> Value {
-    json!({
-        "kind": "mesh", "valid": true, "units": "m", "dimension": 3,
-        "cells": 330000, "nodes": 62000,
-        "bbox": [[-3.25, -3.25, 0.0], [3.25, 3.25, 4.0]],
-        "min_sicn": 0.42,
-        "physical_groups": [
-            {"dimension": 2, "name": "Wall"},
-            {"dimension": 2, "name": "Wall_rotating"},
-            {"dimension": 2, "name": "interface_rotor_stator_stationary"},
-            {"dimension": 2, "name": "interface_rotor_stator_rotating"},
-            {"dimension": 3, "name": "fluid_stationary"},
-            {"dimension": 3, "name": "fluid_rotating"}
-        ]
-    })
-}
-
-fn base_setup() -> Value {
-    json!({
-        "schema": 1, "status": "setup_only", "naming_version": "v0.1.59",
-        "model": "example_fan", "rpm": 180.0,
-        "mesh": {
-            "source_cgns": "",
-            "sha256": "4f1c7a52e9a0c3b8d6e5f40918273645546372819aabbccddeeff00112233445",
-            "cells": 330000,
-            "zone_cells": {"fluid_stationary": 300000, "fluid_rotating": 30000}
-        },
-        "files": {"QFlux": "03_project/fan.qfx"},
-        "boundaries": [
-            "Wall", "Wall_rotating",
-            "interface_rotor_stator_stationary", "interface_rotor_stator_rotating"
-        ],
-        "reference_frames": [
-            {"zone": "fluid_stationary", "boundaries": ["Wall"], "frame": 0},
-            {"zone": "fluid_rotating", "boundaries": ["Wall_rotating"], "frame": 1}
-        ],
-        "physics": {
-            "density_kg_m3": 1.184, "viscosity_Pa_s": 1.849e-05, "temperature_K": 298.15,
-            "reference_pressure_Pa": 101325.0, "omega_rad_s": -18.84955592153876,
-            "energy": false, "gravity": false
-        },
-        "solver": {"cores": 4, "initial_k_m2_s2": 0.00375, "initial_epsilon_m2_s3": 0.00866430437576842},
-        "measurement": {"radius_m": 0.7, "diameter_m": 1.4, "center_m": [0.0, 0.0, 1.0]}
-    })
-}
-
-fn make(name: &str, mesh: Option<Value>, setup: Option<Value>, qfx_bytes: Option<usize>) -> Case {
-    let root = std::env::temp_dir().join(format!("qfa-precheck-{}-{name}", crate::run_store::unique_id()));
-    std::fs::create_dir_all(&root).unwrap();
-    if let Some(mesh) = mesh {
-        let directory = root.join("00_agent/runs/run-1/stages/mesh");
-        std::fs::create_dir_all(&directory).unwrap();
-        let outcome = json!({
-            "status": "Succeeded", "stage": "mesh",
-            "metrics": {"validation_reports": [
-                {"input": "02_mesh/mesh.msh", "kind": "mesh", "accepted": true, "report": mesh}
-            ]},
-            "artifacts": [], "message": "", "error": null, "workflow": null
-        });
-        std::fs::write(directory.join("result.json"), serde_json::to_vec(&outcome).unwrap()).unwrap();
-    }
-    if let Some(setup) = setup {
-        let directory = root.join("03_project");
-        std::fs::create_dir_all(&directory).unwrap();
-        std::fs::write(directory.join("fan.setup.json"), serde_json::to_vec(&setup).unwrap()).unwrap();
-    }
-    if let Some(bytes) = qfx_bytes {
-        let directory = root.join("03_project");
-        std::fs::create_dir_all(&directory).unwrap();
-        std::fs::write(directory.join("fan.qfx"), vec![0u8; bytes]).unwrap();
-    }
-    Case { root }
-}
 
 fn codes(report: &Report) -> Vec<&str> {
     report.findings.iter().map(|finding| finding.code.as_str()).collect()
@@ -101,49 +18,7 @@ fn run_case(case: &Case) -> Report {
 /// 20 个已知缺陷：每个样本必须命中指定规则（blocker 或 warning 均计入召回）。
 #[test]
 fn known_defects_are_detected() {
-    type Mutate = fn(&mut Value, &mut Value);
-    let samples: Vec<(&str, Mutate, &str)> = vec![
-        ("units-mm", |mesh, _| mesh["units"] = json!("mm"), "R1_UNITS_NOT_METRIC"),
-        ("units-missing", |mesh, _| { mesh.as_object_mut().unwrap().remove("units"); }, "R1_UNITS_UNKNOWN"),
-        ("bbox-scale", |mesh, _| mesh["bbox"] = json!([[0.0, 0.0, 0.0], [1.0e-5, 1.0e-5, 1.0e-5]]), "R1_BBOX_SCALE"),
-        ("unknown-name", |mesh, setup| {
-            mesh["physical_groups"].as_array_mut().unwrap().push(json!({"dimension": 2, "name": "mystery"}));
-            setup["boundaries"].as_array_mut().unwrap().push(json!("mystery"));
-        }, "R2_UNKNOWN_BOUNDARY_NAME"),
-        ("legacy-wall", |mesh, setup| {
-            mesh["physical_groups"].as_array_mut().unwrap().push(json!({"dimension": 2, "name": "wall_blades"}));
-            setup["boundaries"].as_array_mut().unwrap().push(json!("wall_blades"));
-        }, "R2_LEGACY_BOUNDARY_NAME"),
-        ("interface-unpaired", |mesh, setup| {
-            mesh["physical_groups"] = json!([
-                {"dimension": 2, "name": "Wall"},
-                {"dimension": 2, "name": "interface_rotor_stator_stationary"}
-            ]);
-            setup["boundaries"] = json!(["Wall", "interface_rotor_stator_stationary"]);
-        }, "R2_INTERFACE_UNPAIRED"),
-        ("no-boundaries", |mesh, setup| {
-            mesh["physical_groups"] = json!([{"dimension": 3, "name": "fluid_stationary"}]);
-            setup["boundaries"] = json!([]);
-            setup["reference_frames"] = json!([]);
-        }, "R2_NO_BOUNDARY_NAMES"),
-        ("frame-conflict", |_, setup| {
-            setup["reference_frames"][1]["boundaries"] = json!(["Wall", "Wall_rotating"]);
-        }, "R2_REFERENCE_FRAME_CONFLICT"),
-        ("density-zero", |_, setup| setup["physics"]["density_kg_m3"] = json!(0.0), "R3_MATERIAL_INVALID"),
-        ("viscosity-missing", |_, setup| { setup["physics"].as_object_mut().unwrap().remove("viscosity_Pa_s"); }, "R3_MATERIAL_INVALID"),
-        ("initial-k-zero", |_, setup| setup["solver"]["initial_k_m2_s2"] = json!(0.0), "R4_INITIAL_INVALID"),
-        ("epsilon-missing", |_, setup| { setup["solver"].as_object_mut().unwrap().remove("initial_epsilon_m2_s3"); }, "R4_INITIAL_INVALID"),
-        ("mesh-empty", |mesh, _| mesh["cells"] = json!(0), "R5_MESH_EMPTY"),
-        ("quality-zero", |mesh, _| mesh["min_sicn"] = json!(0.0), "R5_MESH_QUALITY"),
-        ("dimension-two", |mesh, _| mesh["dimension"] = json!(2), "R5_MESH_DIMENSION"),
-        ("zone-mismatch", |_, setup| setup["mesh"]["zone_cells"]["fluid_stationary"] = json!(111), "R5_ZONE_CELL_MISMATCH"),
-        ("zone-count", |_, setup| {
-            setup["mesh"]["zone_cells"] = json!({"fluid_stationary": 330000});
-        }, "R5_ZONE_COUNT"),
-        ("measurement-geometry", |_, setup| setup["measurement"]["diameter_m"] = json!(2.0), "R6_MEASUREMENT_GEOMETRY"),
-        ("cores-zero", |_, setup| setup["solver"]["cores"] = json!(0), "R7_CORES_INVALID"),
-        ("mrf-no-rotation", |_, setup| setup["physics"]["omega_rad_s"] = json!(0.0), "R7_MRF_NO_ROTATION"),
-    ];
+    let samples = defect_samples();
     let mut hits = 0;
     for (name, mutate, expected) in &samples {
         let (mut mesh, mut setup) = (base_mesh(), base_setup());
@@ -165,59 +40,7 @@ fn known_defects_are_detected() {
 /// 10 个正常样本不得产生 blocker/warning（误报 ≤10%，这里要求 0 误报）。
 #[test]
 fn normal_samples_have_no_false_positive() {
-    let mut samples: Vec<(&str, Option<Value>, Option<Value>, Option<usize>)> = Vec::new();
-    samples.push(("closed-room", Some(base_mesh()), Some(base_setup()), Some(4096)));
-
-    let (mut mesh, mut setup) = (base_mesh(), base_setup());
-    mesh["physical_groups"] = json!([
-        {"dimension": 2, "name": "inlet"},
-        {"dimension": 2, "name": "interface_inlet_stationary"},
-        {"dimension": 2, "name": "interface_inlet_rotating"},
-        {"dimension": 2, "name": "Wall"},
-        {"dimension": 2, "name": "Wall_rotating"},
-        {"dimension": 2, "name": "interface_outlet_stationary"},
-        {"dimension": 2, "name": "interface_outlet_rotating"},
-        {"dimension": 2, "name": "outlet"},
-        {"dimension": 3, "name": "fluid_inlet"},
-        {"dimension": 3, "name": "fluid_rotating"},
-        {"dimension": 3, "name": "fluid_outlet"}
-    ]);
-    setup["boundaries"] = json!([
-        "inlet", "interface_inlet_stationary", "interface_inlet_rotating",
-        "Wall", "Wall_rotating",
-        "interface_outlet_stationary", "interface_outlet_rotating", "outlet"
-    ]);
-    setup["mesh"]["zone_cells"] = json!({"fluid_inlet": 100000, "fluid_rotating": 30000, "fluid_outlet": 200000});
-    samples.push(("open-duct", Some(mesh), Some(setup), Some(4096)));
-
-    samples.push(("mesh-only", Some(base_mesh()), None, None));
-    samples.push(("empty-case", None, None, None));
-
-    let mut setup = base_setup();
-    setup.as_object_mut().unwrap().remove("measurement");
-    samples.push(("no-measurement", Some(base_mesh()), Some(setup), Some(4096)));
-
-    let mut mesh = base_mesh();
-    mesh["min_sicn"] = json!(0.05);
-    samples.push(("solid-quality", Some(mesh), Some(base_setup()), Some(4096)));
-
-    let mut mesh = base_mesh();
-    mesh["physical_groups"] = json!([{"dimension": 2, "name": "Wall"}, {"dimension": 3, "name": "fluid"}]);
-    let mut setup = base_setup();
-    setup["rpm"] = json!(0.0);
-    setup["physics"]["omega_rad_s"] = json!(0.0);
-    setup["mesh"]["zone_cells"] = json!({"fluid": 330000});
-    setup["boundaries"] = json!(["Wall"]);
-    setup["reference_frames"] = json!([]);
-    samples.push(("single-zone-static", Some(mesh), Some(setup), Some(1024)));
-
-    for index in 0..3 {
-        let mut setup = base_setup();
-        setup["solver"]["cores"] = json!(8);
-        setup["model"] = json!(format!("valid_variant_{index}"));
-        samples.push(("valid-variant", Some(base_mesh()), Some(setup), Some(2048)));
-    }
-
+    let samples = normal_samples();
     let mut noisy_samples = Vec::new();
     for (name, mesh, setup, qfx) in samples.iter() {
         let case = make(name, mesh.clone(), setup.clone(), *qfx);
@@ -238,9 +61,18 @@ fn normal_samples_have_no_false_positive() {
     assert!(rate <= 0.1, "误报率 {rate:.2} 超过 10%：{noisy_samples:?}");
 }
 
-/// 豁免必须填理由、可按 code 撤销闸门阻断，并保留时间与操作者。
+/// 空案例没有任何证据时必须阻断，不能判为通过。
 #[test]
-fn waivers_unblock_gate_and_keep_reason() {
+fn empty_case_without_evidence_is_blocked() {
+    let case = make("empty-evidence", None, None, None);
+    let cfg = crate::config::Config::default();
+    let error = gate(&case.root, &cfg).unwrap_err().to_string();
+    assert!(error.contains("R0_NO_EVIDENCE"), "空案例必须阻断：{error}");
+}
+
+/// 豁免必须填理由、code 已登记、操作者留痕，并按有效期与撤销状态生效。
+#[test]
+fn waivers_require_known_code_operator_and_expiry() {
     let case = make("waiver", Some(base_mesh()), Some({
         let mut setup = base_setup();
         setup["solver"]["cores"] = json!(0);
@@ -249,17 +81,65 @@ fn waivers_unblock_gate_and_keep_reason() {
     let cfg = crate::config::Config::default();
     let error = gate(&case.root, &cfg).unwrap_err().to_string();
     assert!(error.contains("R7_CORES_INVALID"), "闸门信息需说明拦截项：{error}");
-    assert!(add_waiver(&case.root, "R7_CORES_INVALID", "  ", None).is_err());
-    let waiver = add_waiver(&case.root, "R7_CORES_INVALID", "本机只有单核许可，串行复算", Some("测试工程师".into())).unwrap();
-    assert_eq!(waiver.code, "R7_CORES_INVALID");
-    assert!(waiver.reason.contains("单核"));
-    assert_eq!(waiver.operator.as_deref(), Some("测试工程师"));
+    // 未知 code、空理由、缺少操作者都必须拒绝。
+    assert!(add_waiver(&case.root, "R7_TYPO", "理由", Some("测试工程师".into()), None, None).is_err());
+    assert!(add_waiver(&case.root, "R7_CORES_INVALID", "  ", Some("测试工程师".into()), None, None).is_err());
+    assert!(add_waiver(&case.root, "R7_CORES_INVALID", "单核许可", Some("  ".into()), None, None).is_err());
+    let first = add_waiver(
+        &case.root,
+        "R7_CORES_INVALID",
+        "本机只有单核许可，串行复算",
+        Some("测试工程师".into()),
+        Some("solve".into()),
+        Some(7),
+    )
+    .unwrap();
+    assert_eq!(first.code, "R7_CORES_INVALID");
+    assert_eq!(first.operator.as_deref(), Some("测试工程师"));
+    assert!(!first.expires_at.is_empty());
     let report = gate(&case.root, &cfg).unwrap();
     assert!(report.gate.passed);
     assert_eq!(report.gate.waived, vec!["R7_CORES_INVALID".to_string()]);
+
+    // 新理由追加为新记录，旧记录不被静默覆盖。
+    let second = add_waiver(
+        &case.root,
+        "R7_CORES_INVALID",
+        "复核后仍需单核",
+        Some("复核人".into()),
+        Some("case".into()),
+        Some(30),
+    )
+    .unwrap();
     let stored = load_waivers(&case.root).unwrap();
-    assert_eq!(stored.len(), 1);
-    assert!(case.root.join("00_agent/precheck/latest.json").is_file());
+    assert_eq!(stored.len(), 2, "豁免必须追加留痕，不能覆盖旧记录");
+    assert!(stored.iter().any(|waiver| waiver.id == first.id));
+    assert_ne!(first.id, second.id);
+
+    // 撤销后闸门重新阻断，撤销人与时间留痕。
+    let revoked = revoke_waiver(&case.root, &first.id, Some("安全员".into())).unwrap();
+    assert_eq!(revoked.revoked_by.as_deref(), Some("安全员"));
+    assert!(revoked.revoked_at.is_some());
+    // 第二条仍生效，撤销第一条不足以放开其他记录；先撤销第二条再验证闸门。
+    assert!(gate(&case.root, &cfg).is_ok());
+    revoke_waiver(&case.root, &second.id, Some("安全员".into())).unwrap();
+    assert!(gate(&case.root, &cfg).is_err());
+
+    // 过期记录不再生效。
+    let mut expired = add_waiver(
+        &case.root,
+        "R7_CORES_INVALID",
+        "临时豁免",
+        Some("测试工程师".into()),
+        Some("solve".into()),
+        Some(1),
+    )
+    .unwrap();
+    expired.expires_at = "2000-01-01 00:00:00".into();
+    let mut all = load_waivers(&case.root).unwrap();
+    all.last_mut().unwrap().expires_at = expired.expires_at.clone();
+    save_waivers(&case.root, &all).unwrap();
+    assert!(gate(&case.root, &cfg).is_err(), "过期豁免不得放行");
 }
 
 /// R8 的其余缺陷单独覆盖：命名口径、占位哈希、源网格缺失、空 QFX。
@@ -286,3 +166,97 @@ fn missing_setup_degrades_to_mesh_only() {
     assert!(report.gate.passed);
     assert!(report.findings.iter().all(|finding| finding.code.starts_with("R1_") || finding.code.starts_with("R2_") || finding.code.starts_with("R5_")));
 }
+
+/// ⑤ y+ 与 ⑥ 流量/能量守恒必须是实质规则，而不是只出 info。
+#[test]
+fn yplus_and_conservation_are_substantive_rules() {
+    let mut mesh = base_mesh();
+    mesh["y_plus"] = json!({"max": 340.0});
+    let mut setup = base_setup();
+    setup["measurement"]["inlet_mass_flow_kg_s"] = json!(0.42);
+    setup["measurement"]["outlet_mass_flow_kg_s"] = json!(0.17);
+    let case = make("yplus-mass", Some(mesh), Some(setup), Some(4096));
+    let report = run_case(&case);
+    let found = codes(&report);
+    assert!(found.contains(&"R5_YPLUS_HIGH"), "{found:?}");
+    assert!(found.contains(&"R6_MASS_IMBALANCE"), "{found:?}");
+    assert!(!report.gate.passed, "y+ 340 与 59% 流量偏差应阻断");
+}
+
+/// 默认示例必须是单区静态；跨区 MRF 示例单独标注 V-1 并被阻断。
+#[test]
+fn default_example_is_single_zone_and_mrf_example_is_blocked() {
+    let default: Value = serde_json::from_str(include_str!(
+        "../../assets/skills/ceiling-fan-cfd/assets/qflux.setup.example.json"
+    ))
+    .unwrap();
+    let case = make("default-example", Some(base_mesh()), Some(default), Some(4096));
+    let report = run_case(&case);
+    assert!(!codes(&report).contains(&"R2_REFERENCE_FRAME_UNSUPPORTED"), "默认示例不得包含跨区帧：{:?}", codes(&report));
+
+    let mrf: Value = serde_json::from_str(include_str!(
+        "../../assets/skills/ceiling-fan-cfd/assets/qflux.setup.mrf.example.json"
+    ))
+    .unwrap();
+    let case = make("mrf-example", Some(base_mesh()), Some(mrf), Some(4096));
+    let report = run_case(&case);
+    assert!(codes(&report).contains(&"R2_REFERENCE_FRAME_UNSUPPORTED"), "{:?}", codes(&report));
+    assert!(!report.gate.passed, "V-1 待裁定的跨区参考系不能判为通过");
+}
+
+/// 运行态：网格回读出现双区但没有 interface_* 组时，设置文件不能替代网格侧标注。
+#[test]
+fn runtime_two_zone_mesh_requires_interface_groups() {
+    let mut mesh = base_mesh();
+    mesh["physical_groups"] = json!([
+        {"dimension": 2, "name": "Wall"},
+        {"dimension": 3, "name": "fluid_stationary"},
+        {"dimension": 3, "name": "fluid_rotating"}
+    ]);
+    let mut setup = base_setup();
+    setup["mesh"].as_object_mut().unwrap().remove("zone_cells");
+    setup["boundaries"] = json!(["Wall"]);
+    let case = make("runtime-interface", Some(mesh), Some(setup), Some(4096));
+    let report = run_case(&case);
+    assert!(codes(&report).contains(&"R2_INTERFACE_MISSING"), "{:?}", codes(&report));
+    assert!(!report.gate.passed);
+}
+
+/// 相对 source_cgns 按案例根目录解析，不能因进程 CWD 不同误报缺失。
+#[test]
+fn relative_source_mesh_is_resolved_against_case_root() {
+    let mut setup = base_setup();
+    setup["mesh"]["source_cgns"] = json!("03_project/source.cgns");
+    let case = make("relative-source", Some(base_mesh()), Some(setup), Some(4096));
+    std::fs::write(case.root.join("03_project/source.cgns"), b"cgns fixture").unwrap();
+    let report = run_case(&case);
+    assert!(!codes(&report).contains(&"R8_SOURCE_MESH_MISSING"), "{:?}", codes(&report));
+}
+
+/// P2：y+ 与流量证据无法解析时要明确提示；证据指针必须指向实际命中的字段。
+#[test]
+fn unknown_evidence_is_reported_and_pointer_matches_source() {
+    let mut mesh = base_mesh();
+    mesh["y_plus"] = json!({"avg": 150.0});
+    let case = make("yplus-unknown", Some(mesh), Some(base_setup()), Some(4096));
+    let report = run_case(&case);
+    assert!(codes(&report).contains(&"R5_YPLUS_UNKNOWN"), "{:?}", codes(&report));
+
+    let mut mesh = base_mesh();
+    mesh["y_plus_max"] = json!(340.0);
+    let case = make("yplus-pointer", Some(mesh), Some(base_setup()), Some(4096));
+    let report = run_case(&case);
+    let finding = report
+        .findings
+        .iter()
+        .find(|finding| finding.code == "R5_YPLUS_HIGH")
+        .expect("应命中 y+ 阻断");
+    assert!(finding.evidence.ends_with("/y_plus_max"), "证据指针应与取值来源一致：{}", finding.evidence);
+
+    let mut setup = base_setup();
+    setup["measurement"]["inlet_flow_lpm"] = json!(1200.0);
+    let case = make("flow-unknown", Some(base_mesh()), Some(setup), Some(4096));
+    let report = run_case(&case);
+    assert!(codes(&report).contains(&"R6_CONSERVATION_EVIDENCE_UNKNOWN"), "{:?}", codes(&report));
+}
+

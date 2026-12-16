@@ -56,7 +56,19 @@ def boundary_target(name, table=None):
     for rule in legacy['prefix']:
         if name.startswith(rule['prefix']):
             return rule['target'], rule['note']+'（'+name+' → '+rule['target']+'）'
-    return None, name+' 不在命名表内：只允许 inlet、outlet、interface_*_stationary/rotating、Wall、Wall_rotating'
+    return None, name+' 不在命名表内：只允许 inlet、outlet、interface_*_stationary/rotating、Wall'
+
+
+def exception_names(table=None):
+    """命名表例外（未验证、默认关闭）；只有显式启用的例外才允许进入新设置。"""
+    return {s['name'] for s in (table or boundary_table())['names'] if 'exception' in s}
+
+
+def enabled_exceptions(cfg, table=None):
+    """从配置读取已显式启用的例外；默认一个都不启用。"""
+    switch = cfg.get('exceptions') or {}
+    return {spec['name'] for spec in (table or boundary_table())['names']
+            if 'exception' in spec and switch.get(spec['exception'])}
 
 
 def canonical_boundary(name, table=None):
@@ -101,9 +113,15 @@ def validate_config(cfg):
     """核对工况并推导角速度、检测面及首层理论厚度。"""
     if cfg.get('schema_version') != 1:raise ValueError('不支持的配置版本')
     if cfg['units']['cad'] not in ('mm', 'm') or cfg['units']['mesh'] != 'm':raise ValueError('需显式CAD单位及m制网格')
-    rpm = positive(cfg['operating']['rpm'], 'rpm')
+    raw_rpm = cfg['operating']['rpm']
+    if isinstance(raw_rpm, bool) or not isinstance(raw_rpm, (int, float)) or not math.isfinite(raw_rpm) or raw_rpm < 0:
+        raise ValueError('rpm必须为有限非负数（0 表示单区静态示例）')
+    rpm = float(raw_rpm)
     direction = cfg['operating']['direction_viewed_from_plus_z']
-    if direction not in ('clockwise', 'counterclockwise'):raise ValueError('需明确从+Z看的转向')
+    if rpm == 0:
+        direction = 'clockwise'
+    elif direction not in ('clockwise', 'counterclockwise'):
+        raise ValueError('需明确从+Z看的转向')
     diameter = positive(cfg['geometry']['swept_diameter_m'], 'swept_diameter_m')
     room = cfg['room'];outer = positive(room['outer_width_m'], 'outer_width_m')
     inner = positive(room['inner_width_m'], 'inner_width_m');height = positive(room['height_m'], 'height_m')

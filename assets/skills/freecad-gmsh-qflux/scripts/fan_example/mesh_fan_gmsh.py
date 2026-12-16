@@ -80,8 +80,10 @@ def classify_surfaces(regions, signatures):
         if len(adjacent) == 2:
             if set(adjacent) == {"fluid_rotating", "fluid_stationary_inlet"}:
                 patch = "interface_inlet"
+                patches = ["interface_inlet_stationary", "interface_inlet_rotating"]
             elif set(adjacent) == {"fluid_rotating", "fluid_stationary_outlet"}:
                 patch = "interface_outlet"
+                patches = ["interface_outlet_stationary", "interface_outlet_rotating"]
             else:
                 raise RuntimeError(f"不合理区域接口：{adjacent}")
         elif len(adjacent) == 1:
@@ -100,21 +102,26 @@ def classify_surfaces(regions, signatures):
                 raise RuntimeError(f"原始面被重复匹配：{item}")
             used_signatures.add(index)
             patch = item["patch"]
+            patches = [patch]
             record.update(source_face=item["face"], area_relative_error=area_error,
                           center_distance_mm=distance, duct=bool(item.get("duct")))
         else:
             raise RuntimeError(f"面 {tag} 有 {len(adjacent)} 个相邻体")
-        groups.setdefault(patch, []).append(int(tag))
+        # 交界面两侧分别进入命名表的 *_stationary / *_rotating，避免输出歧义旧名。
+        for name in patches:
+            groups.setdefault(name, []).append(int(tag))
         record["patch"] = patch
+        record["patches"] = patches
         matches.append(record)
     required = {i["patch"] for i in signatures if not i["patch"].startswith("interface_")}
-    required.update(["interface_inlet", "interface_outlet"])
+    required.update(["interface_inlet_stationary", "interface_inlet_rotating",
+                     "interface_outlet_stationary", "interface_outlet_rotating"])
     if set(groups) != required or len(used_signatures) != len(signatures) - 4:
         raise RuntimeError("边界面覆盖不完整")
     return groups, matches
 
 
-def geo_script(groups, regions, duct_tags):
+def geo_script(groups, regions, duct_tags, rotor_wall_tags):
     """生成可直接用 Gmsh GUI/命令行重复执行的几何和网格尺寸脚本。"""
     lines = [
         "// 风扇 CFD 初始体网格；长度单位 mm；由 mesh_fan_gmsh.py 生成。",
@@ -143,9 +150,9 @@ def geo_script(groups, regions, duct_tags):
         lines.append(f'Physical Surface("{name}", {index}) = {{{values}}};')
     for index, (name, tag) in enumerate(sorted(regions.items()), 201):
         lines.append(f'Physical Volume("{name}", {index}) = {{{tag}}};')
-    # 壁面按参考系命名：Wall_rotating 为旋转参考系壁面，Wall 为该区内全部绝对静止壁。
+    # 壁面统一为 Wall；旋转区壁面按所属网格区识别，用于局部加密，不靠壁面名区分参考系。
     # 管壁也并入 Wall，但沿用旧版做法不参与静止尺寸场，避免整条流道被加密。
-    rotor_tags = ", ".join(map(str, groups["Wall_rotating"]))
+    rotor_tags = ", ".join(map(str, rotor_wall_tags))
     stator_tags = ", ".join(map(str, [tag for tag in groups["Wall"] if tag not in duct_tags]))
     lines += [
         "// 叶片、轮毂及锥罩表面附近加密。",
@@ -170,7 +177,7 @@ def geo_script(groups, regions, duct_tags):
         'Field[6].F = "0.4 + 0.4*Max(0,Sqrt(x*x+y*y)-21) + 0.5*Max(0,Abs(z+10.5)-1.5)";',
         "Field[7] = Min; Field[7].FieldsList = {2, 4, 5, 6};",
         "Background Field = 7;",
-        "// 此网格不含棱柱边界层。MRF 旋转区内的壁面仍按参考系区分：Wall 绝对静止、Wall_rotating 随旋转区静止。",
+        "// 此网格不含棱柱边界层。壁面统一为 Wall；旋转区壁面按所属网格区识别，参考系由该区声明。",
     ]
     return "\n".join(lines) + "\n"
 
@@ -204,7 +211,11 @@ def prepare():
         regions, measures = classify_volumes(report)
         groups, matches = classify_surfaces(regions, signatures)
         duct_tags = {match["entity"] for match in matches if match.get("duct")}
-        (destination / "fan_cfd.geo").write_text(geo_script(groups, regions, duct_tags), encoding="utf-8")
+        rotor_wall_tags = [match["entity"] for match in matches
+                           if match["patch"] == "Wall" and match["adjacent_regions"] == ["fluid_rotating"]]
+        if not rotor_wall_tags:
+            raise RuntimeError("旋转区没有识别到壁面，无法建立叶尖局部加密")
+        (destination / "fan_cfd.geo").write_text(geo_script(groups, regions, duct_tags, rotor_wall_tags), encoding="utf-8")
         manifest = {
             "source_directory": str(source), "output_directory": str(destination),
             "gmsh_executable": str(GMSH_EXECUTABLE), "gmsh_api_version": gmsh.__version__,

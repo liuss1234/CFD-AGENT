@@ -104,7 +104,7 @@ def check_topology(tets, zones, coords, centers, volume, manifest):
         bad_incidence = int(np.count_nonzero(right-left != required_incidence))
         if name.startswith("interface_"):
             interface_triangles += len(triangles)
-            other = "fluid_stationary_inlet" if name == "interface_inlet" else "fluid_stationary_outlet"
+            other = "fluid_stationary_inlet" if name.startswith("interface_inlet") else "fluid_stationary_outlet"
             expected_zones = np.sort([region_entities["fluid_rotating"],region_entities[other]])
             valid = right-left == 2
             actual_zones = np.sort(np.stack([zones[order[left[valid]]//4],
@@ -207,8 +207,7 @@ def write_report(directory, report, manifest):
         lines.append(f"| {name} | {item['triangles']:,} | {item['incorrect_face_incidence']} | {item['incorrect_neighbor_regions']} |")
     lines += [
         "", "两个 interface 面组均要求每个三角形恰好属于两侧各一个四面体，节点编号与三角形连接完全共用。",
-        "Wall_rotating 是旋转参考系内的壁面（转子接触面），随旋转区静止；Wall 是该区内所有绝对静止壁的统一名称，旋转区内的管壁与电机壳同样为 Wall。",
-        "壁面按参考系而不是按部件命名（命名策略 v0.1.59），同一 Wall 组可跨多个网格区。",
+        "壁面统一为 Wall：绝对静止壁与随转子静止的壁面不再单列；旋转参考系由网格区声明（命名策略 v0.1.59），同一 Wall 组可跨多个网格区。",
         "", "## 使用限制与后续复核", "",
         "- 本网格用于几何、接口及初步计算验证，不含棱柱边界层，也没有完成网格无关性研究。",
         "- 本次建立共形 MRF 区域；瞬态滑移网格需要在目标求解器中按其要求分离/配对接口并验证相对旋转。",

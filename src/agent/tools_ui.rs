@@ -240,9 +240,18 @@ pub(super) fn failure_limit(name: &str) -> usize {
 /// 判断 GUI 脚本是否包含求解启动特征；命中时才触发求解准入门禁。
 pub(super) fn gui_launches_solver(code: &str) -> bool {
     let lower = code.to_ascii_lowercase();
-    ["startsolver", "start_solver", "run_qcore", "qcore"]
-        .iter()
-        .any(|marker| lower.contains(marker))
+    [
+        "startsolver",
+        "start_solver",
+        "run_qcore",
+        "qcore",
+        "qsolver",
+        "icmdrun",
+        "run_solver",
+        "solve_case",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
 }
 
 /// 人类可读的文件大小

@@ -86,33 +86,40 @@ fn residual_trend_produces_divergence_candidate() {
     assert!(diagnosis.candidates.iter().any(|candidate| candidate.rule == "D12_RESIDUAL_NAN"));
 }
 
-/// 同一失败最多重跑一次：未确认禁止、确认后放行一次、再次失败即停止。
+/// 重跑必须有人工申请：模型自签拒绝，界面申请后放行一次，再次失败即停止。
 #[test]
-fn rerun_budget_allows_one_confirmed_attempt() {
+fn rerun_requires_human_request_and_allows_one_attempt() {
     let root = temp_root("rerun");
     let input = sample("solve", "License checkout failed: license server not responding");
     let diagnosis = diagnose(&input);
     record(&root, &diagnosis, &input).unwrap();
 
-    // 首次失败允许用户自行重试，不立刻阻断。
-    rerun_gate(&root).unwrap();
+    // 出现失败诊断后，任何重跑都先阻断，首次失败也不再免确认。
+    assert!(rerun_gate(&root, "solve").is_err());
+    // 模型自签 confirm_rerun=true 但没有人工申请文件时必须拒绝。
+    assert!(authorize(&root, &diagnosis.id, true).is_err());
     assert!(authorize(&root, &diagnosis.id, false).is_err());
-    assert!(authorize(&root, "another-id", true).is_err());
-
+    assert!(rerun_gate(&root, "solve").is_err());
+    // 界面写入人工申请后才允许授权一次，并留下操作者与时间。
+    let request = request_rerun(&root, &diagnosis.id, Some("现场工程师".into())).unwrap();
+    assert_eq!(request.operator, "现场工程师");
     authorize(&root, &diagnosis.id, true).unwrap();
-    rerun_gate(&root).unwrap();
+    let state = rerun_state(&root);
+    assert_eq!(state.confirmed_by.as_deref(), Some("现场工程师"));
+    assert!(state.confirmed_at.is_some());
+    rerun_gate(&root, "solve").unwrap();
     consume(&root);
     let state = rerun_state(&root);
     assert_eq!(state.reruns, 1);
     assert!(!state.authorized);
 
-    // 同一失败再次出现（streak≥2）时停止自动重跑。
+    // 同一失败再次出现时停止自动重跑。
     let again = diagnose(&input);
     record(&root, &again, &input).unwrap();
     let state = rerun_state(&root);
     assert_eq!(state.reruns, 1);
     assert_eq!(state.streak, 2);
-    let blocked = rerun_gate(&root).unwrap_err().to_string();
+    let blocked = rerun_gate(&root, "solve").unwrap_err().to_string();
     assert!(blocked.contains("已按诊断重跑过一次"), "{blocked}");
     // 证据变化说明是新失败，额度重置。
     let changed = sample("solve", "License checkout failed: different server message");
@@ -122,8 +129,36 @@ fn rerun_budget_allows_one_confirmed_attempt() {
     assert_eq!(rerun_state(&root).streak, 1);
 
     clear(&root);
-    assert!(rerun_gate(&root).is_ok());
+    assert!(rerun_gate(&root, "solve").is_ok());
     let _ = std::fs::remove_dir_all(root);
+}
+
+/// 证据行按字符边界截断（中英混排不 panic），并脱敏用户目录/邮箱/IP/长令牌。
+#[test]
+fn evidence_lines_truncate_on_char_boundary_and_redact() {
+    let long = "壁面边界条件".repeat(80);
+    let log = format!(
+        "license /home/alice/work/case failed for user@example.com at 192.168.1.9 token {} {long}",
+        "a".repeat(32)
+    );
+    let input = sample("solve", &log);
+    let diagnosis = diagnose(&input);
+    let candidate = diagnosis
+        .candidates
+        .iter()
+        .find(|candidate| candidate.category == Category::License.as_str())
+        .expect("应命中许可类");
+    let joined = candidate.evidence.join("\n");
+    for marker in ["<user>", "<email>", "<ip>", "<token>"] {
+        assert!(joined.contains(marker), "证据未脱敏 {marker}：{joined}");
+    }
+    for line in &candidate.evidence {
+        assert!(line.chars().count() <= 260, "证据行未按字符截断：{}", line.chars().count());
+    }
+    // 契约拒绝与用户取消不进入诊断，避免占用重跑额度。
+    assert!(!looks_runtime("拒绝沿用旧结果：尚未产生新的求解输出"));
+    assert!(!looks_runtime("已取消等待"));
+    assert!(looks_runtime("mpiexec: unable to init hydra"));
 }
 
 /// 诊断记录落盘，latest.json 与带编号副本同时存在，且失败日志留档。
@@ -140,3 +175,81 @@ fn diagnosis_is_persisted_with_evidence() {
     assert_eq!(stored["candidates"][0]["category"], "mpi");
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// 真实失败路径：工具名 qflux_run 落盘为 solve 阶段，闸门必须拦截；申请文件在案例外。
+#[test]
+fn tool_failure_normalizes_stage_and_blocks_real_gate() {
+    use crate::precheck::samples;
+    let case = samples::make(
+        "diag-stage",
+        Some(samples::base_mesh()),
+        Some(samples::base_setup()),
+        Some(4096),
+    );
+    let (diagnosis, text) = from_failure(
+        &case.root,
+        "qflux_run",
+        "License checkout failed: license server not responding",
+    )
+    .expect("运行期失败应生成诊断");
+    assert_eq!(diagnosis.stage, "solve");
+    assert_eq!(rerun_state(&case.root).stage, "solve");
+    assert!(text.contains("重跑"), "诊断文本应提示人工确认：{text}");
+    assert!(!request_path(&case.root).starts_with(&case.root), "申请文件必须移出案例目录");
+    assert!(rerun_gate(&case.root, "solve").is_err());
+    assert!(rerun_gate(&case.root, "mesh").is_ok());
+    request_rerun(&case.root, &diagnosis.id, Some("集成测试".into())).unwrap();
+    authorize(&case.root, &diagnosis.id, true).unwrap();
+    rerun_gate(&case.root, "solve").unwrap();
+    clear(&case.root);
+    assert!(!request_path(&case.root).exists(), "成功后应清理申请文件");
+}
+
+/// S0-2：案例内 rerun.json / rerun-request.json 一律不认，模型换参数也不能清零额度。
+#[test]
+fn case_internal_rerun_files_and_manual_args_cannot_reset_quota() {
+    use crate::precheck::samples;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+    let case = samples::make(
+        "quota-forgery",
+        Some(samples::base_mesh()),
+        Some(samples::base_setup()),
+        Some(4096),
+    );
+    let (diagnosis, _) = from_failure(&case.root, "qflux_run", "License checkout failed").unwrap();
+    let before = rerun_state(&case.root);
+    // 伪造案例内状态与申请：闸门只能读应用配置目录，必须继续阻断。
+    let case_diag = dir(&case.root);
+    std::fs::create_dir_all(&case_diag).unwrap();
+    std::fs::write(
+        case_diag.join("rerun.json"),
+        serde_json::to_vec(&serde_json::json!({"signature": before.signature, "diagnosis_id": diagnosis.id, "stage": "solve", "reruns": 0, "streak": 1, "authorized": true, "updated_at": "x"})).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        case_diag.join("rerun-request.json"),
+        serde_json::to_vec(&serde_json::json!({"diagnosis_id": diagnosis.id, "operator": "模型伪造", "requested_at": "x"})).unwrap(),
+    )
+    .unwrap();
+    assert!(authorize(&case.root, &diagnosis.id, true).is_err(), "案例内申请不得被接受");
+    assert!(rerun_gate(&case.root, "solve").is_err(), "案例内状态不得放行");
+
+    // 手动 qflux_diagnose 换 stage/log 只出结论，不改额度。
+    let mut cfg = crate::config::Config::default();
+    let mut wf = crate::workflow::Workflow::default();
+    wf.reset(case.root.to_string_lossy().to_string());
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut emit = |_event: crate::tools::ToolEv| {};
+    let mut ctx = crate::tools::ToolCtx { cfg: &mut cfg, wf: &mut wf, cancel: &cancel, emit: &mut emit };
+    let text = tool(
+        &serde_json::json!({"stage": "mesh"}),
+        &mut ctx,
+    )
+    .unwrap();
+    assert!(text.contains("未改变重跑额度"), "{text}");
+    assert_eq!(rerun_state(&case.root).signature, before.signature);
+    assert_eq!(rerun_state(&case.root).reruns, before.reruns);
+    clear(&case.root);
+}
+

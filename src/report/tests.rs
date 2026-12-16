@@ -22,14 +22,15 @@ fn make(name: &str, cells: u64, sicn: f64, rpm: f64, with_precheck: bool) -> Cas
     let mut setup = json!({
         "naming_version": "v0.1.59", "model": "example_fan", "rpm": rpm,
         "mesh": {"zone_cells": {"fluid_stationary": cells / 2, "fluid_rotating": cells / 2}},
-        "boundaries": ["Wall", "Wall_rotating"],
+        "boundaries": ["Wall", "interface_rotor_stator_stationary", "interface_rotor_stator_rotating"],
         "physics": {"omega_rad_s": rpm * std::f64::consts::PI / 30.0, "energy": false, "gravity": false,
             "density_kg_m3": 1.184, "viscosity_Pa_s": 1.849e-05, "temperature_K": 298.15, "reference_pressure_Pa": 101325.0},
         "solver": {"cores": 4, "max_iterations": 3000, "save_interval": 100,
             "initial_k_m2_s2": 0.00375, "initial_epsilon_m2_s3": 0.00866430437576842},
+        "exceptions": {"internal_interface": true},
         "reference_frames": [
-            {"zone": "fluid_stationary", "boundaries": ["Wall"], "frame": 0},
-            {"zone": "fluid_rotating", "boundaries": ["Wall_rotating"], "frame": 1}
+            {"zone": "fluid_stationary", "boundaries": [], "frame": 0},
+            {"zone": "fluid_rotating", "boundaries": ["Wall"], "frame": 1}
         ],
         "measurement": {"radius_m": 0.7, "diameter_m": 1.4, "center_m": [0.0, 0.0, 1.0]},
     });
@@ -40,7 +41,11 @@ fn make(name: &str, cells: u64, sicn: f64, rpm: f64, with_precheck: bool) -> Cas
         "kind": "mesh", "valid": true, "units": "m", "dimension": 3,
         "cells": cells, "nodes": cells / 5, "min_sicn": sicn,
         "bbox": [[-3.25, -3.25, 0.0], [3.25, 3.25, 4.0]],
-        "physical_groups": [{"dimension": 2, "name": "Wall"}, {"dimension": 2, "name": "Wall_rotating"}],
+        "physical_groups": [
+            {"dimension": 2, "name": "Wall"},
+            {"dimension": 2, "name": "interface_rotor_stator_stationary"},
+            {"dimension": 2, "name": "interface_rotor_stator_rotating"}
+        ],
         "gmsh_version": "4.13.1"
     });
     let outcome = json!({
@@ -90,7 +95,7 @@ fn report_is_offline_and_self_contained() {
     assert!(report.html.contains("<style>"));
     assert!(report.html.contains("不构成网格无关性、实验精度或工程验收结论"));
     assert!(report.html.contains("预检通过"), "预检结论应进入报告");
-    assert!(report.html.contains("Wall_rotating"));
+    assert!(report.html.contains("Wall"));
 }
 
 /// 缺字段标注“未记录”，且不因缺证据编造数值。

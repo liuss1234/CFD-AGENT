@@ -1,0 +1,512 @@
+{
+  "acceptance": {
+    "diagnosis_top3": {
+      "rate": 1.0,
+      "status": "measured",
+      "value": "20/20"
+    },
+    "gate": {
+      "mock_passed": "12/12",
+      "passed": true
+    },
+    "precheck_false_positive": {
+      "rate": 0.0,
+      "status": "measured",
+      "value": "0/10"
+    },
+    "precheck_recall": {
+      "rate": 1.0,
+      "status": "measured",
+      "value": "20/20"
+    },
+    "real_chain": {
+      "cases": 12,
+      "reason": "无 CI 许可证；真实层只记录、不伪造，需人工抽样",
+      "status": "not_run"
+    },
+    "report_generated": {
+      "rate": 1.0,
+      "status": "measured",
+      "value": "20/20"
+    },
+    "repro_hash_consistency": {
+      "status": "measured",
+      "value": "3/3"
+    }
+  },
+  "agent_version": "0.1.59",
+  "calls": 62,
+  "cases": [
+    {
+      "calls": 1,
+      "elapsed_ms": 194,
+      "expected": {
+        "recall": ">=80%",
+        "samples": 20
+      },
+      "kind": "precheck",
+      "layer": "mock",
+      "manual_interventions": 0,
+      "name": "precheck:defect-recall",
+      "observed": {
+        "hits": 20,
+        "rate": 1.0,
+        "total": 20
+      },
+      "passed": true,
+      "status": "passed"
+    },
+    {
+      "calls": 1,
+      "elapsed_ms": 84,
+      "expected": {
+        "false_positive": "<=10%",
+        "samples": 10
+      },
+      "kind": "precheck",
+      "layer": "mock",
+      "manual_interventions": 0,
+      "name": "precheck:normal-false-positive",
+      "observed": {
+        "hits": 0,
+        "rate": 0.0,
+        "total": 10
+      },
+      "passed": true,
+      "status": "passed"
+    },
+    {
+      "calls": 2,
+      "elapsed_ms": 8,
+      "expected": {
+        "blocked": true,
+        "code": "R0_NO_EVIDENCE"
+      },
+      "kind": "precheck",
+      "layer": "mock",
+      "manual_interventions": 0,
+      "name": "precheck:empty-evidence",
+      "observed": {
+        "blocked": true,
+        "code_found": true
+      },
+      "passed": true,
+      "status": "passed"
+    },
+    {
+      "calls": 4,
+      "elapsed_ms": 21,
+      "expected": {
+        "allowed_with_waiver": true,
+        "blocked_after_revoke": true,
+        "blocked_without_waiver": true
+      },
+      "kind": "waiver",
+      "layer": "mock",
+      "manual_interventions": 1,
+      "name": "precheck:waiver",
+      "observed": {
+        "allowed": true,
+        "blocked": true,
+        "blocked_again": true,
+        "revoked": true
+      },
+      "passed": true,
+      "status": "passed"
+    },
+    {
+      "calls": 20,
+      "elapsed_ms": 0,
+      "expected": {
+        "samples": 20,
+        "top3": ">=70%"
+      },
+      "kind": "diagnosis",
+      "layer": "mock",
+      "manual_interventions": 0,
+      "name": "diagnosis:top3",
+      "observed": {
+        "hits": 20,
+        "rate": 1.0,
+        "total": 20
+      },
+      "passed": true,
+      "status": "passed"
+    },
+    {
+      "calls": 7,
+      "elapsed_ms": 18,
+      "expected": {
+        "blocked_before_confirmation": true,
+        "model_cannot_self_sign": true,
+        "one_confirmed_rerun": true,
+        "repeat_blocked": true
+      },
+      "kind": "rerun",
+      "layer": "mock",
+      "manual_interventions": 1,
+      "name": "diagnosis:rerun-budget",
+      "observed": {
+        "allowed_once": true,
+        "authorized": true,
+        "blocked_before": true,
+        "second_blocked": true,
+        "self_signed_rejected": true
+      },
+      "passed": true,
+      "status": "passed"
+    },
+    {
+      "calls": 20,
+      "elapsed_ms": 159,
+      "expected": {
+        "generated": "20/20",
+        "numbers_consistent": "20/20",
+        "offline": true
+      },
+      "kind": "report",
+      "layer": "mock",
+      "manual_interventions": 0,
+      "name": "report:20-cases",
+      "observed": {
+        "consistent": 20,
+        "generated": 20,
+        "hits": 20,
+        "total": 20
+      },
+      "passed": true,
+      "status": "passed"
+    },
+    {
+      "calls": 3,
+      "elapsed_ms": 10,
+      "expected": {
+        "card_exported": true,
+        "hashes_equal": "3/3"
+      },
+      "kind": "repro",
+      "layer": "mock",
+      "manual_interventions": 0,
+      "name": "repro:deterministic",
+      "observed": {
+        "equal": true,
+        "hash": "b8403db4903066bdadeaa07f2451c732720868f9d2e0f6251a800770eca21ae0"
+      },
+      "passed": true,
+      "status": "passed"
+    },
+    {
+      "calls": 1,
+      "elapsed_ms": 7,
+      "expected": {
+        "codes": [
+          "R1_UNITS_NOT_METRIC"
+        ]
+      },
+      "kind": "precheck",
+      "layer": "mock",
+      "manual_interventions": 0,
+      "name": "precheck:units",
+      "observed": {
+        "codes": [
+          "R1_UNITS_NOT_METRIC",
+          "R5_BOUNDARY_LAYER_MISSING",
+          "R8_QFLUX_ROOT"
+        ],
+        "missing": []
+      },
+      "passed": true,
+      "status": "passed"
+    },
+    {
+      "calls": 1,
+      "elapsed_ms": 7,
+      "expected": {
+        "codes": [
+          "R2_LEGACY_BOUNDARY_NAME"
+        ]
+      },
+      "kind": "precheck",
+      "layer": "mock",
+      "manual_interventions": 0,
+      "name": "precheck:legacy-name",
+      "observed": {
+        "codes": [
+          "R2_LEGACY_BOUNDARY_NAME",
+          "R5_BOUNDARY_LAYER_MISSING",
+          "R8_QFLUX_ROOT"
+        ],
+        "missing": []
+      },
+      "passed": true,
+      "status": "passed"
+    },
+    {
+      "calls": 1,
+      "elapsed_ms": 7,
+      "expected": {
+        "codes": [
+          "R2_INTERFACE_UNPAIRED"
+        ]
+      },
+      "kind": "precheck",
+      "layer": "mock",
+      "manual_interventions": 0,
+      "name": "precheck:unpaired-interface",
+      "observed": {
+        "codes": [
+          "R2_INTERFACE_UNPAIRED",
+          "R2_INTERFACE_MISSING",
+          "R5_BOUNDARY_LAYER_MISSING",
+          "R8_QFLUX_ROOT"
+        ],
+        "missing": []
+      },
+      "passed": true,
+      "status": "passed"
+    },
+    {
+      "calls": 1,
+      "elapsed_ms": 7,
+      "expected": {
+        "codes": [
+          "R7_MRF_NO_ROTATION"
+        ]
+      },
+      "kind": "precheck",
+      "layer": "mock",
+      "manual_interventions": 0,
+      "name": "precheck:mrf-rotation",
+      "observed": {
+        "codes": [
+          "R5_BOUNDARY_LAYER_MISSING",
+          "R7_MRF_NO_ROTATION",
+          "R8_QFLUX_ROOT"
+        ],
+        "missing": []
+      },
+      "passed": true,
+      "status": "passed"
+    },
+    {
+      "calls": 0,
+      "elapsed_ms": 0,
+      "expected": {
+        "layer": "real"
+      },
+      "kind": "real",
+      "layer": "real",
+      "manual_interventions": 0,
+      "name": "real:01",
+      "observed": {
+        "reason": "真实几何：需要 FreeCAD 与用户模型",
+        "status": "not_run"
+      },
+      "passed": false,
+      "status": "not_run"
+    },
+    {
+      "calls": 0,
+      "elapsed_ms": 0,
+      "expected": {
+        "layer": "real"
+      },
+      "kind": "real",
+      "layer": "real",
+      "manual_interventions": 0,
+      "name": "real:02",
+      "observed": {
+        "reason": "真实网格：需要 Gmsh 与验收网格",
+        "status": "not_run"
+      },
+      "passed": false,
+      "status": "not_run"
+    },
+    {
+      "calls": 0,
+      "elapsed_ms": 0,
+      "expected": {
+        "layer": "real"
+      },
+      "kind": "real",
+      "layer": "real",
+      "manual_interventions": 0,
+      "name": "real:03",
+      "observed": {
+        "reason": "真实前处理：需要 QFLUX 与 qfxPyApi",
+        "status": "not_run"
+      },
+      "passed": false,
+      "status": "not_run"
+    },
+    {
+      "calls": 0,
+      "elapsed_ms": 0,
+      "expected": {
+        "layer": "real"
+      },
+      "kind": "real",
+      "layer": "real",
+      "manual_interventions": 0,
+      "name": "real:04",
+      "observed": {
+        "reason": "真实分区：需要 mpiexec 与许可证",
+        "status": "not_run"
+      },
+      "passed": false,
+      "status": "not_run"
+    },
+    {
+      "calls": 0,
+      "elapsed_ms": 0,
+      "expected": {
+        "layer": "real"
+      },
+      "kind": "real",
+      "layer": "real",
+      "manual_interventions": 0,
+      "name": "real:05",
+      "observed": {
+        "reason": "真实求解：需要 QFLUX 许可证",
+        "status": "not_run"
+      },
+      "passed": false,
+      "status": "not_run"
+    },
+    {
+      "calls": 0,
+      "elapsed_ms": 0,
+      "expected": {
+        "layer": "real"
+      },
+      "kind": "real",
+      "layer": "real",
+      "manual_interventions": 0,
+      "name": "real:06",
+      "observed": {
+        "reason": "真实合并：需要分区产物",
+        "status": "not_run"
+      },
+      "passed": false,
+      "status": "not_run"
+    },
+    {
+      "calls": 0,
+      "elapsed_ms": 0,
+      "expected": {
+        "layer": "real"
+      },
+      "kind": "real",
+      "layer": "real",
+      "manual_interventions": 0,
+      "name": "real:07",
+      "observed": {
+        "reason": "真实后处理：需要监测与场文件",
+        "status": "not_run"
+      },
+      "passed": false,
+      "status": "not_run"
+    },
+    {
+      "calls": 0,
+      "elapsed_ms": 0,
+      "expected": {
+        "layer": "real"
+      },
+      "kind": "real",
+      "layer": "real",
+      "manual_interventions": 0,
+      "name": "real:08",
+      "observed": {
+        "reason": "真实诊断：需要真实失败日志",
+        "status": "not_run"
+      },
+      "passed": false,
+      "status": "not_run"
+    },
+    {
+      "calls": 0,
+      "elapsed_ms": 0,
+      "expected": {
+        "layer": "real"
+      },
+      "kind": "real",
+      "layer": "real",
+      "manual_interventions": 0,
+      "name": "real:09",
+      "observed": {
+        "reason": "真实预检：需要真实回读报告",
+        "status": "not_run"
+      },
+      "passed": false,
+      "status": "not_run"
+    },
+    {
+      "calls": 0,
+      "elapsed_ms": 0,
+      "expected": {
+        "layer": "real"
+      },
+      "kind": "real",
+      "layer": "real",
+      "manual_interventions": 0,
+      "name": "real:10",
+      "observed": {
+        "reason": "真实报告：需要真实结果",
+        "status": "not_run"
+      },
+      "passed": false,
+      "status": "not_run"
+    },
+    {
+      "calls": 0,
+      "elapsed_ms": 0,
+      "expected": {
+        "layer": "real"
+      },
+      "kind": "real",
+      "layer": "real",
+      "manual_interventions": 0,
+      "name": "real:11",
+      "observed": {
+        "reason": "真实复现卡：需要真实输入哈希",
+        "status": "not_run"
+      },
+      "passed": false,
+      "status": "not_run"
+    },
+    {
+      "calls": 0,
+      "elapsed_ms": 0,
+      "expected": {
+        "layer": "real"
+      },
+      "kind": "real",
+      "layer": "real",
+      "manual_interventions": 0,
+      "name": "real:12",
+      "observed": {
+        "reason": "真实 Bench：需要 CI 许可证，当前人工抽样",
+        "status": "not_run"
+      },
+      "passed": false,
+      "status": "not_run"
+    }
+  ],
+  "elapsed_ms": 547,
+  "failure_categories": {},
+  "first_pass": 10,
+  "generated_at": "2026-12-16 12:55:10",
+  "implemented": 12,
+  "manual_interventions": 2,
+  "naming_version": "v0.1.59",
+  "not_run": 12,
+  "passed": 12,
+  "planned": 24,
+  "suite": "mock",
+  "tokens": {
+    "local_tokens": 0,
+    "reason": "mock/契约层不调用模型；token 消耗在真实链路另行采集"
+  },
+  "total": 12
+}

@@ -7,7 +7,7 @@
 <API Python> scripts/qflux_adapter.py readback --config setup.json --output-dir checks --qflux-home <installation>
 ```
 
-配置见`assets/qflux.setup.example.json`，所有路径需改成本机新阶段。边界口径按 [命名表](boundary-names.json)：`boundaries` 只列 `Wall`/`Wall_rotating`/`interface_rotor_stator_*`，`boundary_zones` 给出每区边界、`reference_frames` 给出参考系（不再有逐部件壁面名清单）、`interfaces` 给出内部交界面对；`naming_version` 记录口径版本。旧配置（逐部件 `wall_*`、`if_rotor_*`、`rotating_wall_boundaries`）只读兼容：适配器在内存中映射并打印迁移提示，不静默改写文件；逐部件旋转壁面无法映射到 `Wall_rotating` 时直接报错要求重新生成。两次独立进程；setup不求解，目标存在则停止。自动回读区数、单元/节点、边界、转速/原点、壁面参考系（`Wall`=0、`Wall_rotating`=1）、物性、接口在`interfaceGroup`的实际注册、检测面监控名称/类型/绑定和迭代保存。当前回读器尚不独立核验检测圆的实际几何半径/位置；该项须另用本机API或可视化证据确认。嵌套绑定逐层写回，保留对象生命周期；保存全新暂存QFX后原子改名，避免旧HDF5组残留。
+配置见`assets/qflux.setup.example.json`，所有路径需改成本机新阶段。边界口径按 [命名表](boundary-names.json)：`boundaries` 只列 `Wall`（以及显式启用时的唯一例外 `interface_rotor_stator_*`），`boundary_zones` 给出每区边界、`reference_frames` 按网格区给出参考系（不再有逐部件壁面名清单）、`interfaces` 给出内部交界面对；`naming_version` 记录口径版本。旧配置（逐部件 `wall_*`、`if_rotor_*`、`rotating_wall_boundaries`）只读兼容：适配器在内存中映射并打印迁移提示，不静默改写文件；未启用的例外出现在配置或网格里时直接报错要求显式启用或重新生成。两次独立进程；setup不求解，目标存在则停止。自动回读区数、单元/节点、边界、转速/原点、壁面参考系（按区声明；同名跨区壁面在适配器准备阶段直接拒绝，预检以 `R2_REFERENCE_FRAME_UNSUPPORTED` 阻断，属 V-1 待裁定）、物性、接口在`interfaceGroup`的实际注册、检测面监控名称/类型/绑定和迭代保存。当前回读器尚不独立核验检测圆的实际几何半径/位置；该项须另用本机API或可视化证据确认。嵌套绑定逐层写回，保留对象生命周期；保存全新暂存QFX后原子改名，避免旧HDF5组残留。
 
 可由本案例与网格验收报告生成配置：`make_qflux_config.py --case CASE --quality quality.json --mesh fan.cgns --target new/fan.qfx --result-dir new/result --output setup.json`。该脚本按命名表去重合并各区边界并校验，写出 `naming_version`/`boundary_zones`/`reference_frames`/`interfaces`；报告仍带旧名时映射并提示，未知名直接拒绝。其中松弛和初始化值沿模板示例，应在运行前按本机API及已确认方案复核。
 

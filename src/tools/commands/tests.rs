@@ -189,6 +189,69 @@ fn shell_dangerous_commands_still_blocked() {
     ));
 }
 
+/// 求解入口识别：配置的 qcore、QSolver、mpiexec 包裹的求解器与 qflux_runs 脚本都算求解。
+/// 这些命令在 run_command 中必须先过统一预检闸门，不能被白名单绕过。
+#[test]
+fn solver_entry_detection_covers_configured_and_wrapped_solvers() {
+    let (mut cfg, _wf, _cancel) = ctx_setup();
+    cfg.qflux.qcore = "qcore.exe".into();
+    assert!(looks_like_solver("qcore.exe", &[], &cfg));
+    assert!(looks_like_solver("QSolver.exe", &[], &cfg));
+    assert!(looks_like_solver(
+        "mpiexec",
+        &["-n".into(), "4".into(), "qcore.exe".into()],
+        &cfg
+    ));
+    assert!(looks_like_solver(
+        "python",
+        &["03_project/qflux_runs/run.py".into()],
+        &cfg
+    ));
+    assert!(!looks_like_solver("python", &["02_mesh/mesh.py".into()], &cfg));
+    assert!(!looks_like_solver("gmsh", &["02_mesh/mesh.geo".into()], &cfg));
+}
+
+/// PowerShell 的 -EncodedCommand 及 -enc/-ec/-e 缩写都按 UTF-16LE 解码后再识别。
+#[test]
+fn powershell_encoded_command_variants_are_decoded() {
+    let (cfg, _wf, _cancel) = ctx_setup();
+    // base64(UTF-16LE("qcore -p"))
+    let payload = "cQBjAG8AcgBlACAALQBwAA==";
+    for flag in ["-EncodedCommand", "-enc", "-ec", "-e"] {
+        assert!(
+            looks_like_solver("powershell", &[flag.into(), payload.into()], &cfg),
+            "缩写 {flag} 未解码"
+        );
+    }
+}
+
+/// 离线/全局目录下的脚本与 shell 包裹也不能绕过：按脚本正文与内联命令识别。
+#[test]
+fn solver_entry_detection_covers_offline_scripts_and_shell_wrappers() {
+    let dir = std::env::temp_dir().join(format!("qfa-solver-detect-{}", crate::run_store::unique_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let solve = dir.join("custom_solve.py");
+    std::fs::write(&solve, "from qfxPyApi import qxcmd\nqxcmd.ICmdRun()\n").unwrap();
+    let mesh = dir.join("mesh_only.py");
+    std::fs::write(&mesh, "import gmsh\ngmsh.initialize()\n").unwrap();
+    let (mut cfg, _wf, _cancel) = ctx_setup();
+    cfg.exec_scope = ExecScope::Global;
+    cfg.workspace = dir.to_string_lossy().to_string();
+    assert!(looks_like_solver("python", &[solve.to_string_lossy().into()], &cfg));
+    assert!(!looks_like_solver("python", &[mesh.to_string_lossy().into()], &cfg));
+    assert!(looks_like_solver(
+        "bash",
+        &["-c".into(), "mpiexec -n 4 /opt/qflux/bin/qcore case.qfx".into()],
+        &cfg
+    ));
+    assert!(looks_like_solver(
+        "python",
+        &["-c".into(), "from qfxPyApi import qxcmd".into()],
+        &cfg
+    ));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// run_command 对未列入白名单的程序返回可读拒绝，而不是执行
 #[test]
 fn run_command_blocks_unlisted_program() {
@@ -298,3 +361,23 @@ fn restricted_mode_rejects_inline_interpreter_code() {
         out.content
     );
 }
+
+/// r4：相对路径脚本按 cwd 解析；PowerShell -EncodedCommand 也要还原后识别求解器。
+#[test]
+fn solver_detection_resolves_relative_cwd_and_encoded_powershell() {
+    let dir = std::env::temp_dir().join(format!("qfa-solver-cwd-{}", crate::run_store::unique_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("wrap.py"), "from qfxPyApi import qxcmd\nqxcmd.ICmdRun()\n").unwrap();
+    let (cfg, _wf, _cancel) = ctx_setup();
+    assert!(looks_like_solver_in("python", &["wrap.py".into()], &cfg, Some(&dir)));
+    assert!(!looks_like_solver_in("python", &["wrap.py".into()], &cfg, None));
+    let encoded = "bQBwAGkAZQB4AGUAYwAgAC0AbgAgADQAIABxAGMAbwByAGUAIABjAGEAcwBlAC4AcQBmAHgA";
+    assert!(looks_like_solver_in(
+        "powershell",
+        &["-EncodedCommand".into(), encoded.into()],
+        &cfg,
+        None
+    ));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
