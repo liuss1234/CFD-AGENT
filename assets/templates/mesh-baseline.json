@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "kind": "mesh",
+  "id": "mesh-baseline",
+  "version": "v0.1.60.1",
+  "source": "builtin",
+  "scope": "三维流体域网格回读",
+  "summary": "单元数不少于 10 万，最小 SICN 不低于 0.1。",
+  "checks": [
+    {"source": "mesh", "pointer": "/cells", "op": "min", "value": 100000, "severity": "warning", "title": "网格单元数偏少", "suggestion": "加密网格后重新回读。"},
+    {"source": "mesh", "pointer": "/min_sicn", "op": "min", "value": 0.1, "severity": "blocker", "title": "网格质量低于模板", "suggestion": "检查最差单元并局部加密。"}
+  ]
+}
