@@ -727,6 +727,7 @@
     "get_output",
     "search_kb",
     "read_kb",
-    "read_pdf"
+    "read_pdf",
+    "qflux_precheck"
   ]
 }

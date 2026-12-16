@@ -219,6 +219,16 @@ pub fn defs() -> Vec<ToolDef> {
             parameters: json!({"type": "object", "properties": {}}),
         },
         ToolDef {
+            name: "qflux_precheck".into(),
+            description: "求解前预检（v0.1.59 A1）：按 8 类规则（单位、边界命名与交界面配对、材料物性、初始场、网格-物理匹配、流量/检测面一致性、求解器与MRF参考系、文件与命名口径版本）只读检查案例证据，给出 blocker/warning/info 三级结论、证据路径与建议。存在未豁免 blocker 时阶段闸门禁止进入 Solve。需要豁免时传 waive_code 与 waive_reason（必填理由），豁免写入 00_agent/precheck/waivers.json 可追溯；不修改工程。".into(),
+            parameters: json!({"type":"object","properties":{
+                "waive_code":{"type":"string","description":"要豁免的结论 code，如 R7_CORES_INVALID"},
+                "waive_reason":{"type":"string","description":"豁免理由，必填；写入案例记录，可追溯"},
+                "operator":{"type":"string","description":"豁免登记人（可选）"},
+                "include_info":{"type":"boolean","description":"是否在返回文本中列出 info 级结论，默认 false"}
+            }}),
+        },
+        ToolDef {
             name: "read_pdf".into(),
             description: "读取文本层 PDF 的文字内容（本版不做 OCR、解密、版面还原）。按页读取：page_start 从 1 起，page_count 默认 5、最多 20；返回正文含 [[page:N]] 页标记、总页数、抽取状态与下一次续读游标。长文档请按返回的 offset_bytes 连续续读，不要一次读满上下文。加密、扫描件、字体缺少 ToUnicode、损坏、空文档、超限会返回对应状态与结论，不会把空文本或乱码当作成功。".into(),
             parameters: json!({"type":"object","properties":{
@@ -410,6 +420,7 @@ fn dispatch(config: &crate::workflow_config::WorkflowConfig, name: &str, raw_arg
         "qflux_run" => tool_qflux_run(&args, ctx, outcome),
         "qflux_validate" => tool_qflux_validate(&args, ctx, outcome),
         "qflux_verify" => tool_qflux_verify(ctx),
+        "qflux_precheck" => crate::precheck::tool(&args, ctx),
         "run_command" => tool_run_command(&args, ctx),
         "stop_process" => tool_stop(ctx),
         "get_output" => tool_get_output(&args, ctx),
