@@ -47,11 +47,11 @@ pub(crate) fn base_setup() -> Value {
             "Wall", "interface_rotor_stator_stationary", "interface_rotor_stator_rotating"
         ],
         "boundary_zones": {
-            "fluid_stationary": ["Wall", "interface_rotor_stator_stationary"],
+            "fluid_stationary": ["interface_rotor_stator_stationary"],
             "fluid_rotating": ["Wall", "interface_rotor_stator_rotating"]
         },
         "reference_frames": [
-            {"zone": "fluid_stationary", "boundaries": ["Wall"], "frame": 0},
+            {"zone": "fluid_stationary", "boundaries": [], "frame": 0},
             {"zone": "fluid_rotating", "boundaries": ["Wall"], "frame": 1}
         ],
         "exceptions": {"internal_interface": true},
@@ -126,6 +126,7 @@ pub(crate) fn defect_samples() -> Vec<(&'static str, Mutate, &'static str)> {
             setup["reference_frames"] = json!([]);
         }, "R2_NO_BOUNDARY_NAMES"),
         ("frame-conflict", |_, setup| {
+            setup["reference_frames"][0]["boundaries"] = json!(["Wall"]);
             setup["reference_frames"][1]["zone"] = json!("fluid_stationary");
         }, "R2_REFERENCE_FRAME_CONFLICT"),
         ("density-zero", |_, setup| setup["physics"]["density_kg_m3"] = json!(0.0), "R3_MATERIAL_INVALID"),
@@ -172,14 +173,12 @@ pub(crate) fn normal_samples() -> Vec<(&'static str, Option<Value>, Option<Value
         "interface_outlet_stationary", "interface_outlet_rotating", "outlet"
     ]);
     setup["boundary_zones"] = json!({
-        "fluid_inlet": ["inlet", "interface_inlet_stationary", "Wall"],
+        "fluid_inlet": ["inlet", "interface_inlet_stationary"],
         "fluid_rotating": ["interface_inlet_rotating", "interface_outlet_rotating", "Wall"],
-        "fluid_outlet": ["interface_outlet_stationary", "outlet", "Wall"]
+        "fluid_outlet": ["interface_outlet_stationary", "outlet"]
     });
     setup["reference_frames"] = json!([
-        {"zone": "fluid_inlet", "boundaries": ["Wall"], "frame": 0},
-        {"zone": "fluid_rotating", "boundaries": ["Wall"], "frame": 1},
-        {"zone": "fluid_outlet", "boundaries": ["Wall"], "frame": 0}
+        {"zone": "fluid_rotating", "boundaries": ["Wall"], "frame": 1}
     ]);
     setup["interfaces"] = json!([]);
     setup["mesh"]["zone_cells"] = json!({"fluid_inlet": 100000, "fluid_rotating": 30000, "fluid_outlet": 200000});

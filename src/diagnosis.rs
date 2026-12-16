@@ -389,7 +389,7 @@ pub fn diagnose(input: &Input) -> Diagnosis {
         schema: SCHEMA,
         id,
         generated_at: crate::store::now_text(),
-        stage: input.stage.clone(),
+        stage: stage_key(&input.stage),
         beta: true,
         summary,
         candidates,
@@ -473,8 +473,32 @@ fn state_path(root: &Path) -> PathBuf {
     dir(root).join("rerun.json")
 }
 
+/// 人工申请目录：放在应用配置目录，不在案例内，模型无法通过 write_file 写入。
+pub(crate) fn control_dir() -> PathBuf {
+    crate::config::Config::path()
+        .parent()
+        .map(|parent| parent.join("rerun-requests"))
+        .unwrap_or_else(|| std::env::temp_dir().join("qflux-agent-rerun-requests"))
+}
+
+/// 用案例绝对路径哈希做键，同一案例固定对应一份申请，避免多个案例互相覆盖。
 fn request_path(root: &Path) -> PathBuf {
-    dir(root).join("rerun-request.json")
+    let path = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut digest = Sha256::new();
+    digest.update(path.to_string_lossy().as_bytes());
+    let key = format!("{:x}", digest.finalize());
+    control_dir().join(format!("{}.json", &key[..32]))
+}
+
+/// 统一阶段标识：工具名与阶段名归一，重跑额度与诊断落盘使用同一键。
+pub fn stage_key(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "qflux_run" | "qflux_validate" | "solve" | "solver" | "validate" | "求解" => "solve".into(),
+        "run_mesh" | "mesh" | "网格" => "mesh".into(),
+        "run_geometry" | "geometry" | "几何" => "geometry".into(),
+        "qflux_verify" | "post" | "postprocess" | "后处理" => "post".into(),
+        other => other.into(),
+    }
 }
 
 pub fn rerun_state(root: &Path) -> RerunState {
@@ -502,9 +526,11 @@ pub fn request_rerun(root: &Path, diagnosis_id: &str, operator: Option<String>) 
         operator: operator.trim().into(),
         requested_at: crate::store::now_text(),
     };
-    let directory = dir(root);
-    std::fs::create_dir_all(&directory)?;
-    crate::run_store::write_json(&request_path(root), &serde_json::to_value(&request)?)?;
+    let path = request_path(root);
+    if let Some(directory) = path.parent() {
+        std::fs::create_dir_all(directory)?;
+    }
+    crate::run_store::write_json(&path, &serde_json::to_value(&request)?)?;
     Ok(request)
 }
 
@@ -522,7 +548,7 @@ pub fn record(root: &Path, diagnosis: &Diagnosis, input: &Input) -> Result<PathB
     let mut state = rerun_state(root);
     // 签名变化说明是新的一次失败：重置额度；同一失败重复诊断不清零。
     if state.signature != signature {
-        state = RerunState { signature: signature.clone(), diagnosis_id: diagnosis.id.clone(), stage: input.stage.clone(), reruns: 0, streak: 1, authorized: false, confirmed_by: None, confirmed_at: None, updated_at: crate::store::now_text() };
+        state = RerunState { signature: signature.clone(), diagnosis_id: diagnosis.id.clone(), stage: stage_key(&input.stage), reruns: 0, streak: 1, authorized: false, confirmed_by: None, confirmed_at: None, updated_at: crate::store::now_text() };
     } else {
         state.streak += 1;
         state.diagnosis_id = diagnosis.id.clone();
@@ -576,7 +602,7 @@ pub fn authorize(root: &Path, diagnosis_id: &str, confirmed: bool) -> Result<()>
 /// 只约束同一阶段：其它阶段的首次尝试不因历史失败被误拦。
 pub fn rerun_gate(root: &Path, stage: &str) -> Result<()> {
     let state = rerun_state(root);
-    if state.signature.is_empty() || (!state.stage.is_empty() && state.stage != stage) {
+    if state.signature.is_empty() || (!state.stage.is_empty() && state.stage != stage_key(stage)) {
         return Ok(());
     }
     if state.reruns >= 1 {
@@ -615,6 +641,7 @@ pub fn clear(root: &Path) {
     if path.exists() {
         let _ = std::fs::remove_file(path);
     }
+    let _ = std::fs::remove_file(request_path(root));
 }
 
 /// 失败里是否包含运行期证据（进程/许可/残差等）；纯契约拒绝不进入诊断，
