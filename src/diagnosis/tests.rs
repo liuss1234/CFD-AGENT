@@ -204,3 +204,52 @@ fn tool_failure_normalizes_stage_and_blocks_real_gate() {
     clear(&case.root);
     assert!(!request_path(&case.root).exists(), "成功后应清理申请文件");
 }
+
+/// S0-2：案例内 rerun.json / rerun-request.json 一律不认，模型换参数也不能清零额度。
+#[test]
+fn case_internal_rerun_files_and_manual_args_cannot_reset_quota() {
+    use crate::precheck::samples;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+    let case = samples::make(
+        "quota-forgery",
+        Some(samples::base_mesh()),
+        Some(samples::base_setup()),
+        Some(4096),
+    );
+    let (diagnosis, _) = from_failure(&case.root, "qflux_run", "License checkout failed").unwrap();
+    let before = rerun_state(&case.root);
+    // 伪造案例内状态与申请：闸门只能读应用配置目录，必须继续阻断。
+    let case_diag = dir(&case.root);
+    std::fs::create_dir_all(&case_diag).unwrap();
+    std::fs::write(
+        case_diag.join("rerun.json"),
+        serde_json::to_vec(&serde_json::json!({"signature": before.signature, "diagnosis_id": diagnosis.id, "stage": "solve", "reruns": 0, "streak": 1, "authorized": true, "updated_at": "x"})).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        case_diag.join("rerun-request.json"),
+        serde_json::to_vec(&serde_json::json!({"diagnosis_id": diagnosis.id, "operator": "模型伪造", "requested_at": "x"})).unwrap(),
+    )
+    .unwrap();
+    assert!(authorize(&case.root, &diagnosis.id, true).is_err(), "案例内申请不得被接受");
+    assert!(rerun_gate(&case.root, "solve").is_err(), "案例内状态不得放行");
+
+    // 手动 qflux_diagnose 换 stage/log 只出结论，不改额度。
+    let mut cfg = crate::config::Config::default();
+    let mut wf = crate::workflow::Workflow::default();
+    wf.reset(case.root.to_string_lossy().to_string());
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut emit = |_event: crate::tools::ToolEv| {};
+    let mut ctx = crate::tools::ToolCtx { cfg: &mut cfg, wf: &mut wf, cancel: &cancel, emit: &mut emit };
+    let text = tool(
+        &serde_json::json!({"stage": "mesh"}),
+        &mut ctx,
+    )
+    .unwrap();
+    assert!(text.contains("未改变重跑额度"), "{text}");
+    assert_eq!(rerun_state(&case.root).signature, before.signature);
+    assert_eq!(rerun_state(&case.root).reruns, before.reruns);
+    clear(&case.root);
+}
+

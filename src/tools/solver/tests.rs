@@ -493,3 +493,43 @@ fn qflux_verify_allows_guiless_resolve_after_cancelled_job() {
     assert!(ctx.wf.solve_done, "放行后应回填 solve_done");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// S0：走 tools::execute 的真实 dispatch，确认失败按阶段落盘且重跑额度生效。
+#[test]
+fn qflux_run_dispatch_records_stage_and_blocks_retry() {
+    let root = std::env::temp_dir().join(format!("qfa-dispatch-diag-{}", crate::run_store::unique_id()));
+    let project = root.join(DIR_PROJECT);
+    let case = project.join(adapters::CORE_SUBDIR).join("case");
+    std::fs::create_dir_all(&case).unwrap();
+    std::fs::write(case.join("SaveData.memory"), b"case").unwrap();
+    std::fs::write(project.join("input.qfx"), b"qfx").unwrap();
+    let failing = root.join("failing_partition.py");
+    std::fs::write(
+        &failing,
+        b"import sys\nprint('License checkout failed: license server not responding')\nsys.exit(3)\n",
+    )
+    .unwrap();
+    let mut cfg = Config::default();
+    cfg.workspace = root.to_string_lossy().to_string();
+    cfg.qflux.live_gui = false;
+    cfg.qflux.cores = 2;
+    cfg.qflux.mpi = crate::test_python();
+    cfg.qflux.partition = failing.to_string_lossy().to_string();
+    cfg.qflux.check_args_template.clear();
+    let mut wf = Workflow::default();
+    wf.reset(root.to_string_lossy().to_string());
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut emit = |_event: ToolEv| {};
+    let mut ctx = ToolCtx { cfg: &mut cfg, wf: &mut wf, cancel: &cancel, emit: &mut emit };
+    let first = execute("qflux_run", r#"{"stage":"partition"}"#, &mut ctx);
+    assert!(!first.ok, "{}", first.content);
+    assert!(first.content.contains("诊断"), "失败应附诊断：{}", first.content);
+    let state = crate::diagnosis::rerun_state(&root);
+    assert_eq!(state.stage, "partition");
+    let blocked = execute("qflux_run", r#"{"stage":"partition"}"#, &mut ctx);
+    assert!(!blocked.ok);
+    assert!(blocked.content.contains("重跑"), "{}", blocked.content);
+    crate::diagnosis::clear(&root);
+    let _ = std::fs::remove_dir_all(root);
+}
+
