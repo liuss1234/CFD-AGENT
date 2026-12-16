@@ -405,9 +405,7 @@ pub(crate) fn prepare(cfg: &WorkflowConfig, name: &str, args: &Value, ctx: &mut 
     }
     // v0.1.59 A1/A2：进入 Solve 前强制预检与重跑额度检查；未通过时不启动求解。
     if name=="qflux_run" && stage.operation.as_deref()==Some("solve") {
-        crate::precheck::gate(&root,ctx.cfg).map_err(|error| anyhow::anyhow!("{error:#}"))?;
-        crate::diagnosis::rerun_gate(&root).map_err(|error| anyhow::anyhow!("{error:#}"))?;
-        crate::diagnosis::consume(&root);
+        crate::precheck::solve_gate(&root,ctx.cfg).map_err(|error| anyhow::anyhow!("{error:#}"))?;
     }
     let output_root=if stage.active_run_outputs { crate::run_store::active(&root.join(crate::tools::DIR_PROJECT))? } else {root.clone()};
     outcome.workflow.as_mut().unwrap().output_root=Some(output_root.clone());

@@ -680,10 +680,8 @@ pub(crate) fn tool(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
         if ctx.cancel.load(Ordering::SeqCst) {
             bail!("已取消，未提交")
         }
-        // v0.1.59 A1/A2：离线长任务同样先过预检与重跑额度，避免绕过求解前检查。
-        crate::precheck::gate(&root, ctx.cfg).map_err(|error| anyhow::anyhow!("{error:#}"))?;
-        crate::diagnosis::rerun_gate(&root).map_err(|error| anyhow::anyhow!("{error:#}"))?;
-        crate::diagnosis::consume(&root);
+        // v0.1.59 A1/A2：离线长任务同样先过统一预检闸门，避免绕过求解前检查。
+        crate::precheck::solve_gate(&root, ctx.cfg).map_err(|error| anyhow::anyhow!("{error:#}"))?;
         let created = start(
             root,
             &id,

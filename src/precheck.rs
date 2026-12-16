@@ -839,6 +839,17 @@ pub fn gate(root: &Path, cfg: &crate::config::Config) -> Result<Report> {
     Ok(report)
 }
 
+/// 所有求解入口统一的准入闸门：预检 blocker + 重跑额度。
+///
+/// `qflux_run`/`qflux_job`/`qflux_execute`/MCP `run_qfx_python` 与 `run_command`
+/// 启动求解器时都必须走这里，避免只在前台路径生效、后台/MCP 路径被绕过。
+pub fn solve_gate(root: &Path, cfg: &crate::config::Config) -> Result<Report> {
+    let report = gate(root, cfg)?;
+    crate::diagnosis::rerun_gate(root)?;
+    crate::diagnosis::consume(root);
+    Ok(report)
+}
+
 /// 面向模型的文本摘要；完整结论在 latest.json。
 pub fn render(report: &Report, include_info: bool) -> String {    let mut lines = vec![format!(
         "求解前预检：{}（blocker {} / warning {} / info {}，命名表 {}）",
