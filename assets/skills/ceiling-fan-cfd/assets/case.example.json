@@ -69,6 +69,9 @@
     "save_interval": 200,
     "run_full_iterations": false
   },
+  "exceptions": {
+    "internal_interface": false
+  },
   "acceptance": {
     "flow_window": 200,
     "flow_span_percent": 1.0,

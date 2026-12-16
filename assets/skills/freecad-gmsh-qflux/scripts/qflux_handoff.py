@@ -14,7 +14,7 @@ import sys
 import traceback
 
 # 命名策略 v0.1.59：壁面只按参考系区分，同一名称会出现在多个网格区。
-WALL_NAMES = ("Wall", "Wall_rotating")
+WALL_NAMES = ("Wall",)
 
 
 def collect(model):
@@ -59,7 +59,7 @@ def validate(report, expected):
             raise RuntimeError("米制包围盒不一致：" + name)
         expected_names.extend(source["boundaries"])
     actual_names = [boundary["name"] for boundary in report["boundaries"]]
-    # Wall / Wall_rotating 是跨区统一的壁面名，允许在各网格区重复；其他名称仍须跨区唯一。
+    # Wall 是跨区统一的壁面名，允许在各网格区重复；其他名称仍须跨区唯一。
     duplicated = [name for name in set(expected_names)
                   if expected_names.count(name) > 1 and name not in WALL_NAMES]
     if duplicated:

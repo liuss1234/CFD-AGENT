@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from fan_case import CONFIG_REL,SKILL,read_json,write_json,validate_config,digest
 from fan_case import boundary_frame,boundary_kind,boundary_pairs,boundary_table,canonical_boundary
-
+from fan_case import enabled_exceptions,exception_names
 
 def zone_key(name):
     """质量报告里的区名带后缀，这里只取静止/旋转语义。"""
@@ -30,6 +30,11 @@ def make(case, quality, mesh, target, result_dir, output):
         if kind is None or kind in semantic:raise ValueError('网格区语义不唯一')
         semantic[kind]=row['cells'];zones[kind]=named(row)
     boundaries=sorted({n for names in zones.values() for n in names})
+    # 未验证例外默认关闭：网格里出现例外名时必须由配置显式启用，否则拒绝生成设置。
+    enabled=enabled_exceptions(cfg)
+    missing=sorted((exception_names() & set(boundaries))-enabled)
+    if missing:
+        raise ValueError('网格包含未启用例外（V-1 待真机回读）：%s；请在 case.json 的 exceptions.internal_interface 显式启用' % missing)
     for a,b,_ in boundary_pairs():
         if (a in boundaries)!=(b in boundaries):raise ValueError('交界面必须成对出现：%s / %s'%(a,b))
     pairs=[(a,b) for a,b,_ in boundary_pairs() if {a,b}<=set(boundaries)]
@@ -44,13 +49,14 @@ def make(case, quality, mesh, target, result_dir, output):
         temperature_K=cfg['fluid']['temperature_K'],density_kg_m3=cfg['fluid']['density_kg_m3'],viscosity_Pa_s=cfg['fluid']['viscosity_Pa_s'])
     out['boundaries']=boundaries
     out['boundary_zones']=zones
-    # 参考系按命名表声明的frame分组，不写逐部件壁面名清单。
-    out['reference_frames']=[dict(zone=zone,boundaries=[n for n in names if boundary_kind(n)=='wall' and boundary_frame(n)==frame],frame=frame)
-        for zone,names in zones.items() for frame in (0,1)
-        if any(boundary_kind(n)=='wall' and boundary_frame(n)==frame for n in names)]
+    # 参考系按网格区声明：同一 Wall 可同时出现在静止区与旋转区，不再用壁面名区分。
+    out['reference_frames']=[dict(zone=zone,boundaries=[n for n in names if boundary_kind(n)=='wall'],
+        frame=1 if 'rotating' in zone else 0)
+        for zone,names in ((zone,zones.get(zone,[])) for zone in ('fluid_stationary','fluid_rotating')) if any(boundary_kind(n)=='wall' for n in names)]
     specs={s['name']:s for s in boundary_table()['names']}
     out['interfaces']=[dict(stationary=a,rotating=b,kind=specs[a].get('side'),
         exception='exception' in specs[a],requires_v1_readback='exception' in specs[a]) for a,b in pairs]
+    out['exceptions']={'internal_interface':bool(enabled)}
     out['solver'].update(cores=cfg['solver']['cores'],max_iterations=cfg['solver']['iterations'],save_interval=cfg['solver']['save_interval'],run_full_iterations=cfg['solver'].get('run_full_iterations',False))
     out['measurement'].update(name='measurement_signed_volume_flux',
         height_above_floor_m=cfg['measurement']['height_above_floor_m'],diameter_offset_m=cfg['measurement']['diameter_offset_m'],
