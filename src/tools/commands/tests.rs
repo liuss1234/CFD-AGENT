@@ -189,6 +189,28 @@ fn shell_dangerous_commands_still_blocked() {
     ));
 }
 
+/// 求解入口识别：配置的 qcore、QSolver、mpiexec 包裹的求解器与 qflux_runs 脚本都算求解。
+/// 这些命令在 run_command 中必须先过统一预检闸门，不能被白名单绕过。
+#[test]
+fn solver_entry_detection_covers_configured_and_wrapped_solvers() {
+    let (mut cfg, _wf, _cancel) = ctx_setup();
+    cfg.qflux.qcore = "qcore.exe".into();
+    assert!(looks_like_solver("qcore.exe", &[], &cfg));
+    assert!(looks_like_solver("QSolver.exe", &[], &cfg));
+    assert!(looks_like_solver(
+        "mpiexec",
+        &["-n".into(), "4".into(), "qcore.exe".into()],
+        &cfg
+    ));
+    assert!(looks_like_solver(
+        "python",
+        &["03_project/qflux_runs/run.py".into()],
+        &cfg
+    ));
+    assert!(!looks_like_solver("python", &["02_mesh/mesh.py".into()], &cfg));
+    assert!(!looks_like_solver("gmsh", &["02_mesh/mesh.geo".into()], &cfg));
+}
+
 /// run_command 对未列入白名单的程序返回可读拒绝，而不是执行
 #[test]
 fn run_command_blocks_unlisted_program() {

@@ -235,7 +235,7 @@
 本版只做「可验证」的 P0 能力，不包含参数扫描、模板库、审批 UI、Reviewer、MCP Server、语音、生成式几何、云/HPC 与代理模型。
 
 - **A0 边界面命名表**：随包示例与技能统一到 `inlet`、`outlet`、`interface_inlet_stationary/rotating`、`interface_outlet_stationary/rotating`、`Wall`；另有且仅有两类例外：`Wall_rotating`（旋转参考系壁面）与 `interface_rotor_stator_stationary/rotating`（内部旋转/静止交界面，默认不启用，须 V-1 真机回读）。旧名（`wall_*`、`if_rotor_*`）只读兼容并提示迁移，新示例/模板/报告不再出现逐面壁面名。命名表以 `assets/skills/*/references/boundary-names.json` 为单一来源，脚本在运行时读取，Rust 侧 `src/boundary_names.rs` 编译期内嵌并用测试保证两份副本一致。
-- **A1 求解前预检**：`qflux_precheck` 按 8 类规则（单位/量纲、边界与交界面配对、材料物性、初始场、网格-物理匹配、流量/检测面一致性、求解器与 MRF 参考系、文件与命名口径版本）只读检查，输出 blocker/warning/info、证据路径与可执行建议；存在未豁免 blocker 时程序在进入 Solve 前强制拦截。豁免必须填理由并写入 `00_agent/precheck/waivers.json`，可追溯。结果页「预检与证据」卡片支持运行预检、一键跳到证据文件、生成报告与导出复现卡。
+- **A1 求解前预检**：`qflux_precheck` 按 8 类规则（单位/量纲、边界与交界面配对、材料物性、初始场、网格-物理匹配、流量/检测面一致性、求解器与 MRF 参考系、文件与命名口径版本）只读检查，输出 blocker/warning/info、证据路径与可执行建议；存在未豁免 blocker 时程序在进入 Solve 前强制拦截。所有能启动求解的入口共用同一闸门：`qflux_run solve`、`qflux_job start`、GUI `qflux_execute`、MCP `run_qfx_python` 中的求解脚本，以及 `run_command` 直接调用求解器/`mpiexec` 或 `03_project/qflux_runs` 脚本，均先过预检与重跑额度，没有旁路。豁免必须填理由并写入 `00_agent/precheck/waivers.json`，可追溯。结果页「预检与证据」卡片支持运行预检、一键跳到证据文件、生成报告与导出复现卡。
 - **A2 失败诊断（beta）**：`qflux_diagnose` 基于日志、残差序列与任务状态给出最多 3 条根因候选、证据片段、最小修复建议与置信度，覆盖输入路径、许可、MPI、内存、网格、边界、发散、版本、GUI 宿主等类别。没有正式错误码，因此结论按「诊断助手」口径，不宣称已定位根因。同一失败重复出现时程序停止自动重跑，需用户确认后授权一次（`confirm_rerun=true`），仍失败则停下等人工复核。
 - **A3 证据报告**：`qflux_report` 生成自包含离线 HTML（概览、工况设置、网格质量、残差曲线、验收证据哈希、复现卡、预检与诊断结论、限制声明），写到 `04_results/reports/`，不联网、不启动求解，数值全部来自案例落盘文件。
 - **A4 复现卡**：同一命令的 `card_only=true` 导出 `00_agent/repro/card.json`，记录版本、输入哈希、环境、阶段状态与命名口径；易变字段不参与确定性哈希，同一案例重复生成哈希一致。
