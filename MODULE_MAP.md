@@ -9,8 +9,8 @@
 
 | 指标 | 数值 |
 |---|---|
-| Rust 源文件 | 98 个（含测试文件） |
-| 非空代码行 | 44,344 |
+| Rust 源文件 | 102 个（含测试文件） |
+| 非空代码行 | 46,936 |
 | 顶层模块 | 37 个（main.rs 声明） |
 | 对外工具 | 27 个（`tools::defs()`；`qflux_job` 7 个动作） |
 | 界面视图 | 4 个（Chat / History / Results / Settings） |
@@ -109,9 +109,9 @@
 | `workflow_config.rs` + `post.rs` | 563 + 173 | 声明式阶段配置、前置条件、glob 越界校验、阶段推进与回退 |
 | `progress.rs` | 245 | 依据命令/工具特征推断阶段 |
 | `run_store.rs` | 131 | run 目录、唯一 ID、当前 run 检索 |
-| `sweep.rs` | 616 | v0.1.60 B1 参数扫描：白名单映射、2–5 工况、失败隔离、逐 run 落盘、续跑、not_started、每 run 复现卡 |
-| `compare.rs` | 497 | v0.1.60 B2 多方案对比：对比表、残差曲线、baseline delta、input_sha/设置/结果差异、离线 HTML/CSV |
-| `templates.rs` | 515 | v0.1.60 B3 模板库：5 类内置模板、控制目录固定版本、企业导入导出、预检 R9 偏差 |
+| `sweep.rs` | 588 | v0.1.60 B1 参数扫描：白名单映射、2–5 工况、失败隔离、逐 run 落盘、续跑、not_started、每 run 复现卡 |
+| `compare.rs` | 474 | v0.1.60 B2 多方案对比：对比表、残差曲线、baseline delta、input_sha/设置/结果差异、离线 HTML/CSV |
+| `templates.rs` | 486 | v0.1.60 B3 模板库：5 类内置模板、控制目录固定版本、企业导入导出、预检 R9 偏差 |
 | `textdecode.rs` | 171 | S2-01/12/13：UTF-16/GBK/UTF-8 解码与轮转安全的日志尾部读取 |
 | `solver_job.rs` | 1,721 | 离线 QSolver 任务：提交、状态派生、监控、校验、中止 `stop`、异常处置 `inspect` / `resolve_failed` |
 | `pdf.rs` | 1,177 | PDF 文本层抽取、页标记、失败分级、SHA256 缓存与 `read_pdf` 工具 |

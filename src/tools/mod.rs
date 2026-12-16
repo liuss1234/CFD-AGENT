@@ -221,7 +221,7 @@ pub fn defs() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "qflux_sweep".into(),
-            description: "参数扫描 v1（v0.1.60 B1）：一次规划 2–5 个工况并串行执行。参数只接受白名单字段（solver.cores、solver.max_iterations、solver.max_residual/residual_tolerance、physics.inlet_velocity、physics.rpm、mesh.cells、material.density_kg_m3），非法映射在执行前拒绝。mode=mock 用于契约层，真实模式在缺少许可证时标记 not_started，不伪造失败。已完成 run 续跑时跳过；单个 run 失败不影响其他 run；每个 run 有独立目录、日志、状态与复现卡。".into(),
+            description: "参数扫描 v1（v0.1.60 B1）：一次规划 2–5 个工况并串行执行。参数只接受白名单字段（solver.cores、solver.max_iterations、solver.max_residual/residual_tolerance、physics.inlet_velocity、physics.rpm、mesh.cells、material.density_kg_m3），非法映射在执行前拒绝。mode=mock 用于契约层；真实模式尚未接入许可证/并发探测，统一标记 not_started 并提示人工确认，不伪造失败。已完成 run 续跑时跳过；单个 run 失败不影响其他 run；每个 run 有独立目录、日志、状态与复现卡。".into(),
             parameters: json!({"type":"object","properties":{
                 "action":{"type":"string","enum":["plan","run","resume","status"],"description":"plan 创建计划；run 执行；resume 续跑；status 查看状态"},
                 "params":{"type":"array","description":"工况数组，2–5 项；每项 {case, values}","items":{"type":"object","properties":{
@@ -229,7 +229,7 @@ pub fn defs() -> Vec<ToolDef> {
                     "values":{"type":"object","description":"参数名到数值的映射，至少一个白名单字段"}
                 },"required":["case","values"]}},
                 "csv":{"type":"string","description":"或使用 CSV 文本：首行 case,参数1,参数2；2–5 行数据"},
-                "mode":{"type":"string","enum":["mock","real"],"description":"mock 契约层；real 需许可证，缺许可证标记 not_started，默认 mock"},
+                "mode":{"type":"string","enum":["mock","real"],"description":"mock 契约层；real 尚未接入许可探测，统一标记 not_started 等待人工确认，默认 mock"},
                 "sweep_id":{"type":"string","description":"已有扫描编号；留空使用最近一次"},
                 "fail_case":{"type":"string","description":"仅契约层测试：注入指定 run 失败，用于验证失败隔离"},
                 "base_setup":{"type":"string","description":"基准 setup 相对路径；留空取 03_project/*.setup.json"}
