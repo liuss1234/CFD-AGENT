@@ -1,0 +1,24 @@
+{
+  "acceptance": {
+    "diagnosis_top3": "20/20",
+    "precheck_false_positive": "0/10",
+    "precheck_recall": "20/20（单元回归，见 src/precheck/tests.rs）",
+    "report_generated": "20/20",
+    "repro_hash_consistency": "3/3"
+  },
+  "agent_version": "0.1.59",
+  "calls": 21,
+  "elapsed_ms": 131,
+  "failure_categories": {},
+  "first_pass": 10,
+  "generated_at": "2026-12-16 11:01:41",
+  "manual_interventions": 2,
+  "naming_version": "v0.1.59",
+  "passed": 12,
+  "suite": "mock",
+  "tokens": {
+    "local_tokens": 0,
+    "reason": "mock/契约层不调用模型；token 消耗在真实链路另行采集"
+  },
+  "total": 12
+}
