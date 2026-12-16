@@ -10,7 +10,7 @@
 | 指标 | 数值 |
 |---|---|
 | Rust 源文件 | 102 个（含测试文件） |
-| 非空代码行 | 46,734 |
+| 非空代码行 | 46,936 |
 | 顶层模块 | 41 个（main.rs 声明） |
 | 对外工具 | 27 个（`tools::defs()`；`qflux_job` 7 个动作） |
 | 界面视图 | 4 个（Chat / History / Results / Settings） |
@@ -69,7 +69,7 @@
 
 | 文件 | 非空行 | 职责 |
 |---|---:|---|
-| `main.rs` | 262 | 参数解析（`--fake-mcp` / `--preview-job` / `--check-config` / `--test-harness` 等）、自动探测接线、窗口构建 |
+| `main.rs` | 266 | 参数解析（`--fake-mcp` / `--preview-job` / `--check-config` / `--test-harness` 等）、自动探测接线、窗口构建 |
 | `config.rs` | 989 | `Config` 及子结构、加载/保存/恢复、模型列表缓存、漂移告警 |
 | `credentials.rs` | 152 | Windows 凭据管理器封装（API Key 加密存储） |
 | `builtin_skill.rs` | 5 | 内嵌技能清单的编译期引用 |
@@ -95,15 +95,15 @@
 
 | 文件 | 非空行 | 职责 |
 |---|---:|---|
-| `tools/mod.rs` | 484 | 工具注册表 `defs()`、`execute` / `execute_configured` 入口、`dispatch` 路由、结果持久化包装 |
-| `tools/commands.rs` | 519 | `run_command`、程序白名单、超时、策略拒绝判定 |
+| `tools/mod.rs` | 525 | 工具注册表 `defs()`、`execute` / `execute_configured` 入口、`dispatch` 路由、结果持久化包装 |
+| `tools/commands.rs` | 524 | `run_command`、程序白名单、超时、策略拒绝判定 |
 | `tools/files.rs` | 615 | `write_file` / `write_files` / `read_file` / `list_files` |
 | `tools/geometry.rs` | 152 | `run_geometry`（FreeCAD 驱动） |
 | `tools/mesh.rs` | 79 | `run_mesh`（Gmsh 驱动） |
-| `tools/solver.rs` | 627 | `qflux_validate` / `qflux_run` / `qflux_verify` |
+| `tools/solver.rs` | 628 | `qflux_validate` / `qflux_run` / `qflux_verify` |
 | `tools/solver/validation.rs` | 641 | 求解前置与收敛判据 |
 | `tools/knowledge.rs` | 73 | `search_kb` / `read_kb`（PDF 走抽取文本） |
-| `tools/common.rs` + `common/paths.rs` | 268 + 167 | `ToolCtx`、案例根目录与越界校验 |
+| `tools/common.rs` + `common/paths.rs` | 268 + 184 | `ToolCtx`、案例根目录与越界校验 |
 | `tools/outcome.rs` | 181 | `ToolOutcome` 结构化结果与 JSON 落盘 |
 | `workflow.rs` | 226 | 四阶段状态机 `Workflow`、步骤记录、失败记录 |
 | `workflow_config.rs` + `post.rs` | 563 + 173 | 声明式阶段配置、前置条件、glob 越界校验、阶段推进与回退 |
@@ -112,8 +112,8 @@
 | `sweep.rs` | 588 | v0.1.60 B1 参数扫描：白名单映射、2–5 工况、失败隔离、逐 run 落盘、续跑、not_started、每 run 复现卡 |
 | `compare.rs` | 474 | v0.1.60 B2 多方案对比：对比表、残差曲线、baseline delta、input_sha/设置/结果差异、离线 HTML/CSV |
 | `templates.rs` | 486 | v0.1.60 B3 模板库：5 类内置模板、控制目录固定版本、企业导入导出、预检 R9 偏差 |
-| `textdecode.rs` | 171 | S2-01/12/13：UTF-16/GBK/UTF-8 解码与轮转安全的日志尾部读取 |
-| `solver_job.rs` | 1,721 | 离线 QSolver 任务：提交、状态派生、监控、校验、中止 `stop`、异常处置 `inspect` / `resolve_failed` |
+| `textdecode.rs` | 160 | S2-01/12/13：UTF-16/GBK/UTF-8 解码与轮转安全的日志尾部读取 |
+| `solver_job.rs` | 1,794 | 离线 QSolver 任务：提交、状态派生、监控、校验、中止 `stop`、异常处置 `inspect` / `resolve_failed` |
 | `pdf.rs` | 1,177 | PDF 文本层抽取、页标记、失败分级、SHA256 缓存与 `read_pdf` 工具 |
 
 ### 3.4 宿主与外部程序
@@ -137,15 +137,15 @@
 | `atomic_file.rs` | 49 | 原子写：同目录临时文件 + 替换；不保留 `.bak`（状态备份由运行目录自行管理） |
 | `diagnostics.rs` | 174 | 运行环境诊断汇总（工具探测、路径与版本） |
 | `boundary_names.rs` | 463 | v0.1.59 边界面命名表（编译期内嵌 JSON、旧名迁移与审计） |
-| `precheck.rs` | 1,323 | 求解前预检：8 类规则、三级结论、豁免留痕与阶段闸门 |
-| `precheck/samples.rs` | 232 | 预检与 Bench 共用的 20 个缺陷、10 个正常与 20 个诊断样本构造器 |
-| `precheck/tests.rs` | 241 | 预检召回/误报回归（20 缺陷 + 10 正常样本） |
-| `diagnosis.rs` | 717 | 失败诊断：模式库 + 残差趋势、top-3 候选与重跑额度 |
-| `diagnosis/tests.rs` | 237 | 诊断 top-3 命中率与重跑额度回归 |
+| `precheck.rs` | 1,427 | 求解前预检：8 类规则、三级结论、豁免留痕与阶段闸门 |
+| `precheck/samples.rs` | 236 | 预检与 Bench 共用的 20 个缺陷、10 个正常与 20 个诊断样本构造器 |
+| `precheck/tests.rs` | 410 | 预检召回/误报回归（20 缺陷 + 10 正常样本） |
+| `diagnosis.rs` | 891 | 失败诊断：模式库 + 残差趋势、top-3 候选与重跑额度 |
+| `diagnosis/tests.rs` | 316 | 诊断 top-3 命中率与重跑额度回归 |
 | `repro.rs` | 347 | 复现卡：确定性字段哈希、输入/环境/阶段快照 |
 | `report.rs` | 361 | 证据报告：自包含离线 HTML、残差 SVG、预检/诊断章节 |
 | `report/tests.rs` | 124 | 20 案例生成与数值一致性、离线自包含回归 |
-| `bench.rs` | 613 | Bench v0：12 个 mock/契约任务、JSON + HTML 报告与版本对比 |
+| `bench.rs` | 776 | Bench v0：12 个 mock/契约任务、JSON + HTML 报告与版本对比 |
 | `ui/evidence.rs` | 262 | 结果页「预检与证据」卡片与证据跳转（语义 ID `h:chat.evidence.*`） |
 
 ### 3.6 扩展能力
