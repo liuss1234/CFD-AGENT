@@ -114,7 +114,7 @@ def classify_surfaces(regions, signatures):
     return groups, matches
 
 
-def geo_script(groups, regions, duct_tags):
+def geo_script(groups, regions, duct_tags, rotor_wall_tags):
     """生成可直接用 Gmsh GUI/命令行重复执行的几何和网格尺寸脚本。"""
     lines = [
         "// 风扇 CFD 初始体网格；长度单位 mm；由 mesh_fan_gmsh.py 生成。",
@@ -143,9 +143,9 @@ def geo_script(groups, regions, duct_tags):
         lines.append(f'Physical Surface("{name}", {index}) = {{{values}}};')
     for index, (name, tag) in enumerate(sorted(regions.items()), 201):
         lines.append(f'Physical Volume("{name}", {index}) = {{{tag}}};')
-    # 壁面按参考系命名：Wall_rotating 为旋转参考系壁面，Wall 为该区内全部绝对静止壁。
+    # 壁面统一为 Wall；旋转区壁面按所属网格区识别，用于局部加密，不靠壁面名区分参考系。
     # 管壁也并入 Wall，但沿用旧版做法不参与静止尺寸场，避免整条流道被加密。
-    rotor_tags = ", ".join(map(str, groups["Wall_rotating"]))
+    rotor_tags = ", ".join(map(str, rotor_wall_tags))
     stator_tags = ", ".join(map(str, [tag for tag in groups["Wall"] if tag not in duct_tags]))
     lines += [
         "// 叶片、轮毂及锥罩表面附近加密。",
@@ -170,7 +170,7 @@ def geo_script(groups, regions, duct_tags):
         'Field[6].F = "0.4 + 0.4*Max(0,Sqrt(x*x+y*y)-21) + 0.5*Max(0,Abs(z+10.5)-1.5)";',
         "Field[7] = Min; Field[7].FieldsList = {2, 4, 5, 6};",
         "Background Field = 7;",
-        "// 此网格不含棱柱边界层。MRF 旋转区内的壁面仍按参考系区分：Wall 绝对静止、Wall_rotating 随旋转区静止。",
+        "// 此网格不含棱柱边界层。壁面统一为 Wall；旋转区壁面按所属网格区识别，参考系由该区声明。",
     ]
     return "\n".join(lines) + "\n"
 
@@ -204,7 +204,11 @@ def prepare():
         regions, measures = classify_volumes(report)
         groups, matches = classify_surfaces(regions, signatures)
         duct_tags = {match["entity"] for match in matches if match.get("duct")}
-        (destination / "fan_cfd.geo").write_text(geo_script(groups, regions, duct_tags), encoding="utf-8")
+        rotor_wall_tags = [match["entity"] for match in matches
+                           if match["patch"] == "Wall" and match["adjacent_regions"] == ["fluid_rotating"]]
+        if not rotor_wall_tags:
+            raise RuntimeError("旋转区没有识别到壁面，无法建立叶尖局部加密")
+        (destination / "fan_cfd.geo").write_text(geo_script(groups, regions, duct_tags, rotor_wall_tags), encoding="utf-8")
         manifest = {
             "source_directory": str(source), "output_directory": str(destination),
             "gmsh_executable": str(GMSH_EXECUTABLE), "gmsh_api_version": gmsh.__version__,

@@ -5,6 +5,7 @@ import json
 import sys
 from pathlib import Path
 from fan_case import CONFIG_REL,read_json,write_json,validate_config,digest,canonical_boundary,wall_boundaries,boundary_pairs
+from fan_case import enabled_exceptions
 
 # 本工具只输出线性三角表面，带棱柱层的体网格由STAR生成。
 ZONES=('fluid_stationary','fluid_rotating')
@@ -51,14 +52,18 @@ def run(action, case, domain, labels, output, cad_unit):
                 if expected['source_sha256']!=sha:raise ValueError('CAD来源已改变，请重新标面')
                 face_labels={int(k):canonical_boundary(v) for k,v in expected['face_labels'].items()}
                 if set(face_labels)!=set(oriented):raise ValueError('面标签有缺失或多余：'+zone)
+                # 内部交界面是命名表唯一例外：未显式启用时不生成，避免把未验证例外固化成默认。
+                enabled=enabled_exceptions(cfg)
+                if ({PAIR[0],PAIR[1]} & set(face_labels.values())) and not {PAIR[0],PAIR[1]} <= enabled:
+                    raise ValueError('内部交界面是命名表唯一例外（V-1 待真机回读）；请在 case.json 的 exceptions.internal_interface 显式启用后再生成网格')
                 groups={}
                 for tag,name in face_labels.items():groups.setdefault(name,[]).append(tag)
                 interface=INTERFACE[zone]
                 if interface not in groups:raise ValueError('缺内部交界面对应侧：'+interface)
                 for name,tags in groups.items():gmsh.model.addPhysicalGroup(2,tags,name=name)
                 gmsh.model.addPhysicalGroup(3,[vol],name=zone)
-                # 逐部件壁面名退役后，叶片/轮毂局部加密按参考系壁面 Wall_rotating 取面；没有旋转壁面时退回全部壁面。
-                mesh=cfg['mesh'];surfaces=[t for t,n in face_labels.items() if n=='Wall_rotating'] or [t for t,n in face_labels.items() if n in WALLS]
+                # 逐部件壁面名退役后，全部壁面统一为 Wall；旋转区参考系由该区声明，不靠名称区分加密面。
+                mesh=cfg['mesh'];surfaces=[t for t,n in face_labels.items() if n in WALLS]
                 if not surfaces:raise ValueError('未标注任何壁面：'+zone)
                 distance=gmsh.model.mesh.field.add('Distance');gmsh.model.mesh.field.setNumbers(distance,'SurfacesList',surfaces)
                 gmsh.model.mesh.field.setNumber(distance,'Sampling',150)
