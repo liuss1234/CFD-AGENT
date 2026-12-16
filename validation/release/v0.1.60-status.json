@@ -3,8 +3,8 @@
   "theme": "可比较（Comparable）",
   "recorded_at": "2026-12-16",
   "p0": {
-    "B1": {"status": "PASS", "evidence": "src/sweep.rs 单测 3/3；Bench 扩展集 sweep:mapping / sweep:runs / sweep:license；每 run 独立目录、日志、状态与复现卡"},
-    "B2": {"status": "PASS", "evidence": "src/compare.rs 单测 3/3；Bench compare:diffs；HTML/CSV 离线导出"},
+    "B1": {"status": "PASS", "evidence": "src/sweep.rs 单测 5/5；Bench 扩展集 sweep:mapping / sweep:runs / sweep:license；每 run 独立目录、日志、status.json、复现卡，逐 run 落盘可续跑"},
+    "B2": {"status": "PASS", "evidence": "src/compare.rs 单测 6/6；Bench compare:diffs；mock 结论标 mock_only，HTML/CSV 离线导出"},
     "B3": {"status": "PASS", "evidence": "assets/templates 5 类内置模板；src/templates.rs 单测 4/4；预检 R9 偏差输出证据"}
   },
   "p1": {
@@ -29,6 +29,7 @@
   },
   "regression": {
     "baseline": "395 passed / 0 failed / 3 ignored（v0.1.59）",
+    "tests": "425 passed / 0 failed / 3 ignored（v0.1.60 r2）",
     "bench_baseline": "契约层 12/12",
     "real_layer": "not_run（S2-05 BLOCKED）",
     "windows_14": "BLOCKED（无 Windows 真机；validation/release/windows-14-blocked.json）"

@@ -131,7 +131,8 @@ pub(crate) fn defect_samples() -> Vec<(&'static str, Mutate, &'static str)> {
         }, "R2_REFERENCE_FRAME_CONFLICT"),
         ("density-zero", |_, setup| setup["physics"]["density_kg_m3"] = json!(0.0), "R3_MATERIAL_INVALID"),
         ("initial-k-zero", |_, setup| setup["solver"]["initial_k_m2_s2"] = json!(0.0), "R4_INITIAL_INVALID"),
-        ("epsilon-missing", |_, setup| { setup["solver"].as_object_mut().unwrap().remove("initial_epsilon_m2_s3"); }, "R4_INITIAL_INVALID"),
+        // S1：只有网格、没有 setup 属于缺陷，不得放进正常样本冒充“mesh-only 可用”。
+        ("missing-setup", |_, setup| *setup = Value::Null, "R0_SETUP_MISSING"),
         ("mesh-empty", |mesh, _| mesh["cells"] = json!(0), "R5_MESH_EMPTY"),
         ("quality-zero", |mesh, _| mesh["min_sicn"] = json!(0.0), "R5_MESH_QUALITY"),
         ("yplus-high", |mesh, _| mesh["y_plus"] = json!({"max": 340.0}), "R5_YPLUS_HIGH"),
@@ -184,8 +185,6 @@ pub(crate) fn normal_samples() -> Vec<(&'static str, Option<Value>, Option<Value
     setup["mesh"]["zone_cells"] = json!({"fluid_inlet": 100000, "fluid_rotating": 30000, "fluid_outlet": 200000});
     samples.push(("open-duct", Some(mesh), Some(setup), Some(4096)));
 
-    samples.push(("mesh-only", Some(base_mesh()), None, None));
-
     let mut setup = base_setup();
     setup.as_object_mut().unwrap().remove("measurement");
     samples.push(("no-measurement", Some(base_mesh()), Some(setup), Some(4096)));
@@ -216,6 +215,10 @@ pub(crate) fn normal_samples() -> Vec<(&'static str, Option<Value>, Option<Value
     let mut setup = base_setup();
     setup["solver"]["cores"] = json!(16);
     setup["model"] = json!("valid_variant_extra");
+    samples.push(("valid-variant", Some(base_mesh()), Some(setup), Some(2048)));
+    let mut setup = base_setup();
+    setup["solver"]["cores"] = json!(2);
+    setup["model"] = json!("valid_variant_static");
     samples.push(("valid-variant", Some(base_mesh()), Some(setup), Some(2048)));
     samples
 }

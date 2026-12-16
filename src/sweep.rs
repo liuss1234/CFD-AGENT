@@ -1,7 +1,7 @@
 //! v0.1.60 B1 参数扫描 v1：2–5 个工况、参数映射校验、失败隔离、断点续跑与每 run 复现卡。
 //!
-//! 契约层（`mode=mock`）只生成可比较的合成结果，不启动 CFD；真实模式在缺少许可证时
-//! 明确标记 `not_started`，不伪造失败或成功。
+//! 契约层（`mode=mock`）只生成可比较的合成结果，不启动 CFD；真实模式尚未接入许可证
+//! 探测，统一标记 `not_started` 等待人工确认，不伪造失败或成功。
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -33,6 +33,9 @@ pub struct Run {
     pub finished_at: String,
     #[serde(default)]
     pub repro_hash: String,
+    /// 输入快照哈希：只含基准设置、参数与模式，不含残差/指标等结果。
+    #[serde(default)]
+    pub input_sha: String,
     /// 残差收敛历史（迭代序号 -> 残差）；真实 run 可来自监控文件，契约层为合成序列。
     #[serde(default)]
     pub history: Vec<f64>,
@@ -64,6 +67,15 @@ fn safe_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 32
         && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+}
+
+/// 扫描编号由时间戳/进程号组成，长度上限放宽，但仍只允许安全字符。
+fn safe_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
 }
@@ -198,7 +210,8 @@ pub fn parse_cases(args: &Value) -> Result<Vec<(String, BTreeMap<String, Value>)
 
 fn base_setup(root: &Path, args: &Value) -> Result<Value> {
     if let Some(path) = args["base_setup"].as_str().filter(|value| !value.trim().is_empty()) {
-        let path = root.join(path);
+        // S0：基准设置必须留在案例内，禁止借 `../` 读出案例文件。
+        let path = crate::tools::common::paths::resolve_case_path(root, path)?;
         let bytes = std::fs::read(&path).with_context(|| format!("无法读取基准设置：{}", path.display()))?;
         return serde_json::from_slice(&bytes).with_context(|| format!("基准设置不是合法 JSON：{}", path.display()));
     }
@@ -232,6 +245,7 @@ pub fn plan(root: &Path, args: &Value) -> Result<Sweep> {
     let cases = parse_cases(args)?;
     let base = base_setup(root, args)?;
     let base_sha = json_hash(&base);
+    let mode = args["mode"].as_str().unwrap_or("mock").to_string();
     let id = format!("SW-{}", crate::run_store::unique_id());
     let directory = dir(root).join(&id);
     std::fs::create_dir_all(directory.join("runs"))?;
@@ -245,6 +259,12 @@ pub fn plan(root: &Path, args: &Value) -> Result<Sweep> {
         let run_dir = directory.join("runs").join(name);
         std::fs::create_dir_all(&run_dir)?;
         crate::run_store::write_json(&run_dir.join("setup.json"), &setup)?;
+        let input_sha = json_hash(&serde_json::json!({
+            "base_sha": base_sha,
+            "mode": &mode,
+            "params": params,
+            "setup": setup,
+        }));
         runs.push(Run {
             name: name.clone(),
             status: "pending".into(),
@@ -256,6 +276,7 @@ pub fn plan(root: &Path, args: &Value) -> Result<Sweep> {
             started_at: String::new(),
             finished_at: String::new(),
             repro_hash: String::new(),
+            input_sha,
             history: Vec::new(),
         });
     }
@@ -263,12 +284,13 @@ pub fn plan(root: &Path, args: &Value) -> Result<Sweep> {
         schema: SCHEMA,
         id: id.clone(),
         created_at: crate::store::now_text(),
-        mode: args["mode"].as_str().unwrap_or("mock").into(),
+        mode,
         base_sha,
         runs,
     };
     save(root, &sweep)?;
-    std::fs::write(latest_path(root), serde_json::to_vec(&serde_json::json!({"id": id}))?)?;
+    // 控制指针原子落盘，避免中断后 latest.json 只剩半截内容。
+    crate::run_store::write_json(&latest_path(root), &serde_json::json!({"id": id}))?;
     Ok(sweep)
 }
 
@@ -282,6 +304,10 @@ fn save(root: &Path, sweep: &Sweep) -> Result<()> {
 
 pub fn load(root: &Path, id: &str) -> Result<Sweep> {
     let id = if id.trim().is_empty() { latest_id(root)? } else { id.trim().to_string() };
+    // S0：扫描编号参与路径拼接，必须先过白名单，禁止 `../` 越界。
+    if !safe_id(&id) {
+        bail!("扫描编号不合法：{id}；只允许英文字母、数字、横线或下划线");
+    }
     let path = state_path(root, &id);
     let bytes = std::fs::read(&path).with_context(|| format!("扫描记录不存在：{id}"))?;
     serde_json::from_slice(&bytes).with_context(|| format!("扫描记录损坏：{}", path.display()))
@@ -312,64 +338,93 @@ fn repro_card(base_sha: &str, mode: &str, run: &Run, cfg: &crate::config::Config
     serde_json::json!({"hash": hash, "card": card})
 }
 
-/// 执行或续跑：已完成 run 跳过；失败隔离；真实模式许可不足标记 not_started。
+/// 执行或续跑：已完成 run 跳过；失败隔离；真实模式未接入许可探测，统一 not_started。
 pub fn run(root: &Path, cfg: &crate::config::Config, id: &str, mode: &str, fail_case: Option<&str>) -> Result<Sweep> {
+    run_until(root, cfg, id, mode, fail_case, None)
+}
+
+/// 单次 run 状态、日志与总状态立即落盘；中断后无需依赖批末保存。
+fn persist_run(root: &Path, sweep: &Sweep, index: usize) -> Result<()> {
+    let run = &sweep.runs[index];
+    let run_dir = dir(root).join(&sweep.id).join("runs").join(&run.name);
+    std::fs::create_dir_all(&run_dir)?;
+    crate::run_store::write_json(&run_dir.join("status.json"), &serde_json::to_value(run)?)?;
+    save(root, sweep)
+}
+
+/// `limit` 仅用于测试模拟进程中断：处理指定数量的未完成 run 后立即返回。
+fn run_until(
+    root: &Path,
+    cfg: &crate::config::Config,
+    id: &str,
+    mode: &str,
+    fail_case: Option<&str>,
+    limit: Option<usize>,
+) -> Result<Sweep> {
     let mut sweep = load(root, id)?;
     let mock = mode == "mock";
-    for run in &mut sweep.runs {
-        if run.status == "finished" {
+    let mut processed = 0;
+    for index in 0..sweep.runs.len() {
+        if sweep.runs[index].status == "finished" {
             continue;
         }
+        if limit.is_some_and(|max| processed >= max) {
+            break;
+        }
+        processed += 1;
         if !mock {
-            run.status = "not_started".into();
-            run.reason = if cfg.qflux.root.trim().is_empty() {
-                "未配置 QFLUX 安装目录，未启动求解".into()
-            } else {
-                "未检测到可用许可证（D-1），真实扫描未启动".into()
-            };
-            run.finished_at = crate::store::now_text();
+            sweep.runs[index].status = "not_started".into();
+            // S1：真实链路尚未接入许可证探测，不暗示“有证就会跑”。
+            sweep.runs[index].reason =
+                "真实扫描未接入许可证/并发探测，需人工确认许可证后运行（D-1）".into();
+            sweep.runs[index].finished_at = crate::store::now_text();
+            persist_run(root, &sweep, index)?;
             continue;
         }
-        run.status = "running".into();
-        run.started_at = crate::store::now_text();
-        if fail_case.is_some_and(|name| name == run.name) {
-            run.status = "failed".into();
-            run.error = Some("契约层注入的单个 run 失败（其他 run 不受影响）".into());
-            run.finished_at = crate::store::now_text();
+        sweep.runs[index].status = "running".into();
+        sweep.runs[index].started_at = crate::store::now_text();
+        persist_run(root, &sweep, index)?;
+        let name = sweep.runs[index].name.clone();
+        if fail_case.is_some_and(|fail| fail == name) {
+            sweep.runs[index].status = "failed".into();
+            sweep.runs[index].error = Some("契约层注入的单个 run 失败（其他 run 不受影响）".into());
+            sweep.runs[index].finished_at = crate::store::now_text();
+            persist_run(root, &sweep, index)?;
             continue;
         }
-        let velocity = run.params.get("physics.inlet_velocity").and_then(Value::as_f64).unwrap_or(1.0);
-        let cores = run.params.get("solver.cores").and_then(Value::as_u64).unwrap_or(cfg.qflux.cores as u64);
+        let velocity = sweep.runs[index].params.get("physics.inlet_velocity").and_then(Value::as_f64).unwrap_or(1.0);
+        let cores = sweep.runs[index].params.get("solver.cores").and_then(Value::as_u64).unwrap_or(cfg.qflux.cores as u64);
         let residual = 1.0e-5 / (1.0 + cores as f64) + velocity * 1.0e-7;
         let mut metrics = BTreeMap::new();
         metrics.insert("drag_N".into(), Value::from(0.5 + velocity * 0.25 + cores as f64 * 0.01));
         metrics.insert("power_W".into(), Value::from(12.0 + velocity * 2.0));
-        run.residual = Some(residual);
-        run.metrics = metrics;
+        sweep.runs[index].residual = Some(residual);
+        sweep.runs[index].metrics = metrics;
         // 契约层合成一条单调收敛曲线，供 B2 曲线对比；真实 run 应由监控文件回填。
-        run.history = (0..24)
+        sweep.runs[index].history = (0..24)
             .map(|step| {
                 let factor = (-(step as f64) / 3.0).exp();
                 residual + (0.1 - residual) * factor
             })
             .collect();
-        run.status = "finished".into();
-        run.error = None;
-        run.finished_at = crate::store::now_text();
-        let card = repro_card(&sweep.base_sha, &sweep.mode, run, cfg);
-        run.repro_hash = card["hash"].as_str().unwrap_or_default().into();
-        let run_dir = dir(root).join(&sweep.id).join("runs").join(&run.name);
+        sweep.runs[index].status = "finished".into();
+        sweep.runs[index].error = None;
+        sweep.runs[index].finished_at = crate::store::now_text();
+        let card = repro_card(&sweep.base_sha, &sweep.mode, &sweep.runs[index], cfg);
+        sweep.runs[index].repro_hash = card["hash"].as_str().unwrap_or_default().into();
+        let run_dir = dir(root).join(&sweep.id).join("runs").join(&sweep.runs[index].name);
         std::fs::create_dir_all(&run_dir)?;
         crate::run_store::write_json(&run_dir.join("repro.json"), &card)?;
         std::fs::write(
             run_dir.join("log.txt"),
             format!(
                 "mode=mock\ncase={}\nparams={}\nresidual={:.6e}\nstatus=finished\n",
-                run.name,
-                serde_json::to_string(&run.params)?,
+                sweep.runs[index].name,
+                serde_json::to_string(&sweep.runs[index].params)?,
                 residual
             ),
         )?;
+        persist_run(root, &sweep, index)?;
     }
     save(root, &sweep)?;
     Ok(sweep)
@@ -409,7 +464,13 @@ pub fn tool(args: &Value, ctx: &mut crate::tools::ToolCtx) -> Result<String> {
     let root = case_root(ctx);
     match get_str(args, "action").unwrap_or_else(|| "status".into()).as_str() {
         "plan" => {
-            let sweep = plan(&root, args)?;
+            // S0：主入口先按工具路径策略解析，再由 plan 做案例内二次包含校验。
+            let mut checked = args.clone();
+            if let Some(raw) = args["base_setup"].as_str().filter(|value| !value.trim().is_empty()) {
+                let resolved = crate::tools::common::paths::resolve_path(ctx, raw)?;
+                checked["base_setup"] = Value::String(resolved.to_string_lossy().to_string());
+            }
+            let sweep = plan(&root, &checked)?;
             Ok(format!("已创建参数扫描计划。\n{}", render(&sweep)))
         }
         "run" | "resume" => {
@@ -512,5 +573,49 @@ mod tests {
         assert_eq!(result.runs.iter().filter(|run| run.status == "not_started").count(), 3);
         assert!(result.runs.iter().all(|run| run.status != "failed"));
         assert!(result.runs.iter().all(|run| !run.reason.is_empty()));
+        assert!(result.runs.iter().all(|run| run.reason.contains("未接入许可证")));
+    }
+
+    /// S0：base_setup 不得借 `../` 读出案例文件。
+    #[test]
+    fn base_setup_cannot_escape_case() {
+        let case = workspace();
+        let outside = case.root.parent().unwrap().join(format!("secret-{}.setup.json", crate::run_store::unique_id()));
+        std::fs::write(&outside, serde_json::to_vec(&samples::base_setup()).unwrap()).unwrap();
+        let relative = format!("../{}", outside.file_name().unwrap().to_string_lossy());
+        let result = plan(&case.root, &serde_json::json!({"base_setup": relative, "params": [
+            {"case": "a", "values": {"solver.cores": 2}},
+            {"case": "b", "values": {"solver.cores": 4}}
+        ]}));
+        assert!(result.is_err(), "越界读取必须被拒绝");
+        let _ = std::fs::remove_file(outside);
+    }
+
+    /// S1：逐 run 落盘；模拟进程在第一个 run 后被中断，续跑不重复执行。
+    #[test]
+    fn interrupted_run_resumes_from_per_run_state() {
+        let case = workspace();
+        let cfg = crate::config::Config::default();
+        let sweep = plan(&case.root, &three_cases()).unwrap();
+        let partial = run_until(&case.root, &cfg, &sweep.id, "mock", None, Some(1)).unwrap();
+        assert_eq!(partial.runs.iter().filter(|run| run.status == "finished").count(), 1);
+        // 中断后的磁盘状态同样只包含一个完成 run。
+        let on_disk = load(&case.root, &sweep.id).unwrap();
+        assert_eq!(on_disk.runs.iter().filter(|run| run.status == "finished").count(), 1);
+        let finished = on_disk.runs.iter().find(|run| run.status == "finished").unwrap();
+        let status: Value = serde_json::from_slice(
+            &std::fs::read(dir(&case.root).join(&sweep.id).join("runs").join(&finished.name).join("status.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(status["status"], "finished");
+        let finished_at = finished.finished_at.clone();
+        // 再模拟“run 执行中进程被杀”：磁盘留下 running，续跑必须重新执行该 run。
+        let mut dangling = load(&case.root, &sweep.id).unwrap();
+        dangling.runs[1].status = "running".into();
+        dangling.runs[1].started_at = crate::store::now_text();
+        save(&case.root, &dangling).unwrap();
+        let resumed = run(&case.root, &cfg, &sweep.id, "mock", None).unwrap();
+        assert_eq!(resumed.runs.iter().filter(|run| run.status == "finished").count(), 3);
+        assert_eq!(resumed.runs.iter().find(|run| run.name == finished.name).unwrap().finished_at, finished_at);
     }
 }
