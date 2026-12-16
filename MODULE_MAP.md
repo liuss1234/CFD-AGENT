@@ -10,7 +10,7 @@
 | 指标 | 数值 |
 |---|---|
 | Rust 源文件 | 98 个（含测试文件） |
-| 非空代码行 | 44,319 |
+| 非空代码行 | 44,344 |
 | 顶层模块 | 37 个（main.rs 声明） |
 | 对外工具 | 24 个（`tools::defs()`；`qflux_job` 7 个动作） |
 | 界面视图 | 4 个（Chat / History / Results / Settings） |
@@ -109,7 +109,7 @@
 | `workflow_config.rs` + `post.rs` | 563 + 173 | 声明式阶段配置、前置条件、glob 越界校验、阶段推进与回退 |
 | `progress.rs` | 245 | 依据命令/工具特征推断阶段 |
 | `run_store.rs` | 131 | run 目录、唯一 ID、当前 run 检索 |
-| `solver_job.rs` | 1,696 | 离线 QSolver 任务：提交、状态派生、监控、校验、中止 `stop`、异常处置 `inspect` / `resolve_failed` |
+| `solver_job.rs` | 1,721 | 离线 QSolver 任务：提交、状态派生、监控、校验、中止 `stop`、异常处置 `inspect` / `resolve_failed` |
 | `pdf.rs` | 1,177 | PDF 文本层抽取、页标记、失败分级、SHA256 缓存与 `read_pdf` 工具 |
 
 ### 3.4 宿主与外部程序
