@@ -633,21 +633,27 @@ fn mesh_rule(facts: &Facts, findings: &mut Vec<Finding>) {
             );
         }
     }
-    let y_plus = y_plus_max(facts.mesh());
-    match y_plus {
-        Some(value) if value > 200.0 => push(
+    match y_plus_max(facts.mesh()) {
+        Some((value, pointer)) if value > 200.0 => push(
             findings, "R5", "R5_YPLUS_HIGH", Severity::Blocker,
             "壁面 y+ 远超壁面函数适用范围",
             format!("回读报告记录 y+ 最大值 {value:.1}；>200 时壁面函数与首层高度假设不再成立，近壁结果不可用。"),
-            facts.mesh_evidence("/y_plus"),
+            facts.mesh_evidence(pointer),
             "核对首层高度、层数与湍流壁面处理；按目标 y+ 重划边界层并重新回读，不要只改求解器设置。",
         ),
-        Some(value) if value > 100.0 => push(
+        Some((value, pointer)) if value > 100.0 => push(
             findings, "R5", "R5_YPLUS_HIGH", Severity::Warning,
             "壁面 y+ 偏高",
             format!("回读报告记录 y+ 最大值 {value:.1}；已超出常用壁面函数区间（30~100）的上界。"),
-            facts.mesh_evidence("/y_plus"),
+            facts.mesh_evidence(pointer),
             "确认壁面函数类型与 y+ 目标一致；必要时加密首层后重新回读。",
+        ),
+        None if y_plus_declared(facts.mesh()) => push(
+            findings, "R5", "R5_YPLUS_UNKNOWN", Severity::Warning,
+            "y+ 证据存在但无法识别",
+            "回读报告包含 y+ 字段，但不是数字或 max/p99 形状；不能把无法解析当作没有证据。",
+            facts.mesh_evidence("/y_plus"),
+            "把 y+ 最大值写成数字或 {\"max\": 数值}，或补充边界层参数；不要静默跳过。",
         ),
         None => push(
             findings, "R5", "R5_BOUNDARY_LAYER_MISSING", Severity::Info,
@@ -691,7 +697,8 @@ fn mesh_rule(facts: &Facts, findings: &mut Vec<Finding>) {
 }
 
 /// 兼容常见 y+ 记录位置：数字、`{"max":…}`、`{"p99":…}` 或边界层子对象。
-fn y_plus_max(mesh: Option<&Value>) -> Option<f64> {
+/// 返回实际命中的 JSON 指针，证据跳转与判定使用同一来源。
+fn y_plus_max(mesh: Option<&Value>) -> Option<(f64, &'static str)> {
     let mesh = mesh?;
     for pointer in [
         "/y_plus",
@@ -702,10 +709,19 @@ fn y_plus_max(mesh: Option<&Value>) -> Option<f64> {
         "/wall_y_plus/max",
     ] {
         if let Some(value) = number(mesh.pointer(pointer)) {
-            return Some(value);
+            return Some((value, pointer));
         }
     }
     None
+}
+
+/// 是否声明了 y+ 证据（即使形状无法解析），用于区分「缺失」与「无法识别」。
+fn y_plus_declared(mesh: Option<&Value>) -> bool {
+    mesh.is_some_and(|mesh| {
+        ["/y_plus", "/y_plus_max", "/boundary_layer/y_plus_max", "/wall_y_plus"]
+            .iter()
+            .any(|pointer| mesh.pointer(pointer).is_some_and(|value| !value.is_null()))
+    })
 }
 
 /// 读取进出口流量/热量：兼容 `measurement.*`、`*_kg_s` 与独立 `mass_flow`/`energy_balance` 段。
@@ -794,6 +810,38 @@ fn conservation_rule(facts: &Facts, findings: &mut Vec<Finding>) {
     mass_balance(setup, facts, findings);
     if setup["physics"]["energy"].as_bool() == Some(true) {
         energy_balance(setup, facts, findings);
+    }
+    // 有流量/能量证据段但键名无法识别时明确提示，不能静默当作没有证据。
+    let flow_declared = setup["measurement"]
+        .as_object()
+        .is_some_and(|measurement| measurement.keys().any(|key| key.contains("flow") || key.contains("kg_s")))
+        || setup.get("mass_flow").is_some();
+    let flow_parsed = pair_from(
+        setup,
+        "measurement",
+        &["inlet_mass_flow_kg_s", "mass_in_kg_s", "inlet_kg_s"],
+        &["outlet_mass_flow_kg_s", "mass_out_kg_s", "outlet_kg_s"],
+    )
+    .is_some();
+    if flow_declared && !flow_parsed {
+        push(
+            findings, "R6", "R6_CONSERVATION_EVIDENCE_UNKNOWN", Severity::Warning,
+            "流量证据存在但无法识别",
+            "measurement/mass_flow 含流量字段，但没有可配对识别的进出口数值；无法核对守恒。",
+            facts.setup_evidence("/measurement"),
+            "按 inlet_mass_flow_kg_s / outlet_mass_flow_kg_s 或 mass_flow.inlet/outlet 记录数值，并注明来源。",
+        );
+    }
+    let energy_declared = setup.get("energy_balance").is_some();
+    let energy_parsed = pair_from(setup, "energy_balance", &["inlet_W", "heat_in_W"], &["outlet_W", "heat_out_W"]).is_some();
+    if setup["physics"]["energy"].as_bool() == Some(true) && energy_declared && !energy_parsed {
+        push(
+            findings, "R6", "R6_CONSERVATION_EVIDENCE_UNKNOWN", Severity::Warning,
+            "能量证据存在但无法识别",
+            "energy_balance 含字段，但没有可配对识别的进出口热流；无法核对能量守恒。",
+            facts.setup_evidence("/energy_balance"),
+            "按 inlet_W / outlet_W 记录数值，或在报告中标明未核对。",
+        );
     }
     let measurement = &setup["measurement"];
     if !measurement.is_object() {
