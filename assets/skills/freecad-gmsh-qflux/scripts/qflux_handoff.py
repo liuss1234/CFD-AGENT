@@ -13,6 +13,9 @@ import json
 import sys
 import traceback
 
+# 命名策略 v0.1.59：壁面只按参考系区分，同一名称会出现在多个网格区。
+WALL_NAMES = ("Wall", "Wall_rotating")
+
 
 def collect(model):
     """仅查询管理器实际对象，记录名称、归属、尺寸及边界单元数。"""
@@ -56,8 +59,11 @@ def validate(report, expected):
             raise RuntimeError("米制包围盒不一致：" + name)
         expected_names.extend(source["boundaries"])
     actual_names = [boundary["name"] for boundary in report["boundaries"]]
-    if len(set(expected_names)) != len(expected_names):
-        raise ValueError("期望清单中的边界名称跨区重复，不能唯一设置边界")
+    # Wall / Wall_rotating 是跨区统一的壁面名，允许在各网格区重复；其他名称仍须跨区唯一。
+    duplicated = [name for name in set(expected_names)
+                  if expected_names.count(name) > 1 and name not in WALL_NAMES]
+    if duplicated:
+        raise ValueError("期望清单中的边界名称跨区重复，不能唯一设置边界：" + ",".join(sorted(duplicated)))
     if sorted(actual_names) != sorted(expected_names):
         raise RuntimeError("QFlux 边界管理器的名称集合与清单不一致")
     # 核对边界属于哪个网格区，避免同名边界关联到错误零件。
@@ -118,7 +124,7 @@ def main():
             qxcmd.ICmdSetRegionZone(args.region_name, [zone["id"] for zone in report["zones"]])
             for boundary in report["boundaries"]:
                 name = boundary["name"]
-                if name.startswith("wall_"):
+                if name in WALL_NAMES:
                     qxcmd.ICmdSetBoundaryCondition(name, CBCWall())
                 elif name.startswith("interface_"):
                     condition = CBCInterfaceBoundary()
@@ -129,7 +135,7 @@ def main():
             report = collect(model)
             validate(report, expected)
             for boundary in report["boundaries"]:
-                target = "CBCWall" if boundary["name"].startswith("wall_") else "CBCInterfaceBoundary" if boundary["name"].startswith("interface_") else None
+                target = "CBCWall" if boundary["name"] in WALL_NAMES else "CBCInterfaceBoundary" if boundary["name"].startswith("interface_") else None
                 if target and boundary["condition_class"] != target:
                     raise RuntimeError("显式设置边界类别未生效：" + boundary["name"])
             save = qxcmd.ICmdSaveCaseParameter()
