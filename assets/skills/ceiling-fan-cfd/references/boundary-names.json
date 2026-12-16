@@ -1,0 +1,120 @@
+{
+  "schema": 1,
+  "naming_version": "v0.1.59",
+  "summary": "只保留入口、出口、进出口交界面与统一壁面 Wall；旋转参考系壁面与内部旋转/静止交界面是命名表仅有的两类例外，均需真机回读后才可启用，且不得据此恢复逐面/逐部件壁面名。",
+  "names": [
+    {
+      "name": "inlet",
+      "kind": "inlet",
+      "reference_frame": 0,
+      "note": "计算域入口；单区直接使用，多区时只出现在实际进出口所在区。"
+    },
+    {
+      "name": "outlet",
+      "kind": "outlet",
+      "reference_frame": 0,
+      "note": "计算域出口；单区直接使用，多区时只出现在实际进出口所在区。"
+    },
+    {
+      "name": "interface_inlet_stationary",
+      "kind": "interface",
+      "side": "inlet",
+      "role": "stationary",
+      "pair": "interface_inlet_rotating",
+      "reference_frame": 0,
+      "note": "入口交界面静止侧；与 interface_inlet_rotating 配对。"
+    },
+    {
+      "name": "interface_inlet_rotating",
+      "kind": "interface",
+      "side": "inlet",
+      "role": "rotating",
+      "pair": "interface_inlet_stationary",
+      "reference_frame": 1,
+      "note": "入口交界面旋转侧；与 interface_inlet_stationary 配对。"
+    },
+    {
+      "name": "interface_outlet_stationary",
+      "kind": "interface",
+      "side": "outlet",
+      "role": "stationary",
+      "pair": "interface_outlet_rotating",
+      "reference_frame": 0,
+      "note": "出口交界面静止侧；与 interface_outlet_rotating 配对。"
+    },
+    {
+      "name": "interface_outlet_rotating",
+      "kind": "interface",
+      "side": "outlet",
+      "role": "rotating",
+      "pair": "interface_outlet_stationary",
+      "reference_frame": 1,
+      "note": "出口交界面旋转侧；与 interface_outlet_stationary 配对。"
+    },
+    {
+      "name": "Wall",
+      "kind": "wall",
+      "reference_frame": 0,
+      "note": "除入口/出口/交界面外的所有静止壁面统一使用；不再按部件或逐面命名。"
+    },
+    {
+      "name": "Wall_rotating",
+      "kind": "wall",
+      "reference_frame": 1,
+      "exception": "rotating_wall",
+      "requires_readback": true,
+      "note": "唯一例外之一：旋转参考系壁面。仅当 QFLUX 只能按名称设置参考系、无法按网格区区分时才使用；按参考系而不是按部件命名。"
+    },
+    {
+      "name": "interface_rotor_stator_stationary",
+      "kind": "interface",
+      "side": "internal",
+      "role": "stationary",
+      "pair": "interface_rotor_stator_rotating",
+      "reference_frame": 0,
+      "exception": "internal_interface",
+      "requires_readback": true,
+      "enabled_by_default": false,
+      "note": "唯一例外之二：内部旋转/静止交界面静止侧。仅当 QFLUX 要求内部交界面独立配对时，经 V-1 回读验证后启用。"
+    },
+    {
+      "name": "interface_rotor_stator_rotating",
+      "kind": "interface",
+      "side": "internal",
+      "role": "rotating",
+      "pair": "interface_rotor_stator_stationary",
+      "reference_frame": 1,
+      "exception": "internal_interface",
+      "requires_readback": true,
+      "enabled_by_default": false,
+      "note": "唯一例外之二：内部旋转/静止交界面旋转侧。仅当 QFLUX 要求内部交界面独立配对时，经 V-1 回读验证后启用。"
+    }
+  ],
+  "legacy": {
+    "exact": {
+      "if_rotor_stat": "interface_rotor_stator_stationary",
+      "if_rotor_rot": "interface_rotor_stator_rotating",
+      "if_rotor_stator": "interface_rotor_stator_stationary",
+      "if_rotor_rotor": "interface_rotor_stator_rotating"
+    },
+    "prefix": [
+      {
+        "prefix": "wall_",
+        "target": "Wall",
+        "note": "逐面/逐部件壁面名已废弃，仅只读兼容；读取时给出迁移提示，不静默改名。"
+      }
+    ],
+    "ambiguous": [
+      "interface_inlet",
+      "interface_outlet",
+      "interface_rotor_stator"
+    ],
+    "ambiguous_prefix": [
+      {
+        "prefix": "if_",
+        "note": "旧接口前缀语义分不清两侧；读取时提示改用 interface_*_stationary/rotating。"
+      }
+    ],
+    "note": "旧名只读兼容并提示迁移；新示例、模板与报告一律使用 names 中的名称。"
+  }
+}

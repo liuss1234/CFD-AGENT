@@ -1,5 +1,6 @@
 {
   "status": "setup_only",
+  "naming_version": "v0.1.59",
   "model": "example_fan",
   "rpm": 180.0,
   "mesh": {
@@ -40,20 +41,45 @@
     "gravity": false
   },
   "boundaries": [
-    "if_rotor_rot",
-    "if_rotor_stat",
-    "wall_blades",
-    "wall_ceiling",
-    "wall_fan_fixed_1",
-    "wall_fan_fixed_2",
-    "wall_floor",
-    "wall_hub",
-    "wall_inner_screen",
-    "wall_outer_screen"
+    "Wall",
+    "Wall_rotating",
+    "interface_rotor_stator_stationary",
+    "interface_rotor_stator_rotating"
   ],
-  "rotating_wall_boundaries": [
-    "wall_blades",
-    "wall_hub"
+  "boundary_zones": {
+    "fluid_stationary": [
+      "Wall",
+      "interface_rotor_stator_stationary"
+    ],
+    "fluid_rotating": [
+      "Wall_rotating",
+      "interface_rotor_stator_rotating"
+    ]
+  },
+  "reference_frames": [
+    {
+      "zone": "fluid_stationary",
+      "boundaries": [
+        "Wall"
+      ],
+      "frame": 0
+    },
+    {
+      "zone": "fluid_rotating",
+      "boundaries": [
+        "Wall_rotating"
+      ],
+      "frame": 1
+    }
+  ],
+  "interfaces": [
+    {
+      "stationary": "interface_rotor_stator_stationary",
+      "rotating": "interface_rotor_stator_rotating",
+      "kind": "internal",
+      "exception": true,
+      "requires_v1_readback": true
+    }
   ],
   "measurement": {
     "name": "measurement_signed_volume_flux",
