@@ -182,3 +182,16 @@ fn yplus_and_conservation_are_substantive_rules() {
     assert!(found.contains(&"R6_MASS_IMBALANCE"), "{found:?}");
     assert!(!report.gate.passed, "y+ 340 与 59% 流量偏差应阻断");
 }
+
+/// 示例的同名跨区 Wall 在 V-1 回读前必须阻断，不能静默判通过。
+#[test]
+fn example_cross_zone_wall_frames_are_blocked_until_v1() {
+    let setup: Value = serde_json::from_str(include_str!(
+        "../../assets/skills/ceiling-fan-cfd/assets/qflux.setup.example.json"
+    ))
+    .unwrap();
+    let case = make("example-frames", Some(base_mesh()), Some(setup), Some(4096));
+    let report = run_case(&case);
+    assert!(codes(&report).contains(&"R2_REFERENCE_FRAME_UNSUPPORTED"), "{:?}", codes(&report));
+    assert!(!report.gate.passed, "未验证的跨区参考系不能判为通过");
+}

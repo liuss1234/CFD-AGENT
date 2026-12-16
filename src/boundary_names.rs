@@ -436,7 +436,7 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/assets/skills/ceiling-fan-cfd/scripts/make_qflux_config.py"
         );
-        let output_result = std::process::Command::new("python3")
+        let output_result = std::process::Command::new(crate::test_python())
             .arg(script)
             .arg("--case")
             .arg(&case)
@@ -451,7 +451,7 @@ mod tests {
             .arg("--output")
             .arg(&output)
             .output()
-            .expect("需要 python3 运行技能脚本");
+            .expect("需要 Python 3 运行技能脚本");
         assert!(
             output_result.status.success(),
             "make_qflux_config.py 执行失败：{}",

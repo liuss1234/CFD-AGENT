@@ -211,6 +211,33 @@ fn solver_entry_detection_covers_configured_and_wrapped_solvers() {
     assert!(!looks_like_solver("gmsh", &["02_mesh/mesh.geo".into()], &cfg));
 }
 
+/// 离线/全局目录下的脚本与 shell 包裹也不能绕过：按脚本正文与内联命令识别。
+#[test]
+fn solver_entry_detection_covers_offline_scripts_and_shell_wrappers() {
+    let dir = std::env::temp_dir().join(format!("qfa-solver-detect-{}", crate::run_store::unique_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let solve = dir.join("custom_solve.py");
+    std::fs::write(&solve, "from qfxPyApi import qxcmd\nqxcmd.ICmdRun()\n").unwrap();
+    let mesh = dir.join("mesh_only.py");
+    std::fs::write(&mesh, "import gmsh\ngmsh.initialize()\n").unwrap();
+    let (mut cfg, _wf, _cancel) = ctx_setup();
+    cfg.exec_scope = ExecScope::Global;
+    cfg.workspace = dir.to_string_lossy().to_string();
+    assert!(looks_like_solver("python", &[solve.to_string_lossy().into()], &cfg));
+    assert!(!looks_like_solver("python", &[mesh.to_string_lossy().into()], &cfg));
+    assert!(looks_like_solver(
+        "bash",
+        &["-c".into(), "mpiexec -n 4 /opt/qflux/bin/qcore case.qfx".into()],
+        &cfg
+    ));
+    assert!(looks_like_solver(
+        "python",
+        &["-c".into(), "from qfxPyApi import qxcmd".into()],
+        &cfg
+    ));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// run_command 对未列入白名单的程序返回可读拒绝，而不是执行
 #[test]
 fn run_command_blocks_unlisted_program() {
