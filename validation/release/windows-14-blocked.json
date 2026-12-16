@@ -1,0 +1,17 @@
+{
+  "id": "PLATFORM-WINDOWS-14",
+  "title": "Windows 14 条平台专属用例",
+  "status": "BLOCKED",
+  "owner": "测试（Windows 真机责任人待指派）",
+  "reason": "本版在 Linux 容器内完成构建与回归，无 Windows x64 真机；平台专属用例无法执行。",
+  "evidence": [
+    "测试验收清单要求 Windows 14 条平台专属用例真机 PASS 或 BLOCKED",
+    "当前环境为 Linux，仅完成 cargo test / Bench / Python 技能自测",
+    "Windows 分支（凭据管理器、进程组、窗口行为等）未在真机实跑"
+  ],
+  "impact": "Windows 平台行为未验证；Linux 契约层、预检、扫描、对比与模板功能不受影响。",
+  "next_step": "在 Windows x64 真机执行 14 条平台专属用例，留存日志与截图；失败项回修后重新执行。",
+  "review_condition": "Windows 真机连续两轮 14/14 通过，或所有失败项关闭并复测通过。",
+  "recorded_at": "2026-12-16",
+  "version": "v0.1.60"
+}

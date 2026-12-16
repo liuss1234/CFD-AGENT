@@ -1,0 +1,17 @@
+{
+  "id": "S2-06",
+  "title": "V-1 真机回读（统一 Wall 按区参考系与内部交界面例外）",
+  "status": "BLOCKED",
+  "owner": "测试 / 代码编辑（真机与 QFLUX 环境责任人待指派）",
+  "reason": "无 QFLUX 真机环境，无法回读统一 Wall 的按区参考系与 interface_rotor_stator_* 内部交界面例外；例外保持默认关闭。",
+  "evidence": [
+    "assets/skills/ceiling-fan-cfd/references/boundary-names.json 中内部交界面例外 enabled_by_default=false",
+    "assets/skills/ceiling-fan-cfd/assets/qflux.setup.mrf.example.json 标注 V-1 待回读，默认示例为单区静态",
+    "预检对跨区同名壁面 fail closed，不因缺少回读而放行"
+  ],
+  "impact": "跨区 MRF 真机行为未确认；单区静态默认示例可用，内部交界面例外默认关闭。",
+  "next_step": "在安装 QFLUX 的真机上导出 fan_example CGNS，回读统一 Wall 的参考系与内部交界面配对结果；若必须按区区分，再按唯一例外显式启用并更新命名表。",
+  "review_condition": "真机回读报告落盘，且至少一次跨区 MRF 案例通过 qflux_validate 与残差核验。",
+  "recorded_at": "2026-12-16",
+  "version": "v0.1.60"
+}

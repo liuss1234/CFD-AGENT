@@ -12,6 +12,8 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 pub const SUITE: &str = "mock";
+/// v0.1.60 扩展集：B1/B2/B3 契约用例，不替换发布门禁的 12 条基线。
+pub const EXTENSION: &str = "extension";
 /// 规格规划 24 个案例：12 个 mock/契约 + 12 个真实可选。真实层无许可证时记 not_run。
 pub const PLANNED: usize = 24;
 pub const REAL_LAYER: usize = 12;
@@ -402,6 +404,134 @@ pub fn run_suite() -> Vec<CaseResult> {
     results
 }
 
+/// v0.1.60 扩展集：B1 扫描、B2 对比、B3 模板；只跑契约层。
+pub fn run_extension() -> Vec<CaseResult> {
+    use crate::precheck::samples;
+    let mut results = Vec::new();
+
+    // B1 参数映射 6/6（3 合法 + 3 非法）。
+    let started = Instant::now();
+    let legal = [
+        serde_json::json!({"params": [{"case": "a", "values": {"solver.cores": 2}}, {"case": "b", "values": {"solver.cores": 4}}]}),
+        serde_json::json!({"csv": "case,physics.inlet_velocity\na,1\nb,2"}),
+        serde_json::json!({"params": [{"case": "a", "values": {"mesh.cells": 1000}}, {"case": "b", "values": {"mesh.cells": 2000}}]}),
+    ];
+    let illegal = [
+        serde_json::json!({"params": [{"case": "a", "values": {"unknown.field": 1}}, {"case": "b", "values": {"solver.cores": 2}}]}),
+        serde_json::json!({"params": [{"case": "a", "values": {"solver.cores": 0}}, {"case": "b", "values": {"solver.cores": 2}}]}),
+        serde_json::json!({"params": [{"case": "a", "values": {"solver.cores": 2}}, {"case": "a", "values": {"solver.cores": 4}}]}),
+    ];
+    let legal_ok = legal.iter().filter(|value| crate::sweep::parse_cases(value).is_ok()).count();
+    let illegal_ok = illegal.iter().filter(|value| crate::sweep::parse_cases(value).is_err()).count();
+    results.push(CaseResult::mock(
+        "sweep:mapping",
+        "sweep",
+        legal_ok == 3 && illegal_ok == 3,
+        json!({"legal": 3, "illegal": 3}),
+        json!({"legal_ok": legal_ok, "illegal_rejected": illegal_ok}),
+        6,
+        0,
+        started.elapsed().as_millis(),
+    ));
+
+    // B1 三工况完成 + 失败隔离 + 续跑 + 许可 not_started。
+    let started = Instant::now();
+    let case = samples::make("bench-sweep", Some(samples::base_mesh()), Some(samples::base_setup()), Some(4096));
+    let cfg = crate::config::Config::default();
+    let params = json!({"params": [
+        {"case": "low", "values": {"physics.inlet_velocity": 1.0, "solver.cores": 2}},
+        {"case": "mid", "values": {"physics.inlet_velocity": 2.0, "solver.cores": 4}},
+        {"case": "high", "values": {"physics.inlet_velocity": 3.0, "solver.cores": 8}}
+    ], "mode": "mock"});
+    let sweep = crate::sweep::plan(&case.root, &params).unwrap();
+    let first = crate::sweep::run(&case.root, &cfg, &sweep.id, "mock", Some("mid")).unwrap();
+    let isolated = first.runs.iter().filter(|run| run.status == "finished").count() == 2
+        && first.runs.iter().filter(|run| run.status == "failed").count() == 1;
+    let low_before = first.runs.iter().find(|run| run.name == "low").unwrap().finished_at.clone();
+    let second = crate::sweep::run(&case.root, &cfg, &sweep.id, "mock", None).unwrap();
+    let resumed = second.runs.iter().filter(|run| run.status == "finished").count() == 3
+        && second.runs.iter().find(|run| run.name == "low").unwrap().finished_at == low_before;
+    results.push(CaseResult::mock(
+        "sweep:runs",
+        "sweep",
+        isolated && resumed,
+        json!({"completed": 3, "isolated": true, "resumed": true}),
+        json!({"isolated": isolated, "resumed": resumed, "runs": second.runs.len()}),
+        4,
+        0,
+        started.elapsed().as_millis(),
+    ));
+    let started = Instant::now();
+    let real_plan = crate::sweep::plan(&case.root, &params).unwrap();
+    let real = crate::sweep::run(&case.root, &cfg, &real_plan.id, "real", None).unwrap();
+    let not_started = real.runs.iter().filter(|run| run.status == "not_started").count();
+    results.push(CaseResult::mock(
+        "sweep:license",
+        "sweep",
+        not_started == 3 && real.runs.iter().all(|run| run.status != "failed"),
+        json!({"not_started": 3, "failed": 0}),
+        json!({"not_started": not_started}),
+        3,
+        0,
+        started.elapsed().as_millis(),
+    ));
+
+    // B2 对比表 + 10 个差异定位。
+    let started = Instant::now();
+    let compare_params = json!({"params": [
+        {"case": "base", "values": {"solver.cores": 2, "physics.inlet_velocity": 1.0, "physics.rpm": 100.0, "solver.max_iterations": 100}},
+        {"case": "variant", "values": {"solver.cores": 8, "physics.inlet_velocity": 3.0, "physics.rpm": 300.0, "solver.max_iterations": 900, "mesh.cells": 500000, "solver.max_residual": 0.00001, "material.density_kg_m3": 1.2}}
+    ], "mode": "mock"});
+    let compare_sweep = crate::sweep::plan(&case.root, &compare_params).unwrap();
+    crate::sweep::run(&case.root, &cfg, &compare_sweep.id, "mock", None).unwrap();
+    let compare = crate::compare::build(&case.root, &compare_sweep.id, "base").unwrap();
+    let categories = ["setting", "input", "result"]
+        .iter()
+        .all(|category| compare.diffs.iter().any(|diff| diff.category == *category));
+    results.push(CaseResult::mock(
+        "compare:diffs",
+        "compare",
+        compare.rows.len() == 2 && compare.diffs.len() >= 10 && categories,
+        json!({"rows": 2, "diffs": 10, "categories": ["setting", "input", "result"]}),
+        json!({"rows": compare.rows.len(), "diffs": compare.diffs.len(), "categories": categories}),
+        3,
+        0,
+        started.elapsed().as_millis(),
+    ));
+
+    // B3 五类模板 + 导入导出。
+    let started = Instant::now();
+    let builtin = crate::templates::builtin();
+    let kinds = crate::templates::KINDS
+        .iter()
+        .all(|kind| builtin.iter().any(|template| template.kind == *kind));
+    let mut imported = 0;
+    for (index, kind) in ["solver", "material", "repair"].iter().enumerate() {
+        let mut template = builtin.iter().find(|item| item.kind == *kind).unwrap().clone();
+        template.id = format!("bench-{kind}");
+        template.version = format!("v0.1.60.{}", index + 1);
+        let file = crate::templates::dir(&case.root).join(format!("bench-{kind}.json"));
+        std::fs::create_dir_all(crate::templates::dir(&case.root)).unwrap();
+        std::fs::write(&file, serde_json::to_vec(&template).unwrap()).unwrap();
+        if crate::templates::import(&case.root, &file, None).is_ok()
+            && crate::templates::export(&case.root, &template).is_ok()
+        {
+            imported += 1;
+        }
+    }
+    results.push(CaseResult::mock(
+        "template:kinds",
+        "template",
+        kinds && imported == 3,
+        json!({"kinds": 5, "import_export": 3}),
+        json!({"kinds": kinds, "import_export": imported}),
+        5,
+        0,
+        started.elapsed().as_millis(),
+    ));
+    results
+}
+
 fn output_dir(args: &[String]) -> PathBuf {
     args.iter()
         .position(|arg| arg == "--out")
@@ -512,12 +642,13 @@ pub fn cli(args: &[String]) -> Result<i32> {
         .position(|arg| arg == "--suite")
         .and_then(|index| args.get(index + 1))
         .cloned()
+        .or_else(|| args.first().filter(|arg| !arg.starts_with('-')).cloned())
         .unwrap_or_else(|| SUITE.into());
-    if suite != SUITE {
-        anyhow::bail!("未知套件 {suite}；当前只支持 mock（契约层）");
+    if suite != SUITE && suite != EXTENSION {
+        anyhow::bail!("未知套件 {suite}；支持 mock（发布门禁）与 extension（B1/B2/B3 扩展）");
     }
     let started = Instant::now();
-    let results = run_suite();
+    let results = if suite == EXTENSION { run_extension() } else { run_suite() };
     let mock = results.iter().filter(|result| result.layer == "mock").collect::<Vec<_>>();
     let total = mock.len();
     let passed = mock.iter().filter(|result| result.passed).count();
@@ -538,10 +669,14 @@ pub fn cli(args: &[String]) -> Result<i32> {
             "value": results.iter().find(|result| result.name == "repro:deterministic")
                 .map(|result| if result.passed { "3/3" } else { "未通过" }).unwrap_or("not_run")
         },
-        "real_chain": {
-            "status": "not_run",
-            "cases": REAL_LAYER,
-            "reason": "无 CI 许可证；真实层只记录、不伪造，需人工抽样"
+        "real_chain": if suite == EXTENSION {
+            json!({"status": "not_applicable", "reason": "扩展集只覆盖 B1/B2/B3 契约层，不含真实层"})
+        } else {
+            json!({
+                "status": "not_run",
+                "cases": REAL_LAYER,
+                "reason": "无 CI 许可证；真实层只记录、不伪造，需人工抽样"
+            })
         },
         "gate": {
             "passed": mock.iter().all(|result| result.passed),
@@ -549,11 +684,11 @@ pub fn cli(args: &[String]) -> Result<i32> {
         }
     });
     let summary = Summary {
-        suite,
+        suite: suite.clone(),
         agent_version: env!("CARGO_PKG_VERSION").into(),
         naming_version: crate::boundary_names::naming_version().into(),
         generated_at: crate::store::now_text(),
-        planned: PLANNED,
+        planned: if suite == EXTENSION { results.len() } else { PLANNED },
         implemented: total,
         not_run,
         total,
@@ -570,18 +705,22 @@ pub fn cli(args: &[String]) -> Result<i32> {
     let directory = output_dir(args);
     std::fs::create_dir_all(&directory).with_context(|| format!("无法创建输出目录 {}", directory.display()))?;
     let previous_path = compare_path(args).or_else(|| {
-        let latest = directory.join("bench-latest.json");
+        let latest = directory.join(if suite == EXTENSION { "bench-extension.json" } else { "bench-latest.json" });
         latest.is_file().then_some(latest)
     });
     let previous = previous_path
         .and_then(|path| std::fs::read(path).ok())
         .and_then(|bytes| serde_json::from_slice::<Summary>(&bytes).ok());
-    let json_path = directory.join("bench-latest.json");
+    let json_path = directory.join(if suite == EXTENSION { "bench-extension.json".to_string() } else { "bench-latest.json".to_string() });
     std::fs::write(&json_path, serde_json::to_vec_pretty(&serde_json::to_value(&summary)?)?)?;
-    // 版本产物文件名稳定，便于跨次对比；不再写入带时间戳的副本。
-    let versioned = directory.join(format!("bench-v{}.json", summary.agent_version));
+    // 版本产物文件名稳定，便于跨次对比；扩展集单独命名，不覆盖发布门禁产物。
+    let versioned = directory.join(format!(
+        "{}-v{}.json",
+        if suite == EXTENSION { "bench-extension" } else { "bench" },
+        summary.agent_version
+    ));
     std::fs::write(&versioned, serde_json::to_vec_pretty(&serde_json::to_value(&summary)?)?)?;
-    let html_path = directory.join("bench-latest.html");
+    let html_path = directory.join(if suite == EXTENSION { "bench-extension.html".to_string() } else { "bench-latest.html".to_string() });
     std::fs::write(&html_path, html(&summary, previous.as_ref()))?;
     println!(
         "Bench v0（{}）：规划 {} / 已实现 {} / 未运行 {}，通过 {}/{}，首次通过 {}，调用 {}，人工干预 {}，耗时 {} ms",
@@ -617,6 +756,37 @@ mod tests {
         assert_eq!(results.iter().filter(|result| result.status == "not_run").count(), REAL_LAYER);
         let acceptance = crate::bench::cli(&["--out".into(), std::env::temp_dir().join(format!("qfa-bench-a-{}", crate::run_store::unique_id())).to_string_lossy().to_string()]).unwrap();
         assert_eq!(acceptance, 0);
+    }
+
+    /// v0.1.60 扩展集：B1/B2/B3 全部通过，且不覆盖发布门禁的 mock 产物。
+    #[test]
+    fn extension_suite_covers_b1_b2_b3_without_replacing_baseline() {
+        let results = run_extension();
+        assert!(results.iter().all(|result| result.passed), "扩展集失败：{:?}", results.iter().filter(|r| !r.passed).map(|r| &r.name).collect::<Vec<_>>());
+        let directory = std::env::temp_dir().join(format!("qfa-bench-ext-{}", crate::run_store::unique_id()));
+        let args = vec!["--suite".to_string(), "extension".to_string(), "--out".to_string(), directory.to_string_lossy().to_string()];
+        assert_eq!(cli(&args).unwrap(), 0);
+        let value: Value = serde_json::from_slice(&std::fs::read(directory.join("bench-extension.json")).unwrap()).unwrap();
+        assert_eq!(value["suite"], "extension");
+        assert!(value["cases"].as_array().unwrap().len() >= 4);
+        assert!(!directory.join("bench-latest.json").exists(), "扩展集不得覆盖 mock 基线产物");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// S2-05/06 环境缺失时只允许 BLOCKED，记录必须含责任人、原因、下一步与证据。
+    #[test]
+    fn blocked_records_are_complete_and_never_pass() {
+        for id in ["S2-05", "S2-06"] {
+            let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("validation/release")
+                .join(format!("{id}-blocked.json"));
+            let value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(value["status"], "BLOCKED", "{id} 不得写成 PASS");
+            for field in ["owner", "reason", "next_step", "review_condition"] {
+                assert!(value[field].as_str().is_some_and(|text| !text.trim().is_empty()), "{id} 缺 {field}");
+            }
+            assert!(value["evidence"].as_array().is_some_and(|items| !items.is_empty()), "{id} 缺证据");
+        }
     }
 
     /// 输出目录可写时，JSON 含 cases[] 与实测指标，HTML 不依赖外部资源。
