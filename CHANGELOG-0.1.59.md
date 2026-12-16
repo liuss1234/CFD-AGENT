@@ -55,7 +55,7 @@ cargo run --locked -- --bench mock --out validation/bench/out
 
 ## 自测结果
 
-- `cargo test --locked`：**391 passed / 0 failed / 3 ignored**（基线 348 passed / 3 ignored；3 个 ignored 为既有显式用例）。
+- `cargo test --locked`：**394 passed / 0 failed / 3 ignored**（基线 348 passed / 3 ignored；3 个 ignored 为既有显式用例）。
 - 编译告警与基线一致（Linux 2 条既有 dead_code）。
 - `python3 assets/skills/ceiling-fan-cfd/scripts/self_test.py`：14 项通过（含唯一例外默认拒绝与旧名迁移用例）。
 - 两套技能全部 Python 脚本 `py_compile` 通过；无 FreeCAD/Gmsh/QFLUX 实跑。
@@ -92,7 +92,7 @@ cargo run --locked -- --bench mock --out validation/bench/out
 - S1-3：双区（`fluid_stationary` + `fluid_rotating`）网格未声明内部交界面时新增 `R2_INTERFACE_MISSING` 阻断。
 - S1-4：`partition`/`recombine` 进入重跑额度；`qflux_job` 复用 solve 闸门并以人工处置记录，不自动重跑。
 - 记录：`R2_INTERFACE_MISSING`、`R5_YPLUS_UNKNOWN`、`R6_CONSERVATION_EVIDENCE_UNKNOWN` 已登记 `known_codes()`，可豁免。
-- A0：`fan_example` 的 `mesh_fan_gmsh.py`/`export_fan_si.py` 改为直接输出 `interface_inlet_stationary/rotating`、`interface_outlet_stationary/rotating` 完整名，不再剥后缀，与 `fan-example.md` 的 8 个侧面一致。
+- A0：`fan_example` 的 `mesh_fan_gmsh.py`/`export_fan_si.py` 改为直接输出 `interface_inlet_stationary/rotating`、`interface_outlet_stationary/rotating` 完整名，不再剥后缀，与 `fan-example.md` 的 7 个规范侧面一致。
 
 ## r5 终审修复
 
@@ -100,4 +100,20 @@ cargo run --locked -- --bench mock --out validation/bench/out
 - S1-2：`qflux_job` 后台失败在 worker 收口时写统一诊断并计入 solve 额度（取消不记），`qflux_job` 不再绕过人工确认；新增后台失败落盘测试。
 - S2：CHANGELOG 的 `self_test` 数量改为 14；MODULE_MAP 补 `precheck/samples.rs`；PowerShell `-ec` 缩写纳入解码；`R2_INTERFACE_MISSING` 增加运行态网格检查（双区但无 `interface_*` 组即阻断）；文档说明失败签名包含任务 ID，额度按「任务 + 阶段 + 错误签名」计数，人工申请不重置计数。
 - 其余 S2 登记 v0.1.60。
+
+## r6 复审修复
+
+- 后台诊断补齐日志来源：`state.error` 之外同时读取 `stdout.log`、`stderr.log`、`timeline.txt`、`worker.log` 尾部，常见 MPI/许可证/残差失败不再落到「未知」类别。
+- 取消不记额度：worker 收口保留 `cancelled` 状态，不再覆盖成 `failed`；取消不写诊断、不占重跑额度，并补对应测试。
+- `mesh.source_cgns` 相对路径按案例根目录解析，不再依赖进程 CWD 误判 `R8_SOURCE_MESH_MISSING`，补相对路径用例。
+- 告警口径：`looks_like_solver` 改为测试专用，Linux 恢复 2 条既有告警。
+- 风扇示例文档统一为 7 个规范侧面（`inlet`、`outlet`、`Wall` 与 4 个交界面侧面），与脚本输出一致。
+
+## v0.1.60 待办（登记，不阻塞 v0.1.59 发布）
+
+- PowerShell `-en` / `-enco` 缩写与 UTF-16 脚本（含/不含 BOM）仍可能漏检求解入口。
+- legacy `if_rotor_*` 等旧交界面名的网格会被新命名规则阻断，需要只读兼容与迁移提示，不能静默放行。
+- `Request.root` 无 serde 默认值，旧版 worker 协议跨版本升级时需兼容或显式拒绝。
+- `R2_INTERFACE_MISSING` 边界：单区网格、仅 2D 交界面、非 `fluid_*` 区域名等场景的误报/漏报需补样本。
+- 真实链路 Bench 与 CI 许可证、V-1 真机回读、审批 UI 等既有顺延项。
 

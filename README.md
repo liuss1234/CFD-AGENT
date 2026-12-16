@@ -332,7 +332,7 @@ cargo test --locked                  # 并发
 cargo test --locked -- --test-threads=1   # 串行
 ```
 
-v0.1.59 结果：**391 passed / 0 failed / 3 ignored**（v0.1.58 基线 348）。3 个 ignored 为既有显式用例（真实工具驱动、Markdown 离屏预览、历史页离屏预览），新增功能测试未被忽略。
+v0.1.59 结果：**394 passed / 0 failed / 3 ignored**（v0.1.58 基线 348）。3 个 ignored 为既有显式用例（真实工具驱动、Markdown 离屏预览、历史页离屏预览），新增功能测试未被忽略。
 
 覆盖：配置读写与兼容回退、参数模板解析（含 Windows 反斜杠路径）、QFLUX 命令组装、路径越界拦截、
 文件读写工具、日志截断、离线任务列表/中止/异常处置、PDF 抽取分级与缓存失效，以及内置 mock OpenAI 服务的端到端测试（流式解析 + 工具调用 + 文件落盘）。
