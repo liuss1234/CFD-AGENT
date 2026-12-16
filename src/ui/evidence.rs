@@ -16,6 +16,11 @@ pub(super) struct EvidenceView {
     pub card_hash: Option<String>,
     pub message: Option<String>,
     pub error: Option<String>,
+    /// 生效中的豁免：(id, code, 有效期)。
+    pub waivers: Vec<(String, String, String)>,
+    /// 待处理的失败诊断编号；有值时显示「确认重跑」两步确认。
+    pub rerun_id: Option<String>,
+    pub confirming_rerun: bool,
 }
 
 impl App {
@@ -127,6 +132,65 @@ impl App {
         if view.findings.len() > 4 {
             ui.label(RichText::new(format!("另有 {} 条结论，见预检报告", view.findings.len() - 4)).size(9.5).color(pal.muted));
         }
+        // 生效中的豁免：显示有效期并允许撤销；旧记录保留在 waivers.json 供追溯。
+        for (id, code, expires_at) in view.waivers.iter().take(4) {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(format!("豁免 {code}（{id}，至 {expires_at}）")).size(10.0).color(pal.text));
+                let revoke = ui.small_button("撤销");
+                crate::harness::on("h:chat.evidence.revoke_waiver", crate::harness::Role::Button, &revoke, "撤销");
+                if revoke.clicked() {
+                    let mut next = view.clone();
+                    match crate::precheck::revoke_waiver(&root, id, None) {
+                        Ok(waiver) => {
+                            next.message = Some(format!("已撤销豁免 {}（{}）", waiver.code, waiver.id));
+                            next.error = None;
+                        }
+                        Err(error) => next.error = Some(format!("撤销豁免失败：{error:#}")),
+                    }
+                    self.evidence = Some(next);
+                }
+            });
+        }
+        // 人工确认重跑：模型不能自签，必须由界面写入 rerun-request.json。
+        if let Some(id) = &view.rerun_id {
+            ui.horizontal_wrapped(|ui| {
+                if view.confirming_rerun {
+                    ui.label(RichText::new("确认授权一次重跑？仍失败需人工复核。").size(10.0).color(pal.accent));
+                    let yes = ui.small_button("确认重跑");
+                    crate::harness::on("h:chat.evidence.rerun_confirm", crate::harness::Role::Button, &yes, "确认重跑");
+                    if yes.clicked() {
+                        let mut next = view.clone();
+                        match crate::diagnosis::request_rerun(&root, id, None) {
+                            Ok(request) => {
+                                next.confirming_rerun = false;
+                                next.message = Some(format!(
+                                    "已写入人工重跑申请（{}，诊断 {}），模型可据此授权一次",
+                                    request.operator, request.diagnosis_id
+                                ));
+                                next.error = None;
+                            }
+                            Err(error) => next.error = Some(format!("写入重跑申请失败：{error:#}")),
+                        }
+                        self.evidence = Some(next);
+                    }
+                    let no = ui.small_button("取消");
+                    if no.clicked() {
+                        let mut next = view.clone();
+                        next.confirming_rerun = false;
+                        self.evidence = Some(next);
+                    }
+                } else {
+                    ui.label(RichText::new(format!("待处理失败诊断 {id}")).size(10.0).color(pal.muted));
+                    let ask = ui.small_button("确认重跑…");
+                    crate::harness::on("h:chat.evidence.rerun_ask", crate::harness::Role::Button, &ask, "确认重跑");
+                    if ask.clicked() {
+                        let mut next = view.clone();
+                        next.confirming_rerun = true;
+                        self.evidence = Some(next);
+                    }
+                }
+            });
+        }
     }
 }
 
@@ -142,24 +206,39 @@ fn view_from_report(report: &crate::precheck::Report) -> EvidenceView {
             .filter(|finding| finding.severity != Severity::Info)
             .map(|finding| (finding.code.clone(), finding.title.clone(), finding.evidence.clone()))
             .collect(),
+        waivers: report
+            .waivers
+            .iter()
+            .filter(|waiver| waiver.revoked_at.is_none())
+            .map(|waiver| (waiver.id.clone(), waiver.code.clone(), waiver.expires_at.clone()))
+            .collect(),
         report: None,
         card_hash: None,
         message: None,
         error: None,
+        rerun_id: None,
+        confirming_rerun: false,
     }
 }
 
 /// 从案例目录读取最近一次预检结论；没有记录时只显示“尚未预检”。
 fn load_view(root: &std::path::Path) -> EvidenceView {
     let path = root.join(crate::store::DIR_AGENT).join("precheck/latest.json");
-    let Ok(bytes) = std::fs::read(&path) else { return EvidenceView::default() };
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return EvidenceView { error: Some("预检记录损坏，请重新运行预检".into()), ..Default::default() };
+    let mut view = match std::fs::read(&path) {
+        Ok(bytes) => match serde_json::from_slice::<crate::precheck::Report>(&bytes) {
+            Ok(report) => view_from_report(&report),
+            Err(_) => EvidenceView {
+                error: Some("预检记录格式不匹配，请重新运行预检".into()),
+                ..Default::default()
+            },
+        },
+        Err(_) => EvidenceView::default(),
     };
-    let Ok(report) = serde_json::from_value::<crate::precheck::Report>(value) else {
-        return EvidenceView { error: Some("预检记录格式不匹配，请重新运行预检".into()), ..Default::default() };
-    };
-    view_from_report(&report)
+    let state = crate::diagnosis::rerun_state(root);
+    if !state.signature.is_empty() {
+        view.rerun_id = Some(state.diagnosis_id.clone());
+    }
+    view
 }
 
 #[cfg(test)]

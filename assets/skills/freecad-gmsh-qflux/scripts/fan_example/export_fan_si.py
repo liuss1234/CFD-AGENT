@@ -18,13 +18,13 @@ REGION_NAMES = {
 }
 BOUNDARY_NAMES = {
     "inlet": "inlet", "outlet": "outlet",
-    "Wall": "Wall", "Wall_rotating": "Wall_rotating",
+    "Wall": "Wall",
     "interface_inlet": "interface_inlet",
     "interface_outlet": "interface_outlet",
 }
 # CGNS 边界类型码：9 入口、13 出口、20 壁面、1 交界面；接口与壁面的 *_stationary/_rotating 后缀在查询前去掉了。
 BOUNDARY_TYPE_CODES = {
-    "inlet": 9, "outlet": 13, "Wall": 20, "Wall_rotating": 20,
+    "inlet": 9, "outlet": 13, "Wall": 20,
     "interface_inlet": 1, "interface_outlet": 1,
 }
 
@@ -285,7 +285,7 @@ def main():
                   "naming_version":"v0.1.59",
                   "boundary_type_codes":BOUNDARY_TYPE_CODES,
                   "rotation":{"axis":[0,0,1],"origin_m":[0,0,0],"rpm":None},
-                  "walls_in_rotating_zone":{"absolute_stationary":["Wall"],"rotating_frame":["Wall_rotating"]}}
+                  "reference_frames":"按网格区（zone）声明；壁面统一为 Wall"}
         (directory/"si_export_check.json").write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
         (WORK_DIRECTORY/"latest_qflux_si.json").write_text(json.dumps({"output_directory":str(directory)},indent=2),encoding="utf-8")
         print(json.dumps({"output_directory":str(directory),"zones":report["zone_count"],"boundary_sides":report["boundary_side_count"],"tetrahedra":reimport_count,"units":"m"},ensure_ascii=False),flush=True)
