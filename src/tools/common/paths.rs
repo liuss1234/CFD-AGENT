@@ -70,6 +70,12 @@ fn within_allowed(allowed: &[PathBuf], path: &Path) -> bool {
 /// 允许模型写入这两类目录，等于允许它改写自身行为准则或替换被调度的程序。
 pub(crate) fn resolve_write_path(ctx: &ToolCtx, p: &str) -> Result<PathBuf> {
     let path = resolve_path(ctx, p)?;
+    // 人工重跑申请是端内控制状态：只允许界面写，任何权限模式都不接受模型写入。
+    if path.starts_with(crate::diagnosis::control_dir())
+        || path.file_name().is_some_and(|name| name == "rerun-request.json")
+    {
+        bail!("重跑申请只能由界面「预检与证据」卡片写入，模型不能修改或伪造");
+    }
     // 全局模式是用户显式选择的完全访问，保持原语义。
     if ctx.cfg.exec_scope.unrestricted() {
         return Ok(path);

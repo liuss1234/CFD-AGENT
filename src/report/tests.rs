@@ -28,7 +28,7 @@ fn make(name: &str, cells: u64, sicn: f64, rpm: f64, with_precheck: bool) -> Cas
         "solver": {"cores": 4, "max_iterations": 3000, "save_interval": 100,
             "initial_k_m2_s2": 0.00375, "initial_epsilon_m2_s3": 0.00866430437576842},
         "reference_frames": [
-            {"zone": "fluid_stationary", "boundaries": ["Wall"], "frame": 0},
+            {"zone": "fluid_stationary", "boundaries": [], "frame": 0},
             {"zone": "fluid_rotating", "boundaries": ["Wall"], "frame": 1}
         ],
         "measurement": {"radius_m": 0.7, "diameter_m": 1.4, "center_m": [0.0, 0.0, 1.0]},

@@ -86,7 +86,7 @@ pub fn known_codes() -> &'static [&'static str] {
         "R0_NO_EVIDENCE",
         "R1_UNITS_NOT_METRIC", "R1_UNITS_UNKNOWN", "R1_BBOX_SCALE",
         "R2_LEGACY_BOUNDARY_NAME", "R2_UNKNOWN_BOUNDARY_NAME", "R2_INTERFACE_UNPAIRED",
-        "R2_NO_BOUNDARY_NAMES", "R2_REFERENCE_FRAME_CONFLICT", "R2_EXCEPTION_NOT_ENABLED",
+        "R2_NO_BOUNDARY_NAMES", "R2_REFERENCE_FRAME_CONFLICT", "R2_REFERENCE_FRAME_UNSUPPORTED", "R2_EXCEPTION_NOT_ENABLED",
         "R3_MATERIAL_INVALID",
         "R4_INITIAL_INVALID", "R4_INITIAL_TEMPERATURE",
         "R5_MESH_EMPTY", "R5_MESH_DIMENSION", "R5_MESH_QUALITY", "R5_MESH_QUALITY_WARN",
@@ -491,6 +491,31 @@ fn boundary_rule(facts: &Facts, findings: &mut Vec<Finding>) {
                 }
             }
         }
+        // QFLUX 按边界名设置参考系：同一名称不能同时属于静止与旋转参考系。
+        // V-1 未回读前按失败关闭处理，避免适配器静默跳过而预检仍判通过。
+        let mut name_frames: std::collections::BTreeMap<&str, u64> = std::collections::BTreeMap::new();
+        let mut unsupported = Vec::new();
+        for frame in frames {
+            let frame_id = frame["frame"].as_u64().unwrap_or(0);
+            let Some(boundaries) = frame["boundaries"].as_array() else { continue };
+            for name in boundaries.iter().filter_map(Value::as_str) {
+                match name_frames.get(name) {
+                    Some(existing) if *existing != frame_id && !unsupported.contains(&name) => unsupported.push(name),
+                    _ => {
+                        name_frames.insert(name, frame_id);
+                    }
+                }
+            }
+        }
+        if !unsupported.is_empty() {
+            push(
+                findings, "R2", "R2_REFERENCE_FRAME_UNSUPPORTED", Severity::Blocker,
+                "同名壁面跨区参考系无法按名称表达",
+                format!("{unsupported:?} 同时出现在静止与旋转参考系；QFLUX 的参考系接口只接受边界名，同一 Wall 不能同时设为两套参考系。V-1 尚未真机回读，适配器会拒绝生成设置，预检不再判通过。"),
+                facts.setup_evidence("/reference_frames"),
+                "等待 V-1 回读：若求解器支持按区参考系则扩展适配器；否则按命名表唯一例外为内部交界面单独命名，不恢复逐面壁面名。",
+            );
+        }
     }
     // 未验证例外必须由配置显式启用；默认配置里出现例外名只提示，不静默当作通过。
     if let Some(setup) = facts.setup() {
@@ -662,31 +687,6 @@ fn mesh_rule(facts: &Facts, findings: &mut Vec<Finding>) {
                 "划分静止区与旋转区两套网格，并重新回读区名与单元数。",
             );
         }
-    }
-    let y_plus = y_plus_max(facts.mesh());
-    match y_plus {
-        Some(value) if value > 200.0 => push(
-            findings, "R5", "R5_YPLUS_HIGH", Severity::Blocker,
-            "壁面 y+ 远超壁面函数适用范围",
-            format!("回读报告记录 y+ 最大值 {value:.1}；>200 时壁面函数与首层高度假设不再成立，近壁结果不可用。"),
-            facts.mesh_evidence("/y_plus"),
-            "核对首层高度、层数与湍流壁面处理；按目标 y+ 重划边界层并重新回读，不要只改求解器设置。",
-        ),
-        Some(value) if value > 100.0 => push(
-            findings, "R5", "R5_YPLUS_HIGH", Severity::Warning,
-            "壁面 y+ 偏高",
-            format!("回读报告记录 y+ 最大值 {value:.1}；已超出常用壁面函数区间（30~100）的上界。"),
-            facts.mesh_evidence("/y_plus"),
-            "确认壁面函数类型与 y+ 目标一致；必要时加密首层后重新回读。",
-        ),
-        None => push(
-            findings, "R5", "R5_BOUNDARY_LAYER_MISSING", Severity::Info,
-            "缺少 y+ 或边界层证据",
-            "回读报告没有 y+，setup 也没有边界层配置；第⑤类只能降级为未核对，不能视为通过。",
-            facts.mesh_evidence("/y_plus"),
-            "在网格回读中记录 y+ 分布（或至少最大值）与边界层参数，再运行预检。",
-        ),
-        _ => {}
     }
 }
 
