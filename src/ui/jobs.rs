@@ -143,6 +143,8 @@ impl App {
             ui.label("请先创建或恢复案例，之后可在这里查看本案例的求解任务。");
             return;
         }
+        self.evidence_ui(ui);
+        ui.separator();
         if self.jobs.is_empty() {
             ui.label(
                 RichText::new("本案例暂无离线求解任务。任务仍由对话或 qflux_job 发起。")
