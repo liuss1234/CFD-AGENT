@@ -55,7 +55,7 @@ cargo run --locked -- --bench mock --out validation/bench/out
 
 ## 自测结果
 
-- `cargo test --locked`：**394 passed / 0 failed / 3 ignored**（基线 348 passed / 3 ignored；3 个 ignored 为既有显式用例）。
+- `cargo test --locked`：**395 passed / 0 failed / 3 ignored**（基线 348 passed / 3 ignored；3 个 ignored 为既有显式用例）。
 - 编译告警与基线一致（Linux 2 条既有 dead_code）。
 - `python3 assets/skills/ceiling-fan-cfd/scripts/self_test.py`：14 项通过（含唯一例外默认拒绝与旧名迁移用例）。
 - 两套技能全部 Python 脚本 `py_compile` 通过；无 FreeCAD/Gmsh/QFLUX 实跑。
@@ -105,15 +105,16 @@ cargo run --locked -- --bench mock --out validation/bench/out
 
 - 后台诊断补齐日志来源：`state.error` 之外同时读取 `stdout.log`、`stderr.log`、`timeline.txt`、`worker.log` 尾部，常见 MPI/许可证/残差失败不再落到「未知」类别。
 - 取消不记额度：worker 收口保留 `cancelled` 状态，不再覆盖成 `failed`；取消不写诊断、不占重跑额度，并补对应测试。
-- `mesh.source_cgns` 相对路径按案例根目录解析，不再依赖进程 CWD 误判 `R8_SOURCE_MESH_MISSING`，补相对路径用例。
+- `mesh.source_cgns` 相对路径按案例根目录解析，不再依赖进程 CWD 误判 `R8_SOURCE_MESH_MISSING`，补相对路径用例；语义变化：相对路径从「设置文件目录」改为「案例根目录」，旧设置若写相对设置文件的路径需迁移。
 - 告警口径：`looks_like_solver` 改为测试专用，Linux 恢复 2 条既有告警。
 - 风扇示例文档统一为 7 个规范侧面（`inlet`、`outlet`、`Wall` 与 4 个交界面侧面），与脚本输出一致。
 
-## v0.1.60 待办（登记，不阻塞 v0.1.59 发布）
+## v0.1.60 待办（前几轮遗留的 7 条 S2，登记，不阻塞 v0.1.59 发布）
 
-- PowerShell `-en` / `-enco` 缩写与 UTF-16 脚本（含/不含 BOM）仍可能漏检求解入口。
-- legacy `if_rotor_*` 等旧交界面名的网格会被新命名规则阻断，需要只读兼容与迁移提示，不能静默放行。
-- `Request.root` 无 serde 默认值，旧版 worker 协议跨版本升级时需兼容或显式拒绝。
-- `R2_INTERFACE_MISSING` 边界：单区网格、仅 2D 交界面、非 `fluid_*` 区域名等场景的误报/漏报需补样本。
-- 真实链路 Bench 与 CI 许可证、V-1 真机回读、审批 UI 等既有顺延项。
-
+1. PowerShell `-en` / `-enco` 缩写与 UTF-16 脚本（含/不含 BOM）仍可能漏检求解入口。
+2. legacy `if_rotor_*` 等旧交界面名的网格会被新命名规则阻断，需要只读兼容与迁移提示，不能静默放行。
+3. `Request.root` 无 serde 默认值，旧版 worker 协议跨版本升级时需兼容或显式拒绝。
+4. `R2_INTERFACE_MISSING` 边界：单区网格、仅 2D 交界面、非 `fluid_*` 区域名等场景的误报/漏报需补样本。
+5. 真实链路 Bench 与 CI 许可证：真实层仍为 `not_run`，需人工抽样并补可重复的许可证内验收。
+6. V-1 真机回读：统一 `Wall` 的按区参考系、内部交界面例外、真实 fan_example CGNS 导出仍未在真机确认。
+7. 重跑人工确认只有界面按钮，缺申请审批详情、操作者审计导出与拒绝留痕。
