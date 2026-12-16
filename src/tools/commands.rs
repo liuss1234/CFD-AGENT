@@ -300,6 +300,7 @@ fn script_mentions_solver(path: &Path) -> bool {
 
 /// 该命令是否会启动求解器：程序名、参数 token、脚本正文或 shell 包裹命中即视为求解入口。
 /// 不依赖脚本位于 `03_project/qflux_runs`，离线/全局模式同样生效。
+#[cfg(test)]
 pub(super) fn looks_like_solver(program: &str, args: &[String], cfg: &Config) -> bool {
     looks_like_solver_in(program, args, cfg, None)
 }

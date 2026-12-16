@@ -222,6 +222,17 @@ fn runtime_two_zone_mesh_requires_interface_groups() {
     assert!(!report.gate.passed);
 }
 
+/// 相对 source_cgns 按案例根目录解析，不能因进程 CWD 不同误报缺失。
+#[test]
+fn relative_source_mesh_is_resolved_against_case_root() {
+    let mut setup = base_setup();
+    setup["mesh"]["source_cgns"] = json!("03_project/source.cgns");
+    let case = make("relative-source", Some(base_mesh()), Some(setup), Some(4096));
+    std::fs::write(case.root.join("03_project/source.cgns"), b"cgns fixture").unwrap();
+    let report = run_case(&case);
+    assert!(!codes(&report).contains(&"R8_SOURCE_MESH_MISSING"), "{:?}", codes(&report));
+}
+
 /// P2：y+ 与流量证据无法解析时要明确提示；证据指针必须指向实际命中的字段。
 #[test]
 fn unknown_evidence_is_reported_and_pointer_matches_source() {
