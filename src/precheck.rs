@@ -545,6 +545,28 @@ fn boundary_rule(facts: &Facts, findings: &mut Vec<Finding>) {
             }
         }
     }
+    // 运行态同样要查：网格回读里出现双区却没有交界面组时，设置文件写没写都不能放过。
+    if let Some(mesh) = facts.mesh() {
+        let groups = mesh["physical_groups"].as_array().cloned().unwrap_or_default();
+        let zone = |name: &str| {
+            groups.iter().any(|group| group["dimension"] == 3 && group["name"] == name)
+        };
+        let declared = groups.iter().any(|group| {
+            group["name"]
+                .as_str()
+                .is_some_and(|name| name.starts_with("interface_"))
+        });
+        let already = findings.iter().any(|finding| finding.code == "R2_INTERFACE_MISSING");
+        if zone("fluid_stationary") && zone("fluid_rotating") && !declared && !already {
+            push(
+                findings, "R2", "R2_INTERFACE_MISSING", Severity::Blocker,
+                "网格回读缺少内部交界面",
+                "网格物理组同时包含 fluid_stationary 与 fluid_rotating，但没有 interface_* 组；双区网格必须声明内部交界面，设置文件无法替代网格侧标注。",
+                facts.mesh_evidence("/physical_groups"),
+                "在网格中标注 interface_rotor_stator_stationary/rotating 并重新回读，再声明到 boundaries。",
+            );
+        }
+    }
     // 未验证例外必须由配置显式启用；默认配置里出现例外名只提示，不静默当作通过。
     if let Some(setup) = facts.setup() {
         let enabled = |exception: &str| {

@@ -314,7 +314,7 @@ pub(super) fn looks_like_solver_in(program: &str, args: &[String], cfg: &Config,
     if matches_solver(&base) {
         return true;
     }
-    // PowerShell 的 -EncodedCommand/-enc/-e 用 base64(UTF-16LE) 传命令，需先解码再匹配。
+    // PowerShell 的 -EncodedCommand/-enc/-ec/-e 用 base64(UTF-16LE) 传命令，需先解码再匹配。
     if matches!(base.as_str(), "powershell" | "pwsh") {
         if let Some(decoded) = powershell_encoded(args) {
             let lowered = decoded.to_ascii_lowercase();
@@ -375,7 +375,7 @@ fn powershell_encoded(args: &[String]) -> Option<String> {
     let mut iter = args.iter();
     while let Some(argument) = iter.next() {
         let flag = argument.trim().to_ascii_lowercase();
-        if matches!(flag.as_str(), "-encodedcommand" | "-enc" | "-e") {
+        if matches!(flag.as_str(), "-encodedcommand" | "-enc" | "-ec" | "-e") {
             let payload = iter.next()?.trim().trim_matches('"');
             let bytes = base64_decode(payload)?;
             let units = bytes

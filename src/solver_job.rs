@@ -21,6 +21,7 @@ use std::{
 
 #[derive(Serialize, Deserialize)]
 struct Request {
+    root: PathBuf,
     dir: PathBuf,
     install: PathBuf,
     cores: u32,
@@ -818,6 +819,7 @@ fn start(
     ensure!(hash == sha256(&dest)?, "输入复制校验失败");
     let hash_copy = mark.elapsed().as_secs_f64();
     let req = Request {
+        root: root.to_path_buf(),
         dir: dir.clone(),
         install,
         cores,
@@ -879,7 +881,24 @@ pub(crate) fn worker() -> Result<()> {
     }
     s["ended"] = json!(crate::store::now_text());
     write_json(&state_file, &s)?;
+    // 后台任务失败同样进入诊断与重跑额度，避免 qflux_job 成为绕过人工确认的入口。
+    if result.is_err() && matches!(s["state"].as_str(), Some("failed" | "timed_out")) {
+        record_failure(&req.root, &req.dir, &s);
+    }
     result
+}
+
+/// 把后台失败写入统一诊断（含来源日志尾部），由预检闸门按同一失败签名计额度。
+fn record_failure(root: &Path, dir: &Path, state: &Value) {
+    let mut log = state["error"].as_str().unwrap_or_default().to_string();
+    if let Ok(text) = std::fs::read_to_string(dir.join("worker.log")) {
+        let tail = text.chars().rev().take(8000).collect::<String>().chars().rev().collect::<String>();
+        log.push('\n');
+        log.push_str(&tail);
+    }
+    if crate::diagnosis::looks_runtime(&log) {
+        let _ = crate::diagnosis::from_failure(root, "solve", &log);
+    }
 }
 
 fn supervise(req: &Request, s: &mut Value) -> Result<()> {
@@ -1670,5 +1689,26 @@ mod tests {
         assert!(detail["progress"].is_array());
         assert!(!detail.to_string().contains("secret-token-value"));
         fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod r5_tests {
+    use super::*;
+
+    /// 后台任务失败必须写诊断并计入 solve 额度，不能靠 qflux_job 绕过人工确认。
+    #[test]
+    fn background_failure_records_diagnosis_and_quota() {
+        let root = std::env::temp_dir().join(format!("qfa-job-diag-{}", crate::run_store::unique_id()));
+        let dir = root.join(DIR_PROJECT).join("qflux_runs/job-r5");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("worker.log"), b"License checkout failed: license server not responding\n").unwrap();
+        let state = json!({"state": "failed", "job_id": "r5", "error": "求解进程失败"});
+        record_failure(&root, &dir, &state);
+        let quota = crate::diagnosis::rerun_state(&root);
+        assert!(!quota.diagnosis_id.is_empty(), "后台失败应落盘诊断");
+        assert!(crate::diagnosis::rerun_gate(&root, "solve").is_err(), "失败后重跑必须人工确认");
+        crate::diagnosis::clear(&root);
+        let _ = std::fs::remove_dir_all(root);
     }
 }
