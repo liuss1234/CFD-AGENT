@@ -209,9 +209,15 @@ pub(crate) fn latest_setup(root: &Path) -> Option<(String, Value)> {
         }
     }
     candidates.sort();
-    let path = candidates.pop()?;
-    let value = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
-    Some((relative(root, &path), value))
+    while let Some(path) = candidates.pop() {
+        let Ok(bytes) = std::fs::read(&path) else { continue };
+        let Ok(value) = serde_json::from_slice::<Value>(&bytes) else { continue };
+        // 残缺/`null` 的 setup 不能算“存在”，否则缺设置会被降级为其他规则。
+        if value.is_object() {
+            return Some((relative(root, &path), value));
+        }
+    }
+    None
 }
 
 fn qfx(root: &Path, setup: Option<&Value>) -> Option<(String, u64)> {
@@ -351,7 +357,7 @@ fn template_rule(facts: &Facts, findings: &mut Vec<Finding>) {
             findings, "R9", "R9_TEMPLATE_VERSION_MISSING", Severity::Warning,
             "引用的模板版本不可用",
             format!("案例引用了模板 {name}，但模板库中找不到该版本；不能静默改用最新版本。"),
-            "00_agent/templates/applied.json",
+            format!("templates/applied.json#/{name}"),
             "导入缺失版本或由用户明确重新引用新版本。",
         );
     }

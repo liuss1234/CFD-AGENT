@@ -1,7 +1,8 @@
 //! v0.1.60 B3 模板库：5 类内置模板、版本化引用、企业标准导入导出与预检偏差检查。
 //!
-//! 模板只描述“期望设置”，不自动改写工程；历史案例在 `00_agent/templates/applied.json`
-//! 固定引用具体版本，内置模板升级不会静默改变已引用案例。
+//! 模板只描述“期望设置”，不自动改写工程；历史案例在应用控制目录的
+//! `template-control/<案例键>/applied.json` 固定引用具体版本，内置模板升级不会静默改变已引用案例。
+//! 控制目录不在案例内，模型无法通过 write_file 绕过 apply/import 伪造引用。
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -79,7 +80,30 @@ pub struct Deviation {
 }
 
 pub fn dir(root: &Path) -> PathBuf {
-    root.join(crate::store::DIR_AGENT).join("templates")
+    control_root().join(case_key(root))
+}
+
+/// 应用控制目录：生产环境放在配置文件同级，测试环境放临时目录。
+fn control_root() -> PathBuf {
+    #[cfg(test)]
+    {
+        return std::env::temp_dir().join("qflux-agent-template-control");
+    }
+    #[cfg(not(test))]
+    {
+        crate::config::Config::path()
+            .parent()
+            .map(|parent| parent.join("template-control"))
+            .unwrap_or_else(|| std::env::temp_dir().join("qflux-agent-template-control"))
+    }
+}
+
+fn case_key(root: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let path = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut digest = Sha256::new();
+    digest.update(path.to_string_lossy().as_bytes());
+    format!("{:x}", digest.finalize())[..32].to_string()
 }
 
 pub fn builtin() -> Vec<Template> {
@@ -201,10 +225,10 @@ pub fn import(root: &Path, path: &Path, source_label: Option<String>) -> Result<
     Ok((template, file))
 }
 
-/// 导出模板到案例内 `00_agent/templates/export/`，用于企业标准交换。
+/// 导出模板到案例内 `04_results/templates/export/`，用于企业标准交换。
 pub fn export(root: &Path, template: &Template) -> Result<PathBuf> {
     validate(template)?;
-    let directory = dir(root).join("export");
+    let directory = root.join(crate::tools::DIR_RESULTS).join("templates").join("export");
     std::fs::create_dir_all(&directory)?;
     let path = directory.join(format!("{}-{}-{}.json", template.kind, template.id, template.version));
     crate::run_store::write_json(&path, &serde_json::to_value(template)?)?;
@@ -279,8 +303,8 @@ pub fn deviations(root: &Path, setup: Option<&Value>, mesh: Option<&Value>) -> (
                         check.source, check.pointer
                     ),
                     evidence: format!(
-                        "00_agent/templates/applied.json#/{}/{}",
-                        template.kind, template.version
+                        "templates/applied.json#/{}/{}@{}",
+                        template.kind, template.id, template.version
                     ),
                     suggestion: check.suggestion.clone(),
                 });
@@ -346,13 +370,23 @@ pub fn tool(args: &Value, ctx: &mut crate::tools::ToolCtx) -> Result<String> {
             let path = get_str(args, "path").context("import 需要 path 指向企业模板 JSON")?;
             let resolved = crate::tools::common::paths::resolve_path(ctx, &path)?;
             let (template, file) = import(&root, &resolved, get_str(args, "source"))?;
+            let shown = file
+                .strip_prefix(&root)
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|_| {
+                    format!(
+                        "template-control/{}/{}",
+                        case_key(&root),
+                        file.strip_prefix(dir(&root)).unwrap_or(&file).display()
+                    )
+                });
             Ok(format!(
                 "已导入模板：{}/{}@{}（来源 {}）\n落盘：{}",
                 template.kind,
                 template.id,
                 template.version,
                 template.source,
-                file.strip_prefix(&root).unwrap_or(&file).display()
+                shown
             ))
         }
         "export" => {
@@ -454,6 +488,11 @@ mod tests {
             let finding = report.findings.iter().find(|finding| finding.code == code_for(kind));
             assert!(finding.is_some(), "{kind} 偏差未识别：{:?}", report.findings.iter().map(|f| &f.code).collect::<Vec<_>>());
             assert!(!finding.unwrap().evidence.is_empty(), "{kind} 缺少证据");
+            assert!(
+                finding.unwrap().evidence.contains(&format!("{}@{}", template.id, template.version)),
+                "{kind} 证据未包含模板 id/版本：{}",
+                finding.unwrap().evidence
+            );
         }
     }
 

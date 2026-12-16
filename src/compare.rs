@@ -80,7 +80,14 @@ pub fn build(root: &Path, sweep_id: &str, baseline: &str) -> Result<Compare> {
         rows.push(Row {
             case: run.name.clone(),
             status: run.status.clone(),
-            acceptance: if run.status == "finished" { "passed".into() } else { run.status.clone() },
+            // 契约层只证明流程可比较，不得写成人/机验收通过。
+            acceptance: if run.status != "finished" {
+                run.status.clone()
+            } else if sweep.mode == "mock" {
+                "mock_only".into()
+            } else {
+                "passed".into()
+            },
             settings,
             residual: run.residual,
             metrics: run.metrics.clone(),
@@ -102,25 +109,25 @@ pub fn build(root: &Path, sweep_id: &str, baseline: &str) -> Result<Compare> {
                     diffs.push(Diff { case: run.name.clone(), category: "setting".into(), field: key, baseline: before, value: after });
                 }
             }
-            // 输入差异：复现卡哈希不同说明输入/结果快照不同。
-            if base.repro_hash != run.repro_hash {
+            // 输入差异：只比较不含结果的输入快照哈希，避免结果变化被误报为输入变化。
+            if base.input_sha != run.input_sha {
                 diffs.push(Diff {
                     case: run.name.clone(),
                     category: "input".into(),
-                    field: "repro_hash".into(),
-                    baseline: json!(base.repro_hash),
-                    value: json!(run.repro_hash),
+                    field: "input_sha".into(),
+                    baseline: json!(base.input_sha),
+                    value: json!(run.input_sha),
                 });
             }
-            // 结果差异：残差与监控指标逐项比较。
+            // 结果差异：残差与监控指标逐项比较，浮点使用相对容差。
             if let (Some(after), Some(before)) = (run.residual, base.residual) {
-                if (after - before).abs() > f64::EPSILON {
+                if differs(after, before) {
                     diffs.push(Diff { case: run.name.clone(), category: "result".into(), field: "residual".into(), baseline: json!(before), value: json!(after) });
                 }
             }
             for (key, value) in &run.metrics {
                 if let (Some(after), Some(before)) = (value.as_f64(), base.metrics.get(key).and_then(Value::as_f64)) {
-                    if (after - before).abs() > f64::EPSILON {
+                    if differs(after, before) {
                         diffs.push(Diff {
                             case: run.name.clone(),
                             category: "result".into(),
@@ -140,10 +147,24 @@ pub fn build(root: &Path, sweep_id: &str, baseline: &str) -> Result<Compare> {
     Ok(Compare { schema: SCHEMA, sweep_id: sweep.id, baseline, rows, diffs, note })
 }
 
+/// 浮点差异判定：相对容差，避免 1e-12 级噪声被当成真实变化。
+fn differs(after: f64, before: f64) -> bool {
+    (after - before).abs() > 1e-9 * after.abs().max(before.abs()).max(1.0)
+}
+
 fn csv_value(value: &Value) -> String {
-    match value {
+    let text = match value {
         Value::String(text) => text.clone(),
         other => other.to_string(),
+    };
+    csv_cell(&text)
+}
+
+fn csv_cell(text: &str) -> String {
+    if text.contains([',', '"', '\n', '\r']) || text.trim() != text {
+        format!("\"{}\"", text.replace('"', "\"\""))
+    } else {
+        text.to_string()
     }
 }
 
@@ -161,9 +182,9 @@ fn to_csv(compare: &Compare) -> String {
     let mut lines = vec![header.join(",")];
     for row in &compare.rows {
         let mut cells = vec![
-            row.case.clone(),
-            row.status.clone(),
-            row.acceptance.clone(),
+            csv_cell(&row.case),
+            csv_cell(&row.status),
+            csv_cell(&row.acceptance),
             row.residual.map(|value| format!("{value:.6e}")).unwrap_or_default(),
         ];
         for key in &settings {
@@ -444,5 +465,33 @@ mod tests {
         assert!(csv.starts_with("case,status,acceptance,residual"));
         assert!(csv.contains("residual"));
         assert_eq!(csv.lines().count(), compare.rows.len() + 1);
+        // mock 结果只标 mock_only，不得冒充验收通过。
+        assert!(compare.rows.iter().all(|row| row.acceptance == "mock_only"));
+    }
+
+    /// S0：compare 的 sweep_id 参与路径拼接，越界编号必须拒绝。
+    #[test]
+    fn sweep_id_cannot_escape_case() {
+        let case = workspace();
+        assert!(build(&case.root, "../../etc", "").is_err());
+        assert!(build(&case.root, "..", "").is_err());
+    }
+
+    /// S2：CSV 含逗号、引号、换行或首尾空格时必须转义。
+    #[test]
+    fn csv_cells_are_quoted_and_escaped() {
+        assert_eq!(csv_cell("a,b"), "\"a,b\"");
+        assert_eq!(csv_cell("a\"b"), "\"a\"\"b\"");
+        assert_eq!(csv_cell("a\nb"), "\"a\nb\"");
+        assert_eq!(csv_cell(" a "), "\" a \"");
+        assert_eq!(csv_cell("plain"), "plain");
+    }
+
+    /// S2：浮点相对容差，1e-12 级差异不得误报。
+    #[test]
+    fn float_differences_use_tolerance() {
+        assert!(!differs(1.0, 1.0 + 1e-12));
+        assert!(!differs(1.0e-6, 1.0e-6 + 1e-18));
+        assert!(differs(1.0, 1.0 + 1e-6));
     }
 }

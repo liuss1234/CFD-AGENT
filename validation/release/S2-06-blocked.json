@@ -2,7 +2,7 @@
   "id": "S2-06",
   "title": "V-1 真机回读（统一 Wall 按区参考系与内部交界面例外）",
   "status": "BLOCKED",
-  "owner": "测试 / 代码编辑（真机与 QFLUX 环境责任人待指派）",
+  "owner": "测试组 + 代码编辑（QFLUX 真机回读）；产品负责人升级复核",
   "reason": "无 QFLUX 真机环境，无法回读统一 Wall 的按区参考系与 interface_rotor_stator_* 内部交界面例外；例外保持默认关闭。",
   "evidence": [
     "assets/skills/ceiling-fan-cfd/references/boundary-names.json 中内部交界面例外 enabled_by_default=false",
