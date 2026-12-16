@@ -4,7 +4,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from fan_case import digest,read_json,write_json
+from fan_case import digest,read_json,write_json,boundary_target,canonical_boundary
 
 # 批大小和匹配精度为实现参数，验收门槛由expect JSON提供。
 CHUNK_FACES=120000
@@ -35,7 +35,7 @@ def check(mesh, expect, output):
             ngons={n:g for n,g in sections.items() if int(g[' data'][0])==22}
             count=max(int(g['ElementRange/ data'][1]) for g in ngons.values())
             moments=np.zeros(count);areas=np.zeros(count);normal=np.zeros((count,3));covered=np.zeros(count,dtype=bool)
-            boundary_names={n for n in ngons if n.startswith(('wall_','if_'))}
+            boundary_names={canonical_boundary(n) for n in ngons if boundary_target(n)[0]}
             if boundary_names!=set(expected['boundaries']):raise ValueError('实际边界集合不符：'+name)
             label='rot' if 'rotating' in name else 'stat'
             for patch,g in ngons.items():
