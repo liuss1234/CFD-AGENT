@@ -4,11 +4,15 @@ Gmsh在已验收流体CAD上建立Physical Volume/Surface，输出米制、每�
 
 ```text
 python scripts/gmsh_surfaces.py inspect --case CASE --domain new_domain --output faces.json
-# 根据面心/面积/包围盒与CAD核对，填写每区face_labels：{"tag":"wall_blades",...}。
+# 根据面心/面积/包围盒与CAD核对，按 references/boundary-names.json 填写每区face_labels：
+# 静止区 {"tag":"Wall"} 与内部交界面对静止侧 {"tag":"interface_rotor_stator_stationary"}，
+# 旋转区 {"tag":"Wall_rotating"} 与旋转侧 {"tag":"interface_rotor_stator_rotating"}。
 python scripts/gmsh_surfaces.py mesh --case CASE --domain new_domain --labels faces.json --output new_surfaces
 ```
 
 输入源哈希、Gmsh版本、单位变化或面标签不全时停止。需可视化核对产品面/接口，不把自动几何阈值当作通用装配识别。
+
+面标签只用命名表：每区壁面统一为 `Wall`，旋转参考系壁面为 `Wall_rotating`（命名表唯一例外之一，须在 setup 中写入 reference_frames 并 V-1 待真机验证），内部旋转/静止交界面两侧为 `interface_rotor_stator_stationary`/`interface_rotor_stator_rotating`（例外之二，须标注 V-1 待真机验证后才启用）。旧名（`wall_*`、`if_rotor_*`）只读兼容：脚本读取时映射到命名表名称并在 stderr 打印迁移提示，不静默改名，写出的 STL/Physical Group 只用新名。
 
 STAR宏采用Surface Remesher + Polyhedral + Prism Layer，逐部件网格，两空气区独立，接口不挤壁面层。中间Dual过程可能使用四面体，最终类型以原生设置和导出NGON/NFACE为准。宏源自STAR-CCM+18.06.006（2310）验证；其他版本先查本机API并编译，不保证跨版本。
 
@@ -17,14 +21,14 @@ STAR宏采用Surface Remesher + Polyhedral + Prism Layer，逐部件网格，两
 `check_poly_mesh.py --mesh fan.cgns --expect mesh_expect.json --output quality.json`只读检查。expect格式：
 
 ```json
-{"zones":{"fluid_stationary_surfaces_m":{"cad_volume_m3":168.0,"boundaries":["wall_floor","wall_ceiling","wall_outer_screen","wall_inner_screen","wall_fan_fixed","if_rotor_stat"]},"fluid_rotating_surfaces_m":{"cad_volume_m3":0.1,"boundaries":["wall_blades","wall_hub","if_rotor_rot"]}},"max_volume_error_fraction":0.01,"max_relative_closure":1e-8,"blade_prefix":"wall_blades","requested_layers":5,"minimum_full_layer_fraction":0.9928,"layer_csv_directory":".","native_quality_json":"star_native_quality.json","max_skewness_angle_deg":90.0,"min_face_validity":0.95}
+{"zones":{"fluid_stationary_surfaces_m":{"cad_volume_m3":168.0,"boundaries":["Wall","interface_rotor_stator_stationary"]},"fluid_rotating_surfaces_m":{"cad_volume_m3":0.1,"boundaries":["Wall_rotating","interface_rotor_stator_rotating"]}},"max_volume_error_fraction":0.01,"max_relative_closure":1e-8,"blade_prefix":"Wall_rotating","requested_layers":5,"minimum_full_layer_fraction":0.9928,"layer_csv_directory":".","native_quality_json":"star_native_quality.json","max_skewness_angle_deg":90.0,"min_face_validity":0.95}
 ```
 
-体积/门槛均为格式示意，使用真实CAD证据和用户接受标准。CSV由原生XyzInternalTable输出，按面心匹配PrismLayerNumber/FirstPrismLayerHeight。所有blade_prefix面均计入分母，缺CSV/不匹配不得跳过。非共面多边形体积使用统一面心逐边三角分片，闭合独立用有符号面积向量。
+体积/门槛均为格式示意，使用真实CAD证据和用户接受标准。CSV由原生XyzInternalTable输出，按面心匹配PrismLayerNumber/FirstPrismLayerHeight。所有 blade_prefix 面均计入分母；逐部件壁面名退役后，叶片的棱柱层覆盖率按旋转区统一壁面 `Wall_rotating` 统计（轮毂同属该面），缺CSV/不匹配不得跳过。非共面多边形体积使用统一面心逐边三角分片，闭合独立用有符号面积向量。
 
 检查正体积、闭合、CAD体积差、边界完整、原生Volume/SkewnessAngle/FaceValidity；跨软件同名质量可能定义不同。五层覆盖不等于网格无关性。
 
-吊杆失真曾来自0.12m远场尺寸误用到固定件。对固定件和转子内固定杆段加局部控制，核对实际杆径/覆盖长、边长P95/max、半径偏差和截面。4mm仅为历史示例，按真实杆径保留足够环向单元。修改几何后重新检查CAD→表面→体网格来源链。
+吊杆失真曾来自0.12m远场尺寸误用到固定件。逐部件壁面名退役后，宏对旋转区 `Wall_rotating` 设表面尺寸与棱柱层，并另外按几何零件表面名（包含 `hub` / `fixed` 的表面）恢复轮毂薄层与固定件/吊杆的局部尺寸控制——这些选择器用的是 CAD 零件表面名，不是边界名，因此不违反命名表。仍需核对实际杆径/覆盖长、边长P95/max、半径偏差和截面。4mm仅为历史示例，按真实杆径保留足够环向单元。修改几何后重新检查CAD→表面→体网格来源链。
 
 ## QFLUX 导入：双区必须走多区 CGNS
 
