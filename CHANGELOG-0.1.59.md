@@ -55,7 +55,7 @@ cargo run --locked -- --bench mock --out validation/bench/out
 
 ## 自测结果
 
-- `cargo test --locked`：**381 passed / 0 failed / 3 ignored**（基线 348 passed / 3 ignored；3 个 ignored 为既有显式用例）。
+- `cargo test --locked`：**385 passed / 0 failed / 3 ignored**（基线 348 passed / 3 ignored；3 个 ignored 为既有显式用例）。
 - 编译告警与基线一致（Linux 2 条既有 dead_code）。
 - `python3 assets/skills/ceiling-fan-cfd/scripts/self_test.py`：12 项通过（含唯一例外默认拒绝与旧名迁移用例）。
 - 两套技能全部 Python 脚本 `py_compile` 通过；无 FreeCAD/Gmsh/QFLUX 实跑。
@@ -73,3 +73,14 @@ cargo run --locked -- --bench mock --out validation/bench/out
 
 - A6（真实链路 Bench 补齐）与 A7（真实故障诊断抽样）本版不实现：无 CI 许可证，且需要 FreeCAD/Gmsh/QFLUX 真实安装与工程数据；Bench 将其明确标记为 `not_run`，不以 mock 结果替代。
 - 真实层的人工抽样与 V-1 回读结论将作为 A6/A7 的前置输入；在此之前不宣称真实 CFD 链路已通过。
+
+## r3 复审修复
+
+- S0-1：诊断阶段统一归一（`qflux_run`/`qflux_validate` → `solve`，`partition` 保持独立），重跑额度与确认按真实阶段比较；新增「工具失败 → 落盘 → 闸门」集成测试，不再只靠手工构造 `stage:"solve"`。
+- S0-2：人工重跑申请移出案例目录，写入应用配置目录 `rerun-requests/<案例哈希>.json`；`write_file` 在所有权限模式下拒绝写入该目录及 `rerun-request.json`，模型不能自写申请后授权。
+- S1-1：同名跨区 `Wall` 不再被适配器静默跳过；`qflux_adapter.py` 在准备阶段直接拒绝，预检新增 `R2_REFERENCE_FRAME_UNSUPPORTED` 阻断，示例的跨区参考系在 V-1 回读前按「待裁定」处理。
+- S1-2：`gmsh_surfaces.py` 的分组逻辑抽为 `groups_for()`，只有例外显式启用时才要求内部交界面成对出现；新增 Python 自测与示例 `boundaries` 对账。
+- S1-3：`run_command` 求解识别覆盖任意目录脚本正文、`python -c` 内联代码与 shell 包裹中的求解器/`mpiexec`，不再只认 `03_project/qflux_runs/*.py`。
+- S1-4：新增 Rust 测试改用 `test_python()`，Windows 下不再硬编码 `python3`。
+- P1/P2：清理 `mesh_rule` 重复 y+ 代码块；y+ 返回实际命中的 JSON 指针，未知 y+ 与流量证据分别以 `R5_YPLUS_UNKNOWN`、`R6_CONSERVATION_EVIDENCE_UNKNOWN` 明示，不再静默忽略。
+
