@@ -55,9 +55,9 @@ cargo run --locked -- --bench mock --out validation/bench/out
 
 ## 自测结果
 
-- `cargo test --locked`：**388 passed / 0 failed / 3 ignored**（基线 348 passed / 3 ignored；3 个 ignored 为既有显式用例）。
+- `cargo test --locked`：**391 passed / 0 failed / 3 ignored**（基线 348 passed / 3 ignored；3 个 ignored 为既有显式用例）。
 - 编译告警与基线一致（Linux 2 条既有 dead_code）。
-- `python3 assets/skills/ceiling-fan-cfd/scripts/self_test.py`：12 项通过（含唯一例外默认拒绝与旧名迁移用例）。
+- `python3 assets/skills/ceiling-fan-cfd/scripts/self_test.py`：14 项通过（含唯一例外默认拒绝与旧名迁移用例）。
 - 两套技能全部 Python 脚本 `py_compile` 通过；无 FreeCAD/Gmsh/QFLUX 实跑。
 - Bench：mock/契约层 `12/12` 通过，首次通过 10（豁免与重跑额度用例各计 1 次人工干预），真实层 12 项 `not_run`。
 
@@ -93,4 +93,11 @@ cargo run --locked -- --bench mock --out validation/bench/out
 - S1-4：`partition`/`recombine` 进入重跑额度；`qflux_job` 复用 solve 闸门并以人工处置记录，不自动重跑。
 - 记录：`R2_INTERFACE_MISSING`、`R5_YPLUS_UNKNOWN`、`R6_CONSERVATION_EVIDENCE_UNKNOWN` 已登记 `known_codes()`，可豁免。
 - A0：`fan_example` 的 `mesh_fan_gmsh.py`/`export_fan_si.py` 改为直接输出 `interface_inlet_stationary/rotating`、`interface_outlet_stationary/rotating` 完整名，不再剥后缀，与 `fan-example.md` 的 8 个侧面一致。
+
+## r5 终审修复
+
+- S1-1：dispatch 集成测试改用可执行失败桩（Unix `#!/bin/sh`、Windows `.cmd`），打印固定许可证失败并退出 3，不再依赖 `Permission denied` 文案。
+- S1-2：`qflux_job` 后台失败在 worker 收口时写统一诊断并计入 solve 额度（取消不记），`qflux_job` 不再绕过人工确认；新增后台失败落盘测试。
+- S2：CHANGELOG 的 `self_test` 数量改为 14；MODULE_MAP 补 `precheck/samples.rs`；PowerShell `-ec` 缩写纳入解码；`R2_INTERFACE_MISSING` 增加运行态网格检查（双区但无 `interface_*` 组即阻断）；文档说明失败签名包含任务 ID，额度按「任务 + 阶段 + 错误签名」计数，人工申请不重置计数。
+- 其余 S2 登记 v0.1.60。
 
