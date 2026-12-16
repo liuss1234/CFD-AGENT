@@ -11,6 +11,7 @@ mod boundary_names;
 mod builtin_skill;
 mod case_history;
 mod config;
+mod diagnosis;
 mod diagnostics;
 
 #[cfg(test)]
