@@ -161,6 +161,88 @@ fn evidence_lines_truncate_on_char_boundary_and_redact() {
     assert!(looks_runtime("mpiexec: unable to init hydra"));
 }
 
+/// S2-09：12 类敏感样本都脱敏，正常日志不被误伤。
+#[test]
+fn redaction_covers_twelve_sensitive_categories() {
+    let log = [
+        "path /home/alice/case",
+        "path C:\\Users\\bob\\case",
+        "path /opt/qflux/license.lic",
+        "email user@example.com",
+        "ip 192.168.1.9",
+        "ip6 fe80::1",
+        "env QFLUX_LICENSE_FILE=27000@lic-server",
+        "key sk-abcdefghijklmnop",
+        "url https://user:pass@example.com/x",
+        "host lic-server.local",
+        "hostname build-pc",
+        "token aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    ]
+    .join("\n");
+    let cleaned = redact(&log);
+    for marker in ["<user>", "<path>", "<email>", "<ip>", "<ip6>", "<env>", "<key>", "<url>", "<host>", "<token>"] {
+        assert!(cleaned.contains(marker), "缺少脱敏标记 {marker}：{cleaned}");
+    }
+    for secret in ["alice", "bob", "user@example.com", "192.168.1.9", "sk-abcdef", "user:pass", "aaaaaaaaaaaaaaaa"] {
+        assert!(!cleaned.contains(secret), "敏感片段未脱敏 {secret}：{cleaned}");
+    }
+    let normal = "residual 1.2e-4 at iteration 300, mesh cells 330000";
+    assert_eq!(redact(normal), normal, "正常日志不应被误伤");
+}
+
+/// S2-07：5 个重跑场景审批字段完整，审计导出 2+ 次可解析且无敏感信息。
+#[test]
+fn rerun_approval_details_and_audit_export_round_trip() {
+    let samples = [
+        "License checkout failed for user@example.com at 10.0.0.8",
+        "mesh import failed: minSICN <= 0",
+        "solver diverged: residual NaN",
+        "worker crashed: exit code 1",
+        "unknown failure without keyword",
+    ];
+    for (index, text) in samples.iter().enumerate() {
+        let root = temp_root(&format!("audit-{index}"));
+        let input = sample("solve", text);
+        let diagnosis = diagnose(&input);
+        record(&root, &diagnosis, &input).unwrap();
+        std::fs::create_dir_all(root.join("00_agent/precheck")).unwrap();
+        std::fs::write(root.join("00_agent/precheck/latest.json"), r#"{"id":"PC-TEST-0001","findings":[]}"#).unwrap();
+        let request = request_rerun(&root, &diagnosis.id, Some("审批人".into())).unwrap();
+        assert!(!request.reason.trim().is_empty(), "缺少理由");
+        assert!(!request.evidence.is_empty(), "缺少证据");
+        assert_eq!(request.precheck_id, "PC-TEST-0001", "缺少预检编号");
+        assert!(!request.operator.trim().is_empty(), "缺少操作者");
+        assert!(!request.requested_at.trim().is_empty(), "缺少时间");
+        authorize(&root, &diagnosis.id, true).unwrap();
+        for _ in 0..2 {
+            let path = audit_export(&root).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(!text.contains("user@example.com") && !text.contains("10.0.0.8"), "审计泄漏敏感信息：{text}");
+            for line in text.lines() {
+                let value: Value = serde_json::from_str(line).expect("审计每行必须是合法 JSON");
+                assert!(value["kind"].as_str().is_some());
+            }
+        }
+        clear(&root);
+    }
+}
+
+/// S2-08：minSICN 的 4 种大小写变体都能命中网格类，不能因关键词大小写永不命中。
+#[test]
+fn minsicn_case_variants_are_matched() {
+    for variant in ["minSICN", "minsicn", "MinSICN", "MINSICN"] {
+        let input = sample("solve", &format!("mesh check failed: {variant} <= 0"));
+        let diagnosis = diagnose(&input);
+        assert!(
+            diagnosis
+                .candidates
+                .iter()
+                .any(|candidate| candidate.category == Category::Mesh.as_str()),
+            "{variant} 未命中网格类"
+        );
+    }
+}
+
 /// 诊断记录落盘，latest.json 与带编号副本同时存在，且失败日志留档。
 #[test]
 fn diagnosis_is_persisted_with_evidence() {

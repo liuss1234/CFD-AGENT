@@ -272,6 +272,8 @@ fn main(){let a=std::env::args().skip(1).collect::<Vec<_>>();
   let mut fixture=Fixture::new(if serial {"serial"}else{"parallel"});
   let project=fixture.root.join("03_project");std::fs::create_dir_all(project.join("core/case")).unwrap();
   std::fs::write(project.join("core/case/SaveData.memory"),"synthetic case").unwrap();std::fs::write(project.join("input.qfx"),"synthetic qfx").unwrap();
+  // S2-11：求解前预检要求 setup 存在，缺失不得降级为 mesh-only 通过。
+  std::fs::write(project.join("fixture.setup.json"),serde_json::to_vec(&crate::precheck::samples::base_setup()).unwrap()).unwrap();
   fixture.cfg.qflux.qcore=binary.to_string_lossy().into();fixture.cfg.qflux.mpi=if serial {String::new()}else{mpi.to_string_lossy().into()};fixture.cfg.qflux.cores=if serial {1}else{2};
   fixture.cfg.qflux.check_exe=crate::test_python();fixture.cfg.qflux.check_args_template=fixture.cfg.geometry.check_args_template.clone();
   let checker=CHECKER.replace("Path(r['report']).write_text", "if r['kind']=='field': report.update(qfx_sha256=hashlib.sha256(Path(r['qfx']).read_bytes()).hexdigest(),zones=[{'cells':1,'fields':{'p':{}}}],native_residual_limits={'fluid':{'continuity':0.001}})\nPath(r['report']).write_text");std::fs::write(fixture.root.join("checker.py"),checker).unwrap();
