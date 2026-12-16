@@ -7,7 +7,8 @@ import json
 import os
 import sys
 import traceback
-from fan_case import boundary_frame, boundary_kind, boundary_pairs, boundary_table, canonical_boundary
+from fan_case import boundary_kind, boundary_pairs, boundary_table, canonical_boundary
+from fan_case import enabled_exceptions, exception_names
 
 # 可调参数全部来自显式配置；安装目录可由命令行或环境变量提供。
 CLI=argparse.ArgumentParser(description=__doc__)
@@ -36,6 +37,9 @@ def prepared():
     raw = CFG.get('boundaries') or []
     if not raw:raise ValueError('配置缺少boundaries：'+str(ARGS.config))
     names = sorted({canonical_boundary(name) for name in raw})
+    missing = sorted((exception_names() & set(names)) - enabled_exceptions(CFG))
+    if missing:
+        raise ValueError('配置包含未启用例外（V-1 待真机回读）：%s；请先在 case.json 的 exceptions.internal_interface 显式启用' % missing)
     if CFG.get('naming_version') != VERSION:
         migrate('配置未记录 naming_version=%s（当前为 %r）；只读兼容，请重新生成 setup' % (VERSION, CFG.get('naming_version')))
     for zone, items in (CFG.get('boundary_zones') or {}).items():
@@ -50,27 +54,34 @@ def prepared():
         if not {stationary, rotating} <= set(names):
             raise ValueError('交界面必须成对出现：%s / %s' % (stationary, rotating))
     frames = CFG.get('reference_frames')
-    if frames:
-        frames = [dict(zone=item.get('zone'), frame=int(item['frame']),
-                       boundaries=sorted({canonical_boundary(name) for name in item['boundaries']})) for item in frames]
-    else:
+    if not frames:
         legacy = CFG.get('rotating_wall_boundaries') or []
         if legacy:
-            migrate('旧配置 rotating_wall_boundaries 只读兼容；按命名表视为旋转壁面 Wall_rotating，请改用 reference_frames')
-            rotating = {'Wall_rotating' if boundary_kind(canonical_boundary(name)) == 'wall' else canonical_boundary(name) for name in legacy}
-            names = sorted(set(names) | rotating)
-        else:
-            rotating = {name for name in names if boundary_frame(name) == 1}
-            if not rotating and any('rotating' in zone for zone in CFG['mesh'].get('zone_cells', {})):
-                migrate('未声明旋转壁面参考系；请按命名表把旋转区壁面标为 Wall_rotating 并写入 reference_frames')
-        walls = {name for name in names if boundary_kind(name) == 'wall'}
-        frames = [dict(zone='fluid_stationary', frame=0, boundaries=sorted(walls - rotating)),
-                  dict(zone='fluid_rotating', frame=1, boundaries=sorted(walls & rotating))]
+            migrate('旧配置 rotating_wall_boundaries 只读兼容；旋转参考系改按网格区声明（reference_frames.zone），壁面统一为 Wall')
+        zones = CFG.get('boundary_zones') or {}
+        if not zones:
+            raise ValueError('缺少 boundary_zones 或 reference_frames，无法按区声明参考系')
+        frames = [dict(zone=zone, frame=1 if 'rotating' in zone else 0,
+                       boundaries=sorted(name for name in items if boundary_kind(name) == 'wall'))
+                  for zone, items in sorted(zones.items())]
+        frames = [frame for frame in frames if frame['boundaries']]
+    else:
+        frames = [dict(zone=item.get('zone'), frame=int(item['frame']),
+                       boundaries=sorted({canonical_boundary(name) for name in item['boundaries']})) for item in frames]
+    if not frames:
+        raise ValueError('未声明任何壁面参考系')
+    zones = CFG.get('boundary_zones') or {}
     for frame in frames:
+        if not frame['zone']:
+            raise ValueError('reference_frames 必须按网格区声明 zone，壁面名不再区分参考系')
+        expected = 1 if 'rotating' in frame['zone'] else 0
+        if frame['frame'] != expected:
+            raise ValueError('%s 声明的 frame=%d 与网格区语义不一致（应为 %d）' % (frame['zone'], frame['frame'], expected))
         for name in frame['boundaries']:
-            if boundary_kind(name) != 'wall':raise ValueError('参考系只用于壁面名：'+name)
-            if boundary_frame(name) != frame['frame']:
-                raise ValueError('壁面名与参考系冲突：%s 属frame %s，不能放进frame %d' % (name, boundary_frame(name), frame['frame']))
+            if boundary_kind(name) != 'wall':
+                raise ValueError('参考系只用于壁面名：' + name)
+            if zones.get(frame['zone']) is not None and name not in zones[frame['zone']]:
+                raise ValueError('%s 不属于 %s 的 boundary_zones' % (name, frame['zone']))
     return names, pairs, frames
 
 
@@ -209,10 +220,16 @@ def configure():
     coord.unitOrigin = origin
     body.rigidCoordSystem = coord
     qxcmd.ICmdAddRigidBody('air', actual.id, body)
-    # 参考系按配置的reference_frames逐条写入；不做逐部件名清单。
+    # 参考系按网格区声明；同名壁面跨区时，按名称设置参考系的接口无法表达，只记录不猜测。
+    name_frames = {}
     for frame in FRAMES:
-        if frame['boundaries']:
-            qxcmd.ICmdSetBoundaryReferenceFrame(frame['boundaries'], frame['frame'])
+        for name in frame['boundaries']:
+            name_frames.setdefault(name, set()).add(frame['frame'])
+    for name, values in sorted(name_frames.items()):
+        if len(values) == 1:
+            qxcmd.ICmdSetBoundaryReferenceFrame([name], next(iter(values)))
+        else:
+            migrate('壁面 %s 同时出现在静止区与旋转区，按名称设置参考系的接口无法区分；已跳过，需 V-1 真机回读确认按区生效' % name)
     KEEP.extend([motion, actual, body, rotate, coord, origin])
     operation = m.regionMng[0].operationCondition
     pressure = operation.unitPress
@@ -375,14 +392,16 @@ def readback():
     assert abs(omega[2]-CFG['physics']['omega_rad_s'])<1e-10
     assert rigid['coordSystem']['origin']['value'] == CFG['physics']['axis_origin_m']
     by_name = {item['name']: item for item in r['bc']}
-    frames = {name: frame['frame'] for frame in FRAMES for name in frame['boundaries']}
+    # 只有唯一参考系的壁面名才能按名称回读核对；跨区同名壁面（Wall）交给 V-1 真机回读。
+    unique_frames = {name: next(iter(values)) for name, values in name_frames.items() if len(values) == 1}
     for name in EXPECTED:
         if boundary_kind(name) != 'wall':
             continue
         entry = by_name.get(name)
         assert entry is not None, name
         assert entry['type'] == 1, name
-        assert entry['publicData']['momentum']['referenceSystem'] == frames.get(name, boundary_frame(name)), name
+        if name in unique_frames:
+            assert entry['publicData']['momentum']['referenceSystem'] == unique_frames[name], name
     ids = {b.name: b.id for b in m.boundaryMng}
     interfaces = []
     for stationary, rotating in PAIRS:

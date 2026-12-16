@@ -86,33 +86,40 @@ fn residual_trend_produces_divergence_candidate() {
     assert!(diagnosis.candidates.iter().any(|candidate| candidate.rule == "D12_RESIDUAL_NAN"));
 }
 
-/// 同一失败最多重跑一次：未确认禁止、确认后放行一次、再次失败即停止。
+/// 重跑必须有人工申请：模型自签拒绝，界面申请后放行一次，再次失败即停止。
 #[test]
-fn rerun_budget_allows_one_confirmed_attempt() {
+fn rerun_requires_human_request_and_allows_one_attempt() {
     let root = temp_root("rerun");
     let input = sample("solve", "License checkout failed: license server not responding");
     let diagnosis = diagnose(&input);
     record(&root, &diagnosis, &input).unwrap();
 
-    // 首次失败允许用户自行重试，不立刻阻断。
-    rerun_gate(&root).unwrap();
+    // 出现失败诊断后，任何重跑都先阻断，首次失败也不再免确认。
+    assert!(rerun_gate(&root, "solve").is_err());
+    // 模型自签 confirm_rerun=true 但没有人工申请文件时必须拒绝。
+    assert!(authorize(&root, &diagnosis.id, true).is_err());
     assert!(authorize(&root, &diagnosis.id, false).is_err());
-    assert!(authorize(&root, "another-id", true).is_err());
-
+    assert!(rerun_gate(&root, "solve").is_err());
+    // 界面写入人工申请后才允许授权一次，并留下操作者与时间。
+    let request = request_rerun(&root, &diagnosis.id, Some("现场工程师".into())).unwrap();
+    assert_eq!(request.operator, "现场工程师");
     authorize(&root, &diagnosis.id, true).unwrap();
-    rerun_gate(&root).unwrap();
+    let state = rerun_state(&root);
+    assert_eq!(state.confirmed_by.as_deref(), Some("现场工程师"));
+    assert!(state.confirmed_at.is_some());
+    rerun_gate(&root, "solve").unwrap();
     consume(&root);
     let state = rerun_state(&root);
     assert_eq!(state.reruns, 1);
     assert!(!state.authorized);
 
-    // 同一失败再次出现（streak≥2）时停止自动重跑。
+    // 同一失败再次出现时停止自动重跑。
     let again = diagnose(&input);
     record(&root, &again, &input).unwrap();
     let state = rerun_state(&root);
     assert_eq!(state.reruns, 1);
     assert_eq!(state.streak, 2);
-    let blocked = rerun_gate(&root).unwrap_err().to_string();
+    let blocked = rerun_gate(&root, "solve").unwrap_err().to_string();
     assert!(blocked.contains("已按诊断重跑过一次"), "{blocked}");
     // 证据变化说明是新失败，额度重置。
     let changed = sample("solve", "License checkout failed: different server message");
@@ -122,8 +129,36 @@ fn rerun_budget_allows_one_confirmed_attempt() {
     assert_eq!(rerun_state(&root).streak, 1);
 
     clear(&root);
-    assert!(rerun_gate(&root).is_ok());
+    assert!(rerun_gate(&root, "solve").is_ok());
     let _ = std::fs::remove_dir_all(root);
+}
+
+/// 证据行按字符边界截断（中英混排不 panic），并脱敏用户目录/邮箱/IP/长令牌。
+#[test]
+fn evidence_lines_truncate_on_char_boundary_and_redact() {
+    let long = "壁面边界条件".repeat(80);
+    let log = format!(
+        "license /home/alice/work/case failed for user@example.com at 192.168.1.9 token {} {long}",
+        "a".repeat(32)
+    );
+    let input = sample("solve", &log);
+    let diagnosis = diagnose(&input);
+    let candidate = diagnosis
+        .candidates
+        .iter()
+        .find(|candidate| candidate.category == Category::License.as_str())
+        .expect("应命中许可类");
+    let joined = candidate.evidence.join("\n");
+    for marker in ["<user>", "<email>", "<ip>", "<token>"] {
+        assert!(joined.contains(marker), "证据未脱敏 {marker}：{joined}");
+    }
+    for line in &candidate.evidence {
+        assert!(line.chars().count() <= 260, "证据行未按字符截断：{}", line.chars().count());
+    }
+    // 契约拒绝与用户取消不进入诊断，避免占用重跑额度。
+    assert!(!looks_runtime("拒绝沿用旧结果：尚未产生新的求解输出"));
+    assert!(!looks_runtime("已取消等待"));
+    assert!(looks_runtime("mpiexec: unable to init hydra"));
 }
 
 /// 诊断记录落盘，latest.json 与带编号副本同时存在，且失败日志留档。

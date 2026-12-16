@@ -82,14 +82,13 @@ public class MeshCeilingFan extends StarMacro {
     op.getDefaultValues().get(PrismLayerStretching.class).setStretching(@@growth@@);
     op.getDefaultValues().get(PrismThickness.class).setAbsoluteSize(@@fixed_size_m@@,m);
     // Boundary names come from references/boundary-names.json: one unified "Wall"
-    // per stationary zone, "Wall_rotating" in the rotating frame, and the internal
-    // pair whose names start with "interface_" (handled by the interface control
-    // below). Per-part wall names are retired, so this control keys on
-    // "Wall_rotating" (blades + hub) and per-part sizing must use geometry instead.
+    // for all zones; the rotating frame is declared per zone, not by boundary name.
+    // Per-part wall names are retired, so this control keys on "Wall" surfaces in
+    // the rotating zone and per-part sizing must use geometry instead.
     SurfaceCustomMeshControl blade=op.getCustomMeshControls().createSurfaceControl();
     blade.setPresentationName("rotating_wall_5_layers");
     ArrayList<PartSurface> patches=new ArrayList<>();
-    for(GeometryPart p:parts)for(PartSurface ps:((MeshPart)p).getPartSurfaces())if(ps.getPresentationName().equals("Wall_rotating"))patches.add(ps);
+    for(GeometryPart p:parts)for(PartSurface ps:((MeshPart)p).getPartSurfaces())if(ps.getPresentationName().equals("Wall"))patches.add(ps);
     blade.getGeometryObjects().setObjects(patches);
     blade.getCustomConditions().get(PartsTargetSurfaceSizeOption.class).setSelected(PartsTargetSurfaceSizeOption.Type.CUSTOM);
     blade.getCustomConditions().get(PartsMinimumSurfaceSizeOption.class).setSelected(PartsMinimumSurfaceSizeOption.Type.CUSTOM);
