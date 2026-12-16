@@ -9,7 +9,7 @@
 | 流体网格区 | `fluid_inlet`、`fluid_rotating`、`fluid_outlet` |
 | 入口/出口 | `inlet`、`outlet` |
 | 静止壁面（管壁、机框、电机壳、支撑） | `Wall` |
-| 旋转参考系壁面（转子：叶片、轮毂、锥罩表面） | `Wall`（与静止壁同名，参考系由 `fluid_rotating` 区声明） |
+| 旋转参考系壁面（转子：叶片、轮毂、锥罩表面） | `Wall`（与静止壁同名，参考系由 `fluid_rotating` 区声明；同名跨区在 V-1 回读前被适配器与预检拒绝，待裁定） |
 | 上游接口 | `interface_inlet_stationary` ↔ `interface_inlet_rotating` |
 | 下游接口 | `interface_outlet_stationary` ↔ `interface_outlet_rotating` |
 

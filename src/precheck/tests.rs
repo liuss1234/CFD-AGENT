@@ -195,3 +195,31 @@ fn example_cross_zone_wall_frames_are_blocked_until_v1() {
     assert!(codes(&report).contains(&"R2_REFERENCE_FRAME_UNSUPPORTED"), "{:?}", codes(&report));
     assert!(!report.gate.passed, "未验证的跨区参考系不能判为通过");
 }
+
+/// P2：y+ 与流量证据无法解析时要明确提示；证据指针必须指向实际命中的字段。
+#[test]
+fn unknown_evidence_is_reported_and_pointer_matches_source() {
+    let mut mesh = base_mesh();
+    mesh["y_plus"] = json!({"avg": 150.0});
+    let case = make("yplus-unknown", Some(mesh), Some(base_setup()), Some(4096));
+    let report = run_case(&case);
+    assert!(codes(&report).contains(&"R5_YPLUS_UNKNOWN"), "{:?}", codes(&report));
+
+    let mut mesh = base_mesh();
+    mesh["y_plus_max"] = json!(340.0);
+    let case = make("yplus-pointer", Some(mesh), Some(base_setup()), Some(4096));
+    let report = run_case(&case);
+    let finding = report
+        .findings
+        .iter()
+        .find(|finding| finding.code == "R5_YPLUS_HIGH")
+        .expect("应命中 y+ 阻断");
+    assert!(finding.evidence.ends_with("/y_plus_max"), "证据指针应与取值来源一致：{}", finding.evidence);
+
+    let mut setup = base_setup();
+    setup["measurement"]["inlet_flow_lpm"] = json!(1200.0);
+    let case = make("flow-unknown", Some(base_mesh()), Some(setup), Some(4096));
+    let report = run_case(&case);
+    assert!(codes(&report).contains(&"R6_CONSERVATION_EVIDENCE_UNKNOWN"), "{:?}", codes(&report));
+}
+
