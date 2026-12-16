@@ -227,6 +227,12 @@ pub(super) fn tool_run_command(args: &Value, ctx: &mut ToolCtx) -> Result<String
         }
     };
     guard_live_qflux_command(&program, &parts, cwd.as_deref(), ctx.cfg)?;
+    // v0.1.59 S0：run_command 直接起求解器时同样过统一预检闸门，不能靠白名单绕过。
+    if looks_like_solver(&program, &parts, ctx.cfg) {
+        let root = case_root(ctx);
+        crate::precheck::solve_gate(&root, ctx.cfg)
+            .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    }
     let spec = CmdSpec {
         program,
         args: parts,
@@ -275,6 +281,28 @@ fn exec_root(ctx: &ToolCtx) -> PathBuf {
         }
         _ => case_root(ctx),
     }
+}
+
+/// 该命令是否会启动求解器：程序名命中配置的求解器/QSolver，或参数里带求解器，
+/// 或用解释器执行 `03_project/qflux_runs` 下的脚本。命中即视为求解入口。
+pub(super) fn looks_like_solver(program: &str, args: &[String], cfg: &Config) -> bool {
+    let base = program_basename(program);
+    let core = program_basename(&cfg.qflux.qcore);
+    let matches_solver = |name: &str| {
+        matches!(name, "qsolver" | "qcore" | "tf-qflux" | "run_qcore")
+            || (!core.is_empty() && name == core)
+    };
+    if matches_solver(&base) {
+        return true;
+    }
+    args.iter().any(|argument| {
+        let argument = argument.trim().trim_matches('"');
+        if matches_solver(&program_basename(argument)) {
+            return true;
+        }
+        let normalized = argument.replace('\\', "/").to_ascii_lowercase();
+        normalized.contains("03_project/qflux_runs") && normalized.ends_with(".py")
+    })
 }
 
 /// 危险命令黑名单（防误触破坏系统）
