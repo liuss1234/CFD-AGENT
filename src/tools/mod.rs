@@ -212,6 +212,14 @@ pub fn defs() -> Vec<ToolDef> {
         },
 
         ToolDef {
+            name: "qflux_report".into(),
+            description: "证据报告与复现卡（v0.1.59 A3/A4）：只读案例落盘证据，生成自包含离线 HTML 到 04_results/reports/，内含概览、工况设置、网格质量、残差曲线、验收证据哈希、复现卡、预检与诊断结论、限制声明；card_only=true 时只导出 00_agent/repro/card.json（确定性哈希，同案例重复生成一致）。不启动求解、不联网、不改写工程。".into(),
+            parameters: json!({"type":"object","properties":{
+                "card_only":{"type":"boolean","description":"只导出复现卡 JSON，不生成 HTML 报告"}
+            }}),
+        },
+
+        ToolDef {
             name: "qflux_run".into(),
             description: "执行 QFLUX 后台命令行计算，不同步当前 GUI 工程。stage 取值：preprocess（qfx→case）、partition（网格分区）、solve（求解）、recombine（合并结果）。MPI 留空或核数为 1 时自动跳过 partition/recombine，串行求解后仍核验残差。solve 可能长时间运行。GUI 导入与设置请用 qflux_execute。".into(),
             parameters: json!({
@@ -433,6 +441,7 @@ fn dispatch(config: &crate::workflow_config::WorkflowConfig, name: &str, raw_arg
         "qflux_verify" => tool_qflux_verify(ctx),
         "qflux_precheck" => crate::precheck::tool(&args, ctx),
         "qflux_diagnose" => crate::diagnosis::tool(&args, ctx),
+        "qflux_report" => crate::report::tool(&args, ctx),
         "run_command" => tool_run_command(&args, ctx),
         "stop_process" => tool_stop(ctx),
         "get_output" => tool_get_output(&args, ctx),
