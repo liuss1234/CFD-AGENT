@@ -503,12 +503,18 @@ fn qflux_run_dispatch_records_stage_and_blocks_retry() {
     std::fs::create_dir_all(&case).unwrap();
     std::fs::write(case.join("SaveData.memory"), b"case").unwrap();
     std::fs::write(project.join("input.qfx"), b"qfx").unwrap();
-    let failing = root.join("failing_partition.py");
-    std::fs::write(
-        &failing,
-        b"import sys\nprint('License checkout failed: license server not responding')\nsys.exit(3)\n",
-    )
-    .unwrap();
+    // 可控失败注入：可执行桩立即打印已知失败并退出 3，不依赖操作系统的权限文案。
+    let failing = if cfg!(windows) {
+        let path = root.join("failing_partition.cmd");
+        std::fs::write(&path, b"@echo License checkout failed: license server not responding 1>&2\r\n@exit /b 3\r\n").unwrap();
+        path
+    } else {
+        let path = root.join("failing_partition.sh");
+        std::fs::write(&path, b"#!/bin/sh\necho 'License checkout failed: license server not responding' >&2\nexit 3\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    };
     let mut cfg = Config::default();
     cfg.workspace = root.to_string_lossy().to_string();
     cfg.qflux.live_gui = false;

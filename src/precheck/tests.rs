@@ -204,6 +204,24 @@ fn default_example_is_single_zone_and_mrf_example_is_blocked() {
     assert!(!report.gate.passed, "V-1 待裁定的跨区参考系不能判为通过");
 }
 
+/// 运行态：网格回读出现双区但没有 interface_* 组时，设置文件不能替代网格侧标注。
+#[test]
+fn runtime_two_zone_mesh_requires_interface_groups() {
+    let mut mesh = base_mesh();
+    mesh["physical_groups"] = json!([
+        {"dimension": 2, "name": "Wall"},
+        {"dimension": 3, "name": "fluid_stationary"},
+        {"dimension": 3, "name": "fluid_rotating"}
+    ]);
+    let mut setup = base_setup();
+    setup["mesh"].as_object_mut().unwrap().remove("zone_cells");
+    setup["boundaries"] = json!(["Wall"]);
+    let case = make("runtime-interface", Some(mesh), Some(setup), Some(4096));
+    let report = run_case(&case);
+    assert!(codes(&report).contains(&"R2_INTERFACE_MISSING"), "{:?}", codes(&report));
+    assert!(!report.gate.passed);
+}
+
 /// P2：y+ 与流量证据无法解析时要明确提示；证据指针必须指向实际命中的字段。
 #[test]
 fn unknown_evidence_is_reported_and_pointer_matches_source() {
