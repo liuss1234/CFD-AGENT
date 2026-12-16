@@ -16,6 +16,7 @@ use theme::{apply_style, setup_fonts};
 
 mod chat;
 mod history;
+mod evidence;
 mod experience_ui;
 mod jobs;
 use experience_ui::ExperienceDialog;
@@ -329,6 +330,8 @@ pub struct App {
     jobs_refresh_count: usize,
     jobs_error: Option<String>,
     jobs_expanded: Option<String>,
+    /// 结果页「预检与证据」卡片状态（按需刷新，不每帧读盘）
+    evidence: Option<evidence::EvidenceView>,
     /// 后台任务列表读取（避免在 UI 线程扫描目录）
     jobs_rx: Option<Receiver<crate::solver_job::JobList>>,
     /// 后台知识库扫描/PDF 预热结果
@@ -462,6 +465,7 @@ impl App {
             jobs_refresh_count: 0,
             jobs_error: None,
             jobs_expanded: None,
+            evidence: None,
             jobs_rx: None,
             kb_docs_rx: None,
             jobs_task: None,
