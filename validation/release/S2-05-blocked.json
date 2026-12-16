@@ -1,0 +1,17 @@
+{
+  "id": "S2-05",
+  "title": "真实链路 Bench / CI 许可证",
+  "status": "BLOCKED",
+  "owner": "测试 / 产品（许可证与 CI 环境责任人待指派）",
+  "reason": "本机与 CI 均无 QFLUX 测试许可证，无法执行 12 条真实层 Bench；按范围定稿只允许记录 BLOCKED，不得写成 PASS。",
+  "evidence": [
+    "validation/bench/out/bench-latest.json 中 12 条 real:* 均为 not_run，reason 明确为缺少许可证/真实环境",
+    "契约层 12/12 通过，但契约通过不等于真实链路通过",
+    "仓库不携带 QFLUX 安装包、许可证或 qfxPyApi 运行时"
+  ],
+  "impact": "B1 真实扫描、Bench 真实层、真实 CFD 闭环均未验证；契约层与扩展集不受影响。",
+  "next_step": "由产品提供 CI 可用的 QFLUX 许可证与安装目录；在具备许可证的机器上运行 12 条真实层用例并落盘结果，再更新本记录。",
+  "review_condition": "CI 或人工环境可稳定读取许可证，连续两次执行 12 条真实层用例并留存日志与产物哈希。",
+  "recorded_at": "2026-12-16",
+  "version": "v0.1.60"
+}

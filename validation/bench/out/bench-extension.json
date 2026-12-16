@@ -1,0 +1,145 @@
+{
+  "acceptance": {
+    "diagnosis_top3": {
+      "status": "not_run"
+    },
+    "gate": {
+      "mock_passed": "5/5",
+      "passed": true
+    },
+    "precheck_false_positive": {
+      "status": "not_run"
+    },
+    "precheck_recall": {
+      "status": "not_run"
+    },
+    "real_chain": {
+      "reason": "扩展集只覆盖 B1/B2/B3 契约层，不含真实层",
+      "status": "not_applicable"
+    },
+    "report_generated": {
+      "status": "not_run"
+    },
+    "repro_hash_consistency": {
+      "status": "measured",
+      "value": "not_run"
+    }
+  },
+  "agent_version": "0.1.60",
+  "calls": 21,
+  "cases": [
+    {
+      "calls": 6,
+      "elapsed_ms": 4,
+      "expected": {
+        "illegal": 3,
+        "legal": 3
+      },
+      "kind": "sweep",
+      "layer": "mock",
+      "manual_interventions": 0,
+      "name": "sweep:mapping",
+      "observed": {
+        "illegal_rejected": 3,
+        "legal_ok": 3
+      },
+      "passed": true,
+      "status": "passed"
+    },
+    {
+      "calls": 4,
+      "elapsed_ms": 25,
+      "expected": {
+        "completed": 3,
+        "isolated": true,
+        "resumed": true
+      },
+      "kind": "sweep",
+      "layer": "mock",
+      "manual_interventions": 0,
+      "name": "sweep:runs",
+      "observed": {
+        "isolated": true,
+        "resumed": true,
+        "runs": 3
+      },
+      "passed": true,
+      "status": "passed"
+    },
+    {
+      "calls": 3,
+      "elapsed_ms": 9,
+      "expected": {
+        "failed": 0,
+        "not_started": 3
+      },
+      "kind": "sweep",
+      "layer": "mock",
+      "manual_interventions": 0,
+      "name": "sweep:license",
+      "observed": {
+        "not_started": 3
+      },
+      "passed": true,
+      "status": "passed"
+    },
+    {
+      "calls": 3,
+      "elapsed_ms": 12,
+      "expected": {
+        "categories": [
+          "setting",
+          "input",
+          "result"
+        ],
+        "diffs": 10,
+        "rows": 2
+      },
+      "kind": "compare",
+      "layer": "mock",
+      "manual_interventions": 0,
+      "name": "compare:diffs",
+      "observed": {
+        "categories": true,
+        "diffs": 11,
+        "rows": 2
+      },
+      "passed": true,
+      "status": "passed"
+    },
+    {
+      "calls": 5,
+      "elapsed_ms": 10,
+      "expected": {
+        "import_export": 3,
+        "kinds": 5
+      },
+      "kind": "template",
+      "layer": "mock",
+      "manual_interventions": 0,
+      "name": "template:kinds",
+      "observed": {
+        "import_export": 3,
+        "kinds": true
+      },
+      "passed": true,
+      "status": "passed"
+    }
+  ],
+  "elapsed_ms": 71,
+  "failure_categories": {},
+  "first_pass": 5,
+  "generated_at": "2026-12-16 15:24:12",
+  "implemented": 5,
+  "manual_interventions": 0,
+  "naming_version": "v0.1.59",
+  "not_run": 0,
+  "passed": 5,
+  "planned": 5,
+  "suite": "extension",
+  "tokens": {
+    "local_tokens": 0,
+    "reason": "mock/契约层不调用模型；token 消耗在真实链路另行采集"
+  },
+  "total": 5
+}
