@@ -730,6 +730,9 @@
     "read_pdf",
     "qflux_precheck",
     "qflux_diagnose",
-    "qflux_report"
+    "qflux_report",
+    "qflux_sweep",
+    "qflux_compare",
+    "qflux_template"
   ]
 }
