@@ -55,7 +55,7 @@ cargo run --locked -- --bench mock --out validation/bench/out
 
 ## 自测结果
 
-- `cargo test --locked`：**385 passed / 0 failed / 3 ignored**（基线 348 passed / 3 ignored；3 个 ignored 为既有显式用例）。
+- `cargo test --locked`：**388 passed / 0 failed / 3 ignored**（基线 348 passed / 3 ignored；3 个 ignored 为既有显式用例）。
 - 编译告警与基线一致（Linux 2 条既有 dead_code）。
 - `python3 assets/skills/ceiling-fan-cfd/scripts/self_test.py`：12 项通过（含唯一例外默认拒绝与旧名迁移用例）。
 - 两套技能全部 Python 脚本 `py_compile` 通过；无 FreeCAD/Gmsh/QFLUX 实跑。
@@ -83,4 +83,14 @@ cargo run --locked -- --bench mock --out validation/bench/out
 - S1-3：`run_command` 求解识别覆盖任意目录脚本正文、`python -c` 内联代码与 shell 包裹中的求解器/`mpiexec`，不再只认 `03_project/qflux_runs/*.py`。
 - S1-4：新增 Rust 测试改用 `test_python()`，Windows 下不再硬编码 `python3`。
 - P1/P2：清理 `mesh_rule` 重复 y+ 代码块；y+ 返回实际命中的 JSON 指针，未知 y+ 与流量证据分别以 `R5_YPLUS_UNKNOWN`、`R6_CONSERVATION_EVIDENCE_UNKNOWN` 明示，不再静默忽略。
+
+## r4 复审修复
+
+- S0-2：重跑额度状态与人工申请都只存放应用配置目录，案例内 `rerun.json`/`rerun-request.json` 一律不读；手动 `qflux_diagnose` 只出结论、不再写额度，换 `stage`/`log` 参数不能清零；签名纳入任务 ID，按失败签名计数；新增走 `tools::execute("qflux_run")` dispatch 的真实失败集成测试。
+- S1-1：`run_command` 的相对脚本按实际 `cwd` 解析，并解码 PowerShell `-EncodedCommand/-enc/-e` 的 UTF-16LE+base64 命令后再识别求解器。
+- S1-2：默认 `qflux.setup.example.json` 改为单区静态，双区旋转模板另存 `qflux.setup.mrf.example.json` 并标注 V-1；`make_qflux_config.py` 支持单区、拒绝双区同名 Wall，示例不再包含会被自身阻断的结构。
+- S1-3：双区（`fluid_stationary` + `fluid_rotating`）网格未声明内部交界面时新增 `R2_INTERFACE_MISSING` 阻断。
+- S1-4：`partition`/`recombine` 进入重跑额度；`qflux_job` 复用 solve 闸门并以人工处置记录，不自动重跑。
+- 记录：`R2_INTERFACE_MISSING`、`R5_YPLUS_UNKNOWN`、`R6_CONSERVATION_EVIDENCE_UNKNOWN` 已登记 `known_codes()`，可豁免。
+- A0：`fan_example` 的 `mesh_fan_gmsh.py`/`export_fan_si.py` 改为直接输出 `interface_inlet_stationary/rotating`、`interface_outlet_stationary/rotating` 完整名，不再剥后缀，与 `fan-example.md` 的 8 个侧面一致。
 

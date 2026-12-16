@@ -10,7 +10,7 @@
 | 指标 | 数值 |
 |---|---|
 | Rust 源文件 | 98 个（含测试文件） |
-| 非空代码行 | 43,908 |
+| 非空代码行 | 44,175 |
 | 顶层模块 | 37 个（main.rs 声明） |
 | 对外工具 | 24 个（`tools::defs()`；`qflux_job` 7 个动作） |
 | 界面视图 | 4 个（Chat / History / Results / Settings） |
@@ -96,11 +96,11 @@
 | 文件 | 非空行 | 职责 |
 |---|---:|---|
 | `tools/mod.rs` | 484 | 工具注册表 `defs()`、`execute` / `execute_configured` 入口、`dispatch` 路由、结果持久化包装 |
-| `tools/commands.rs` | 451 | `run_command`、程序白名单、超时、策略拒绝判定 |
+| `tools/commands.rs` | 518 | `run_command`、程序白名单、超时、策略拒绝判定 |
 | `tools/files.rs` | 615 | `write_file` / `write_files` / `read_file` / `list_files` |
 | `tools/geometry.rs` | 152 | `run_geometry`（FreeCAD 驱动） |
 | `tools/mesh.rs` | 79 | `run_mesh`（Gmsh 驱动） |
-| `tools/solver.rs` | 616 | `qflux_validate` / `qflux_run` / `qflux_verify` |
+| `tools/solver.rs` | 627 | `qflux_validate` / `qflux_run` / `qflux_verify` |
 | `tools/solver/validation.rs` | 641 | 求解前置与收敛判据 |
 | `tools/knowledge.rs` | 73 | `search_kb` / `read_kb`（PDF 走抽取文本） |
 | `tools/common.rs` + `common/paths.rs` | 268 + 167 | `ToolCtx`、案例根目录与越界校验 |
@@ -132,14 +132,14 @@
 | `media.rs` | 178 | 应用图标、图片加载 |
 | `atomic_file.rs` | 49 | 原子写：同目录临时文件 + 替换；不保留 `.bak`（状态备份由运行目录自行管理） |
 | `diagnostics.rs` | 174 | 运行环境诊断汇总（工具探测、路径与版本） |
-| `boundary_names.rs` | 436 | v0.1.59 边界面命名表（编译期内嵌 JSON、旧名迁移与审计） |
-| `precheck.rs` | 1,280 | 求解前预检：8 类规则、三级结论、豁免留痕与阶段闸门 |
-| `precheck/tests.rs` | 207 | 预检召回/误报回归（20 缺陷 + 10 正常样本） |
-| `diagnosis.rs` | 704 | 失败诊断：模式库 + 残差趋势、top-3 候选与重跑额度 |
-| `diagnosis/tests.rs` | 191 | 诊断 top-3 命中率与重跑额度回归 |
+| `boundary_names.rs` | 463 | v0.1.59 边界面命名表（编译期内嵌 JSON、旧名迁移与审计） |
+| `precheck.rs` | 1,308 | 求解前预检：8 类规则、三级结论、豁免留痕与阶段闸门 |
+| `precheck/tests.rs` | 214 | 预检召回/误报回归（20 缺陷 + 10 正常样本） |
+| `diagnosis.rs` | 717 | 失败诊断：模式库 + 残差趋势、top-3 候选与重跑额度 |
+| `diagnosis/tests.rs` | 237 | 诊断 top-3 命中率与重跑额度回归 |
 | `repro.rs` | 347 | 复现卡：确定性字段哈希、输入/环境/阶段快照 |
 | `report.rs` | 361 | 证据报告：自包含离线 HTML、残差 SVG、预检/诊断章节 |
-| `report/tests.rs` | 119 | 20 案例生成与数值一致性、离线自包含回归 |
+| `report/tests.rs` | 124 | 20 案例生成与数值一致性、离线自包含回归 |
 | `bench.rs` | 613 | Bench v0：12 个 mock/契约任务、JSON + HTML 报告与版本对比 |
 | `ui/evidence.rs` | 262 | 结果页「预检与证据」卡片与证据跳转（语义 ID `h:chat.evidence.*`） |
 
