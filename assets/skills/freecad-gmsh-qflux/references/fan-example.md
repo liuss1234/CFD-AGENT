@@ -10,9 +10,9 @@
 
 ## 边界集与参考系配置
 
-边界按 `references/boundary-names.json`（命名策略 v0.1.59）命名，共 8 个侧面：`inlet`、`outlet`、`interface_inlet_stationary` / `interface_inlet_rotating`、`interface_outlet_stationary` / `interface_outlet_rotating`、`Wall`、`Wall_rotating`。
+边界按 `references/boundary-names.json`（命名策略 v0.1.59）命名，共 8 个侧面：`inlet`、`outlet`、`interface_inlet_stationary` / `interface_inlet_rotating`、`interface_outlet_stationary` / `interface_outlet_rotating`、`Wall`。
 
-`Wall` 是三个区内全部绝对静止壁的统一名称（管壁、机框、电机壳、支撑都在其中）；`Wall_rotating` 只覆盖转子接触面（叶片、轮毂、锥罩）。MRF 配置：`fluid_rotating` 网格区按转速旋转（轴 (0,0,1)、原点 (0,0,0)，转速待设）；网格区本身不携带参考系，QFlux 是按边界名称设置参考系的，所以壁面必须按参考系而不是按部件命名——`Wall` 保持绝对静止，`Wall_rotating` 随旋转区静止，不能按网格区名称把所有壁面设成旋转。早期版本逐部件命名壁面时是 12 个侧面，v0.1.59 起为 8 个，几何与网格尺度不变。
+`Wall` 是三个区内全部壁面的统一名称（管壁、机框、电机壳、支撑与转子接触面都在其中）；旋转参考系改由 `fluid_rotating` 网格区声明（`reference_frames[].zone`），不再用壁面名区分。MRF 配置：`fluid_rotating` 网格区按转速旋转（轴 (0,0,1)、原点 (0,0,0)，转速待设）。QFlux 当前按边界名称设置参考系的接口无法表达同名跨区壁面，该项属 V-1 待裁定；不得因此恢复逐部件壁面名。早期版本逐部件命名壁面时是 12 个侧面，v0.1.59 起为 8 个（含 2 个交界面），几何与网格尺度不变。
 
 ## 脚本清单
 

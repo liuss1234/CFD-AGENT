@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "naming_version": "v0.1.59",
-  "summary": "只保留入口、出口、进出口交界面与统一壁面 Wall；旋转参考系壁面与内部旋转/静止交界面是命名表仅有的两类例外，均需真机回读后才可启用，且不得据此恢复逐面/逐部件壁面名。",
+  "summary": "只保留入口、出口、进出口交界面与统一壁面 Wall；旋转参考系按网格区（reference_frames.zone）声明，不再按壁面名区分。命名表只允许一类例外：内部旋转/静止交界面 interface_rotor_stator_*，需真机回读（V-1）后显式启用，默认关闭；不得据此恢复逐面/逐部件壁面名。",
   "names": [
     {
       "name": "inlet",
@@ -55,15 +55,7 @@
       "name": "Wall",
       "kind": "wall",
       "reference_frame": 0,
-      "note": "除入口/出口/交界面外的所有静止壁面统一使用；不再按部件或逐面命名。"
-    },
-    {
-      "name": "Wall_rotating",
-      "kind": "wall",
-      "reference_frame": 1,
-      "exception": "rotating_wall",
-      "requires_readback": true,
-      "note": "唯一例外之一：旋转参考系壁面。仅当 QFLUX 只能按名称设置参考系、无法按网格区区分时才使用；按参考系而不是按部件命名。"
+      "note": "除入口/出口/交界面外的所有壁面统一使用；旋转区内的壁面参考系由该区的 reference_frames 声明，不再单列壁面名。"
     },
     {
       "name": "interface_rotor_stator_stationary",
@@ -75,7 +67,7 @@
       "exception": "internal_interface",
       "requires_readback": true,
       "enabled_by_default": false,
-      "note": "唯一例外之二：内部旋转/静止交界面静止侧。仅当 QFLUX 要求内部交界面独立配对时，经 V-1 回读验证后启用。"
+      "note": "唯一例外：内部旋转/静止交界面静止侧。仅当 QFLUX 要求内部交界面独立配对时，经 V-1 回读验证并在配置中显式启用。"
     },
     {
       "name": "interface_rotor_stator_rotating",
@@ -87,11 +79,13 @@
       "exception": "internal_interface",
       "requires_readback": true,
       "enabled_by_default": false,
-      "note": "唯一例外之二：内部旋转/静止交界面旋转侧。仅当 QFLUX 要求内部交界面独立配对时，经 V-1 回读验证后启用。"
+      "note": "唯一例外：内部旋转/静止交界面旋转侧。仅当 QFLUX 要求内部交界面独立配对时，经 V-1 回读验证并在配置中显式启用。"
     }
   ],
   "legacy": {
     "exact": {
+      "Wall_rotating": "Wall",
+      "wall_rotating": "Wall",
       "if_rotor_stat": "interface_rotor_stator_stationary",
       "if_rotor_rot": "interface_rotor_stator_rotating",
       "if_rotor_stator": "interface_rotor_stator_stationary",
@@ -101,7 +95,7 @@
       {
         "prefix": "wall_",
         "target": "Wall",
-        "note": "逐面/逐部件壁面名已废弃，仅只读兼容；读取时给出迁移提示，不静默改名。"
+        "note": "逐面/逐部件壁面名已废弃，仅只读兼容；读取时给出迁移提示，不静默改名。旋转参考系改由网格区声明。"
       }
     ],
     "ambiguous": [
@@ -115,6 +109,6 @@
         "note": "旧接口前缀语义分不清两侧；读取时提示改用 interface_*_stationary/rotating。"
       }
     ],
-    "note": "旧名只读兼容并提示迁移；新示例、模板与报告一律使用 names 中的名称。"
+    "note": "旧名只读兼容并提示迁移；Wall_rotating 归一到 Wall，旋转参考系改按网格区（zone）声明。新示例、模板与报告一律使用 names 中的名称。"
   }
 }

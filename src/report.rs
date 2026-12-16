@@ -283,7 +283,7 @@ fn html(card: &Card, data: &Value, generated_at: &str) -> String {
          <section><h2>6 复现卡</h2>{card}</section>\
          <section><h2>7 预检与诊断</h2><h3>预检结论</h3>{precheck_rows}<h3>失败诊断</h3>{diagnosis_rows}</section>\
          <section><h2>8 命名口径</h2><p>{naming_list}</p>\
-         <p class=\"muted\">旧名只读兼容并提示迁移；Wall_rotating 与 interface_rotor_stator_* 是命名表仅有的例外，需真机回读确认。</p></section>\
+         <p class=\"muted\">旧名只读兼容并提示迁移；interface_rotor_stator_* 是命名表唯一例外且默认关闭，需真机回读后显式启用。</p></section>\
          <section><h2>9 限制与声明</h2><ul>\
          <li>本报告为工程复核材料，不构成网格无关性、实验精度或工程验收结论。</li>\
          <li>所有数值来自案例内落盘文件（回读报告、设置、残差），生成过程不启动求解、不改写工程。</li>\
