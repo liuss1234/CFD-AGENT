@@ -2,6 +2,21 @@
 use super::*;
 
 impl Agent {
+    /// 求解入口统一预检闸门：GUI 脚本与 MCP `run_qfx_python` 都先过同一份预检，
+    /// 再叠加原有的工程/core-case 准入检查。非求解脚本不触发预检。
+    fn precheck_solve_gate(&self, code: &str) -> Option<String> {
+        if !gui_launches_solver(code) {
+            return None;
+        }
+        let case = self.wf.case_dir.trim();
+        if case.is_empty() {
+            return Some("求解前预检未通过：尚未创建案例目录，无法核对预检证据。".into());
+        }
+        crate::precheck::solve_gate(Path::new(case), &self.cfg)
+            .err()
+            .map(|error| format!("求解前预检未通过，已阻止启动 GUI 求解：{error:#}"))
+    }
+
     /// 单轮对话：反复「模型 → 工具 → 模型」直到模型给出最终文本
     pub(super) fn turn(
         &mut self,
@@ -405,6 +420,12 @@ impl Agent {
                                 Ok(code) => {
                                     // 求解准入门禁：识别求解启动特征，前置证据不足时直接拒绝，
                                     // 避免异步启动后长时间空跑且产物无法验收。
+                                    if let Some(reason) = self.precheck_solve_gate(&code) {
+                                        return tools::ToolOut {
+                                            ok: false,
+                                            content: reason,
+                                        };
+                                    }
                                     if let Some(reason) = self.gui_solve_gate(&code) {
                                         return tools::ToolOut {
                                             ok: false,
@@ -441,6 +462,18 @@ impl Agent {
                                     return tools::ToolOut {
                                         ok: false,
                                         content: format!("GUI 代码未执行：{error:#}"),
+                                    };
+                                }
+                            }
+                            // 外部 MCP run_qfx_python 与原生 qflux_execute 共用同一预检闸门：
+                            // 只对含求解启动特征的脚本强制，设置/后处理不受影响。
+                            // 原生路径已在上方拦截，这里只处理外部 MCP，避免重复消耗重跑额度。
+                            if !native_live && mcp_name.ends_with("__run_qfx_python") {
+                                let code = parsed.get("code").and_then(|v| v.as_str()).unwrap_or("");
+                                if let Some(reason) = self.precheck_solve_gate(code) {
+                                    return tools::ToolOut {
+                                        ok: false,
+                                        content: reason,
                                     };
                                 }
                             }
