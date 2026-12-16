@@ -1,0 +1,36 @@
+{
+  "version": "v0.1.60",
+  "theme": "可比较（Comparable）",
+  "recorded_at": "2026-12-16",
+  "p0": {
+    "B1": {"status": "PASS", "evidence": "src/sweep.rs 单测 3/3；Bench 扩展集 sweep:mapping / sweep:runs / sweep:license；每 run 独立目录、日志、状态与复现卡"},
+    "B2": {"status": "PASS", "evidence": "src/compare.rs 单测 3/3；Bench compare:diffs；HTML/CSV 离线导出"},
+    "B3": {"status": "PASS", "evidence": "assets/templates 5 类内置模板；src/templates.rs 单测 4/4；预检 R9 偏差输出证据"}
+  },
+  "p1": {
+    "B4": {"status": "DEFERRED", "target": "v0.1.61", "reason": "本期按范围只实现 S2-07 重跑审批详情与审计导出，完整审计/审批框架顺延"},
+    "B5": {"status": "DEFERRED", "target": "v0.1.61", "reason": "LLM 预算未纳入本期 P0"},
+    "B6": {"status": "DEFERRED", "target": "v0.1.61", "reason": "运行差异视图未纳入本期 P0"}
+  },
+  "s2": {
+    "S2-01": {"status": "PASS", "evidence": "textdecode + commands 测试覆盖 -en/-enco 与 UTF-16LE/BE 脚本"},
+    "S2-02": {"status": "PASS", "evidence": "precheck legacy_interface_names_are_read_only_compatible，3 个旧案例 0 blocker"},
+    "S2-03": {"status": "PASS", "evidence": "Request.root serde default 单测：旧/新/非法 3 类"},
+    "S2-04": {"status": "PASS", "evidence": "precheck interface_missing_samples_are_reproducible，3 缺失 + 3 正常"},
+    "S2-05": {"status": "BLOCKED", "evidence": "validation/release/S2-05-blocked.json；12 条真实层 not_run"},
+    "S2-06": {"status": "BLOCKED", "evidence": "validation/release/S2-06-blocked.json；例外默认关闭"},
+    "S2-07": {"status": "PASS", "evidence": "诊断审批详情 reason/evidence/precheck_id/operator/time + 审计 JSONL 导出测试"},
+    "S2-08": {"status": "PASS", "evidence": "诊断关键词大小写与监控列名规范键测试 4 变体"},
+    "S2-09": {"status": "PASS", "evidence": "脱敏 12 类样本与正常文本不误伤测试"},
+    "S2-10": {"status": "PASS", "evidence": "豁免绑定预检编号与证据、缺报告/缺 code/撤销 4 场景测试"},
+    "S2-11": {"status": "PASS", "evidence": "missing_setup_degrades_to_mesh_only 修正为缺 setup 阻断"},
+    "S2-12": {"status": "PASS", "evidence": "UTF-16LE 日志诊断用例与 textdecode 4 类样本"},
+    "S2-13": {"status": "PASS", "evidence": "尾部读取轮转/截断/正常 3 场景测试，0 panic"}
+  },
+  "regression": {
+    "baseline": "395 passed / 0 failed / 3 ignored（v0.1.59）",
+    "bench_baseline": "契约层 12/12",
+    "real_layer": "not_run（S2-05 BLOCKED）",
+    "windows_14": "BLOCKED（无 Windows 真机；validation/release/windows-14-blocked.json）"
+  }
+}
