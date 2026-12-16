@@ -109,7 +109,7 @@ cargo run --locked -- --bench mock --out validation/bench/out
 - 告警口径：`looks_like_solver` 改为测试专用，Linux 恢复 2 条既有告警。
 - 风扇示例文档统一为 7 个规范侧面（`inlet`、`outlet`、`Wall` 与 4 个交界面侧面），与脚本输出一致。
 
-## v0.1.60 待办（前几轮遗留的 7 条 S2，登记，不阻塞 v0.1.59 发布）
+## v0.1.60 待办（13 条遗留 S2，登记，不阻塞 v0.1.59 发布）
 
 1. PowerShell `-en` / `-enco` 缩写与 UTF-16 脚本（含/不含 BOM）仍可能漏检求解入口。
 2. legacy `if_rotor_*` 等旧交界面名的网格会被新命名规则阻断，需要只读兼容与迁移提示，不能静默放行。
@@ -118,3 +118,10 @@ cargo run --locked -- --bench mock --out validation/bench/out
 5. 真实链路 Bench 与 CI 许可证：真实层仍为 `not_run`，需人工抽样并补可重复的许可证内验收。
 6. V-1 真机回读：统一 `Wall` 的按区参考系、内部交界面例外、真实 fan_example CGNS 导出仍未在真机确认。
 7. 重跑人工确认只有界面按钮，缺申请审批详情、操作者审计导出与拒绝留痕。
+8. `minSICN` 大小写处理不一致：日志与报告中的 `minSICN` 变体未被统一匹配，该关键词目前永不命中，需统一归一化。
+9. 脱敏只覆盖 `@localhost` / `@127.` 形式，其他本机地址与短主机名仍可能进入模型文本。
+10. 豁免未绑定证据或预检 id：同一 code 的其他案例/证据也可被豁免覆盖，需记录 finding/证据指纹并校验。
+11. `missing_setup_degrades_to_mesh_only` 场景仍判通过：缺 setup 时降级为仅网格证据后不应给出整体通过结论。
+12. UTF-16LE 日志经 `from_utf8_lossy` 后成 NUL 间隔（如 `L\0i\0c\0...`），关键词无法命中，需先识别编码再去 NUL 解码。
+13. 日志并发写/轮转时按字节 seek 可能越界，尾部只剩空头；需校验读取起点与文件长度快照。
+
