@@ -10,8 +10,8 @@
 | 指标 | 数值 |
 |---|---|
 | Rust 源文件 | 102 个（含测试文件） |
-| 非空代码行 | 46,936 |
-| 顶层模块 | 37 个（main.rs 声明） |
+| 非空代码行 | 46,734 |
+| 顶层模块 | 41 个（main.rs 声明） |
 | 对外工具 | 27 个（`tools::defs()`；`qflux_job` 7 个动作） |
 | 界面视图 | 4 个（Chat / History / Results / Settings） |
 | 工作流阶段 | 4 个（几何 → 网格 → 求解 → 后处理） |
@@ -379,6 +379,12 @@ MCP 工具 → harness
 | 19 | `read_kb` | `tools/knowledge.rs` | 否 |
 | 20 | `qflux_job` | `solver_job.rs` | 否（start/stop 内部自校验） |
 | 21 | `read_pdf` | `pdf.rs` | 否（passthrough） |
+| 22 | `qflux_precheck` | `precheck.rs` | 否（passthrough） |
+| 23 | `qflux_diagnose` | `diagnosis.rs` | 否（passthrough） |
+| 24 | `qflux_report` | `report.rs` | 否（passthrough） |
+| 25 | `qflux_sweep` | `sweep.rs` | 否（passthrough） |
+| 26 | `qflux_compare` | `compare.rs` | 否（passthrough） |
+| 27 | `qflux_template` | `templates.rs` | 否（passthrough） |
 
 ---
 
