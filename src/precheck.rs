@@ -244,6 +244,7 @@ fn collect_ext(dir: &Path, extension: &str, depth: usize, output: &mut Vec<PathB
 }
 
 struct Facts {
+    root: PathBuf,
     mesh: Option<(String, Value)>,
     geometry: Option<(String, Value)>,
     setup: Option<(String, Value)>,
@@ -259,7 +260,7 @@ impl Facts {
         let setup = latest_setup(root);
         let qfx = qfx(root, setup.as_ref().map(|(_, value)| value));
         let run_records = has_run_records(root);
-        Self { mesh, geometry, setup, qfx, run_records }
+        Self { root: root.to_path_buf(), mesh, geometry, setup, qfx, run_records }
     }
 
     fn mesh(&self) -> Option<&Value> {
@@ -1055,7 +1056,8 @@ fn files_rule(facts: &Facts, findings: &mut Vec<Finding>, cfg: &crate::config::C
     if let Some(source) = setup.pointer("/mesh/source_cgns").and_then(Value::as_str) {
         if !source.trim().is_empty() {
             let path = Path::new(source);
-            let exists = if path.is_absolute() { path.is_file() } else { setup_path_dir(facts).join(path).is_file() };
+            // 相对路径按案例根目录解析，不能依赖进程 CWD。
+            let exists = if path.is_absolute() { path.is_file() } else { facts.root.join(path).is_file() };
             if !exists {
                 push(
                     findings, "R8", "R8_SOURCE_MESH_MISSING", Severity::Blocker,
@@ -1095,15 +1097,7 @@ fn files_rule(facts: &Facts, findings: &mut Vec<Finding>, cfg: &crate::config::C
     }
 }
 
-fn setup_path_dir(facts: &Facts) -> PathBuf {
-    facts
-        .setup
-        .as_ref()
-        .map(|(path, _)| path.split('#').next().unwrap_or(path).to_string())
-        .map(PathBuf::from)
-        .and_then(|path| path.parent().map(Path::to_path_buf))
-        .unwrap_or_default()
-}
+
 
 pub fn load_waivers(root: &Path) -> Result<Vec<Waiver>> {
     let file = dir(root).join("waivers.json");

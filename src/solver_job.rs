@@ -870,30 +870,45 @@ pub(crate) fn worker() -> Result<()> {
     );
     let result = supervise(&req, &mut s);
     if let Err(e) = &result {
-        if s["state"] != "timed_out" {
-            s["state"] = if s["pid"].is_number() && s["exit"].is_null() {
-                json!("unknown")
-            } else {
-                json!("failed")
-            };
-        }
-        s["error"] = json!(format!("{e:#}"));
+        mark_worker_error(&mut s, &format!("{e:#}"));
     }
     s["ended"] = json!(crate::store::now_text());
     write_json(&state_file, &s)?;
-    // 后台任务失败同样进入诊断与重跑额度，避免 qflux_job 成为绕过人工确认的入口。
-    if result.is_err() && matches!(s["state"].as_str(), Some("failed" | "timed_out")) {
+    // 后台任务失败同样进入诊断与重跑额度，避免 qflux_job 成为绕过人工确认的入口；
+    // 用户主动取消不是失败，不写诊断、不占重跑额度。
+    if result.is_err() && should_record(&s) {
         record_failure(&req.root, &req.dir, &s);
     }
     result
 }
 
+/// 收口 worker 失败状态；已取消/已超时必须保留原状态，不能被覆盖成 failed。
+fn mark_worker_error(state: &mut Value, error: &str) {
+    if !matches!(state["state"].as_str(), Some("cancelled" | "timed_out")) {
+        state["state"] = if state["pid"].is_number() && state["exit"].is_null() {
+            json!("unknown")
+        } else {
+            json!("failed")
+        };
+    }
+    state["error"] = json!(error);
+}
+
+/// 只有真实失败与超时进入诊断与额度；取消不算失败。
+fn should_record(state: &Value) -> bool {
+    matches!(state["state"].as_str(), Some("failed" | "timed_out"))
+}
+
 /// 把后台失败写入统一诊断（含来源日志尾部），由预检闸门按同一失败签名计额度。
 fn record_failure(root: &Path, dir: &Path, state: &Value) {
     let mut log = state["error"].as_str().unwrap_or_default().to_string();
-    if let Ok(text) = std::fs::read_to_string(dir.join("worker.log")) {
+    // 求解输出分散在四类文件：worker 错误、solver 的 stdout/stderr、监控时间线。
+    for name in ["stdout.log", "stderr.log", "timeline.txt", "worker.log"] {
+        let Ok(text) = std::fs::read_to_string(dir.join(name)) else { continue };
         let tail = text.chars().rev().take(8000).collect::<String>().chars().rev().collect::<String>();
-        log.push('\n');
+        log.push_str("\n--- ");
+        log.push_str(name);
+        log.push_str(" ---\n");
         log.push_str(&tail);
     }
     if crate::diagnosis::looks_runtime(&log) {
@@ -1708,6 +1723,40 @@ mod r5_tests {
         let quota = crate::diagnosis::rerun_state(&root);
         assert!(!quota.diagnosis_id.is_empty(), "后台失败应落盘诊断");
         assert!(crate::diagnosis::rerun_gate(&root, "solve").is_err(), "失败后重跑必须人工确认");
+        crate::diagnosis::clear(&root);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// 取消不是失败：保留 cancelled 状态，也不写诊断/额度。
+    #[test]
+    fn cancelled_job_does_not_record_quota() {
+        let root = std::env::temp_dir().join(format!("qfa-job-cancel-{}", crate::run_store::unique_id()));
+        let dir = root.join(DIR_PROJECT).join("qflux_runs/job-cancel");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("stdout.log"), b"License checkout failed\n").unwrap();
+        let mut state = json!({"state": "cancelled", "pid": 42, "exit": 2, "job_id": "cancel"});
+        mark_worker_error(&mut state, "已取消");
+        assert_eq!(state["state"], "cancelled", "取消状态不能被覆盖成 failed");
+        assert!(!should_record(&state));
+        let quota = crate::diagnosis::rerun_state(&root);
+        assert!(quota.diagnosis_id.is_empty(), "取消不得写诊断");
+        assert!(crate::diagnosis::rerun_gate(&root, "solve").is_ok(), "取消不得占重跑额度");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// 失败日志要覆盖 stdout/stderr/timeline，避免只拼 error 落到未知类别。
+    #[test]
+    fn background_failure_reads_solver_logs() {
+        let root = std::env::temp_dir().join(format!("qfa-job-logs-{}", crate::run_store::unique_id()));
+        let dir = root.join(DIR_PROJECT).join("qflux_runs/job-logs");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("stderr.log"), b"mpiexec: unable to init connection\n").unwrap();
+        std::fs::write(dir.join("timeline.txt"), b"iter 12 residual nan\n").unwrap();
+        let state = json!({"state": "failed", "job_id": "logs", "error": "求解进程失败"});
+        assert!(should_record(&state));
+        record_failure(&root, &dir, &state);
+        let quota = crate::diagnosis::rerun_state(&root);
+        assert!(!quota.diagnosis_id.is_empty());
         crate::diagnosis::clear(&root);
         let _ = std::fs::remove_dir_all(root);
     }
