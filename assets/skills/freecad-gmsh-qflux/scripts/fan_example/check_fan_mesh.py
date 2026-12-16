@@ -112,9 +112,12 @@ def check_topology(tets, zones, coords, centers, volume, manifest):
             wrong_zones = int(np.count_nonzero(np.any(actual_zones != expected_zones,axis=1)))
         else:
             exterior_triangles += len(triangles)
-            expected_region = next(item["adjacent_regions"][0] for item in manifest["surface_matching"] if item["patch"] == name)
+            # 同名壁面组（Wall）可能跨多个区域，因此按该组实际出现的区域集合校验，而不是只取第一条记录。
+            expected_regions = {region for item in manifest["surface_matching"] if item["patch"] == name
+                                for region in item["adjacent_regions"]}
             valid = right-left == 1
-            wrong_zones = int(np.count_nonzero(zones[order[left[valid]]//4] != region_entities[expected_region]))
+            expected = np.isin(zones[order[left[valid]]//4], [region_entities[region] for region in expected_regions])
+            wrong_zones = int(np.count_nonzero(~expected))
         physical[name] = {"triangles": len(triangles), "nodes": len(np.unique(triangles)),
                           "incorrect_face_incidence": bad_incidence, "incorrect_neighbor_regions": wrong_zones,
                           "expected_tetrahedra_per_triangle": required_incidence}
@@ -166,7 +169,7 @@ def write_report(directory, report, manifest):
     lines = [
         "# 风扇 CFD 初始网格检查报告", "",
         f"使用用户指定的 Gmsh 4.14.1 生成；网格为 MSH 4.1 二进制，坐标单位 mm。",
-        f"节点 **{report['nodes']:,}**；一阶四面体 **{report['tetrahedra']:,}**；三个流体体区域，十个面物理组（含两个内部接口）。",
+        f"节点 **{report['nodes']:,}**；一阶四面体 **{report['tetrahedra']:,}**；三个流体体区域，{len(report['surface_groups'])} 个面物理组（含两个内部接口）。",
         "", "## 几何与网格参数", "",
         "| 项目 | 数值或说明 |", "|---|---|",
         "| 管径 / 轴向范围 | 130 mm；z = −675 至 +276 mm |",
@@ -204,7 +207,8 @@ def write_report(directory, report, manifest):
         lines.append(f"| {name} | {item['triangles']:,} | {item['incorrect_face_incidence']} | {item['incorrect_neighbor_regions']} |")
     lines += [
         "", "两个 interface 面组均要求每个三角形恰好属于两侧各一个四面体，节点编号与三角形连接完全共用。",
-        "wall_rotor_rotating 是转子壁；wall_duct_rotating 和 wall_stator_rotating 均须设为绝对静止壁。",
+        "Wall_rotating 是旋转参考系内的壁面（转子接触面），随旋转区静止；Wall 是该区内所有绝对静止壁的统一名称，旋转区内的管壁与电机壳同样为 Wall。",
+        "壁面按参考系而不是按部件命名（命名策略 v0.1.59），同一 Wall 组可跨多个网格区。",
         "", "## 使用限制与后续复核", "",
         "- 本网格用于几何、接口及初步计算验证，不含棱柱边界层，也没有完成网格无关性研究。",
         "- 本次建立共形 MRF 区域；瞬态滑移网格需要在目标求解器中按其要求分离/配对接口并验证相对旋转。",
