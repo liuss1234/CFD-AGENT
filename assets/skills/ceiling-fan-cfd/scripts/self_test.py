@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """无商业软件的迁移/负向测试；所有产物位于临时目录。"""
 import copy
+import contextlib
+import io
 import json
 import math
 import tempfile
@@ -99,8 +101,8 @@ class WorkflowTest(unittest.TestCase):
         mesh=self.root/'mesh.cgns';mesh.write_bytes(b'synthetic mesh hash fixture')
         quality=self.root/'quality.json'
         record=dict(passed=True,mesh_sha256=digest(mesh),cells_total=5,zones={
-            'fluid_stationary_surfaces_m':dict(cells=3,boundaries=['if_rotor_stat','wall_floor']),
-            'fluid_rotating_surfaces_m':dict(cells=2,boundaries=['if_rotor_rot','wall_blades','wall_hub'])})
+            'fluid_stationary_surfaces_m':dict(cells=3,boundaries=['Wall','interface_rotor_stator_stationary']),
+            'fluid_rotating_surfaces_m':dict(cells=2,boundaries=['Wall_rotating','interface_rotor_stator_rotating'])})
         write_json(quality,record)
         out=make(self.case,quality,mesh,self.root/'new.qfx',self.root/'result',self.root/'setup.json')
         self.assertEqual(out['measurement']['center_m'],[0.,0.,1.3])
@@ -109,9 +111,35 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(out['measurement']['diameter_offset_m'],.5)
         self.assertAlmostEqual(out['physics']['omega_rad_s'],-6*math.pi)
         self.assertTrue(out['solver']['run_full_iterations'])
+        self.assertEqual(out['naming_version'],'v0.1.59')
+        self.assertEqual(out['boundaries'],['Wall','Wall_rotating','interface_rotor_stator_rotating','interface_rotor_stator_stationary'])
+        self.assertEqual(out['boundary_zones']['fluid_rotating'],['Wall_rotating','interface_rotor_stator_rotating'])
+        self.assertEqual([f['frame'] for f in out['reference_frames']],[0,1])
+        self.assertEqual(out['reference_frames'][1],dict(zone='fluid_rotating',boundaries=['Wall_rotating'],frame=1))
+        self.assertEqual(out['interfaces'][0]['stationary'],'interface_rotor_stator_stationary')
+        self.assertEqual(out['interfaces'][0]['rotating'],'interface_rotor_stator_rotating')
         mesh.write_bytes(b'changed mesh')
         with self.assertRaises(ValueError):
             make(self.case,quality,mesh,self.root/'new.qfx',self.root/'result',self.root/'setup2.json')
+
+    def test_legacy_quality_report_migrates_to_naming_table(self):
+        """旧名质量报告只读兼容：产物只写命名表名称，并给出迁移提示。"""
+        mesh=self.root/'legacy.cgns';mesh.write_bytes(b'legacy mesh hash fixture')
+        quality=self.root/'legacy_quality.json'
+        write_json(quality,dict(passed=True,mesh_sha256=digest(mesh),cells_total=5,zones={
+            'fluid_stationary_surfaces_m':dict(cells=3,boundaries=['if_rotor_stat','wall_floor','wall_ceiling']),
+            'fluid_rotating_surfaces_m':dict(cells=2,boundaries=['if_rotor_rot','wall_blades','wall_hub'])}))
+        err=io.StringIO()
+        with contextlib.redirect_stderr(err):
+            out=make(self.case,quality,mesh,self.root/'legacy.qfx',self.root/'legacy_result',self.root/'legacy_setup.json')
+        self.assertEqual(out['boundaries'],['Wall','interface_rotor_stator_rotating','interface_rotor_stator_stationary'])
+        self.assertEqual(out['naming_version'],'v0.1.59')
+        self.assertEqual(out['interfaces'][0]['stationary'],'interface_rotor_stator_stationary')
+        self.assertIn('MIGRATION',err.getvalue())
+        self.assertIn('仅只读兼容',err.getvalue())
+        text=(self.root/'legacy_setup.json').read_text(encoding='utf8')
+        for legacy in ['wall_floor','wall_ceiling','wall_blades','wall_hub','if_rotor_stat','if_rotor_rot']:
+            self.assertNotIn(legacy,text)
 
 
 if __name__=='__main__':unittest.main(verbosity=2)

@@ -34,7 +34,7 @@ public class MeshCeilingFan extends StarMacro {
         }
         out.print("}");
         for(Boundary b:r.getBoundaryManager().getBoundaries()){
-          if(b.getPresentationName().startsWith("if_"))continue;
+          if(b.getPresentationName().startsWith("interface_"))continue;
           XyzInternalTable t=s.getTableManager().createTable(XyzInternalTable.class);t.getParts().setObjects(b);
           t.setFieldFunctions(new NeoObjectVector(new Object[]{s.getFieldFunctionManager().getFunction("PrismLayerNumber"),s.getFieldFunctionManager().getFunction("FirstPrismLayerHeight")}));
           t.extract();String zone=r.getPresentationName().contains("rotating")?"rot":"stat";
@@ -81,10 +81,15 @@ public class MeshCeilingFan extends StarMacro {
     op.getDefaultValues().get(NumPrismLayers.class).setNumLayers(1);
     op.getDefaultValues().get(PrismLayerStretching.class).setStretching(@@growth@@);
     op.getDefaultValues().get(PrismThickness.class).setAbsoluteSize(@@fixed_size_m@@,m);
+    // Boundary names come from references/boundary-names.json: one unified "Wall"
+    // per stationary zone, "Wall_rotating" in the rotating frame, and the internal
+    // pair whose names start with "interface_" (handled by the interface control
+    // below). Per-part wall names are retired, so this control keys on
+    // "Wall_rotating" (blades + hub) and per-part sizing must use geometry instead.
     SurfaceCustomMeshControl blade=op.getCustomMeshControls().createSurfaceControl();
-    blade.setPresentationName("blades_5_layers");
+    blade.setPresentationName("rotating_wall_5_layers");
     ArrayList<PartSurface> patches=new ArrayList<>();
-    for(GeometryPart p:parts)for(PartSurface ps:((MeshPart)p).getPartSurfaces())if(ps.getPresentationName().equals("wall_blades"))patches.add(ps);
+    for(GeometryPart p:parts)for(PartSurface ps:((MeshPart)p).getPartSurfaces())if(ps.getPresentationName().equals("Wall_rotating"))patches.add(ps);
     blade.getGeometryObjects().setObjects(patches);
     blade.getCustomConditions().get(PartsTargetSurfaceSizeOption.class).setSelected(PartsTargetSurfaceSizeOption.Type.CUSTOM);
     blade.getCustomConditions().get(PartsMinimumSurfaceSizeOption.class).setSelected(PartsMinimumSurfaceSizeOption.Type.CUSTOM);
@@ -97,42 +102,33 @@ public class MeshCeilingFan extends StarMacro {
     CustomPrismValuesManager bl=blade.getCustomValues().get(CustomPrismValuesManager.class);
     bl.getNumPrismLayers().setNumLayers(@@blade_layers@@);
     bl.getPrismThickness().setAbsoluteSize(@@blade_total_thickness_m@@,m);
-    // \u8f6e\u6bc2\u72ed\u5c0f\u5706\u89d2\u91c7\u7528\u66f4\u8584\u7684\u4e00\u5c42\uff0c\u907f\u514d4mm\u5916\u63a8\u5728\u6839\u90e8\u56de\u7f29\u3002
+    // Stationary walls share the single name "Wall", so local refinement now keys on
+    // geometry part-surface names (hub / fixed support), never on per-part boundary names.
     SurfaceCustomMeshControl hub=op.getCustomMeshControls().createSurfaceControl();hub.setPresentationName("hub_thin_1_layer");
     patches=new ArrayList<>();
-    for(GeometryPart p:parts)for(PartSurface ps:((MeshPart)p).getPartSurfaces())if(ps.getPresentationName().equals("wall_hub"))patches.add(ps);
+    for(GeometryPart p:parts)for(PartSurface ps:((MeshPart)p).getPartSurfaces())if(ps.getPresentationName().toLowerCase().contains("hub"))patches.add(ps);
     hub.getGeometryObjects().setObjects(patches);
     hub.getCustomConditions().get(PartsTargetSurfaceSizeOption.class).setSelected(PartsTargetSurfaceSizeOption.Type.CUSTOM);
-    hub.getCustomConditions().get(PartsMinimumSurfaceSizeOption.class).setSelected(PartsMinimumSurfaceSizeOption.Type.CUSTOM);
+    hub.getCustomConditions().get(PartsMinimumSurfaceSizeOption.class).setSelected(PartsTargetSurfaceSizeOption.Type.CUSTOM);
     hub.getCustomValues().get(PartsTargetSurfaceSize.class).setAbsoluteSize(@@hub_size_m@@,m);
     hub.getCustomValues().get(PartsMinimumSurfaceSize.class).setAbsoluteSize(@@hub_thickness_m@@,m);
     PartsCustomizePrismMesh hc=hub.getCustomConditions().get(PartsCustomizePrismMesh.class);
     hc.getCustomPrismOptions().setSelected(PartsCustomPrismsOption.Type.CUSTOMIZE);
     hc.getCustomPrismControls().setCustomizeTotalThickness(true);
     hub.getCustomValues().get(CustomPrismValuesManager.class).getPrismThickness().setAbsoluteSize(@@hub_thickness_m@@,m);
-    // \u65cb\u8f6c\u63a5\u53e3\u5c5e\u4e8e\u5185\u90e8\u8026\u5408\u9762\uff0c\u4e0d\u6dfb\u52a0\u58c1\u9762\u68f1\u67f1\u5c42\u3002
-
     // Preserve fixed support and hanging-rod features with a local 4 mm surface size.
     SurfaceCustomMeshControl fixed=op.getCustomMeshControls().createSurfaceControl();
     fixed.setPresentationName("fixed_supports_feature_preserve");
     patches=new ArrayList<>();
     for(GeometryPart p:parts)for(PartSurface ps:((MeshPart)p).getPartSurfaces())
-      if(ps.getPresentationName().equals("wall_fan_fixed"))patches.add(ps);
+      if(ps.getPresentationName().toLowerCase().contains("fixed"))patches.add(ps);
     fixed.getGeometryObjects().setObjects(patches);
     fixed.getCustomConditions().get(PartsTargetSurfaceSizeOption.class).setSelected(PartsTargetSurfaceSizeOption.Type.CUSTOM);
-    fixed.getCustomConditions().get(PartsMinimumSurfaceSizeOption.class).setSelected(PartsMinimumSurfaceSizeOption.Type.CUSTOM);
+    fixed.getCustomConditions().get(PartsMinimumSurfaceSizeOption.class).setSelected(PartsTargetSurfaceSizeOption.Type.CUSTOM);
     fixed.getCustomValues().get(PartsTargetSurfaceSize.class).setAbsoluteSize(@@fixed_size_m@@,m);
-    fixed.getCustomValues().get(PartsMinimumSurfaceSize.class).setAbsoluteSize(@@hub_thickness_m@@,m);
-    PartsCustomizePrismMesh fc=fixed.getCustomConditions().get(PartsCustomizePrismMesh.class);
-    fc.getCustomPrismOptions().setSelected(PartsCustomPrismsOption.Type.CUSTOMIZE);
-    fc.getCustomPrismControls().setCustomizeNumLayers(true);
-    fc.getCustomPrismControls().setCustomizeTotalThickness(true);
-    CustomPrismValuesManager fv=fixed.getCustomValues().get(CustomPrismValuesManager.class);
-    fv.getNumPrismLayers().setNumLayers(1);
-    fv.getPrismThickness().setAbsoluteSize(@@fixed_size_m@@,m);
     SurfaceCustomMeshControl iface=op.getCustomMeshControls().createSurfaceControl();iface.setPresentationName("interface_no_prisms");
     patches=new ArrayList<>();
-    for(GeometryPart p:parts)for(PartSurface ps:((MeshPart)p).getPartSurfaces())if(ps.getPresentationName().startsWith("if_rotor_"))patches.add(ps);
+    for(GeometryPart p:parts)for(PartSurface ps:((MeshPart)p).getPartSurfaces())if(ps.getPresentationName().startsWith("interface_"))patches.add(ps);
     iface.getGeometryObjects().setObjects(patches);
     iface.getCustomConditions().get(PartsTargetSurfaceSizeOption.class).setSelected(PartsTargetSurfaceSizeOption.Type.CUSTOM);
     iface.getCustomConditions().get(PartsMinimumSurfaceSizeOption.class).setSelected(PartsMinimumSurfaceSizeOption.Type.CUSTOM);
