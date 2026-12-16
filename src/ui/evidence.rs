@@ -12,6 +12,7 @@ pub(super) struct EvidenceView {
     pub warnings: usize,
     /// (code, 标题, 证据路径)
     pub findings: Vec<(String, String, String)>,
+    pub card_hash: Option<String>,
     pub message: Option<String>,
     pub error: Option<String>,
 }
@@ -56,6 +57,22 @@ impl App {
                     Err(error) => EvidenceView { error: Some(format!("预检失败：{error:#}")), ..Default::default() },
                 });
             }
+            let card = ui.button("导出复现卡");
+            crate::harness::on("h:chat.evidence.card", crate::harness::Role::Button, &card, "导出复现卡");
+            if card.clicked() {
+                let result = crate::repro::build(&root, &self.cfg)
+                    .and_then(|card| crate::repro::export(&root, &card).map(|path| (path, card.deterministic_hash)));
+                let mut view = self.evidence.clone().unwrap_or_default();
+                match result {
+                    Ok((path, hash)) => {
+                        view.card_hash = Some(hash);
+                        view.message = Some(format!("复现卡：{}", path.display()));
+                        view.error = None;
+                    }
+                    Err(error) => view.error = Some(format!("复现卡导出失败：{error:#}")),
+                }
+                self.evidence = Some(view);
+            }
         });
         let Some(view) = self.evidence.clone() else { return };
         if let Some(message) = &view.message {
@@ -63,6 +80,9 @@ impl App {
         }
         if let Some(error) = &view.error {
             ui.label(RichText::new(error).size(10.0).color(pal.accent));
+        }
+        if let Some(hash) = &view.card_hash {
+            ui.label(RichText::new(format!("确定性哈希 {hash}")).size(9.5).color(pal.muted));
         }
         for (code, title, evidence) in view.findings.iter().take(4) {
             ui.horizontal_wrapped(|ui| {
@@ -96,6 +116,7 @@ fn view_from_report(report: &crate::precheck::Report) -> EvidenceView {
             .filter(|finding| finding.severity != Severity::Info)
             .map(|finding| (finding.code.clone(), finding.title.clone(), finding.evidence.clone()))
             .collect(),
+        card_hash: None,
         message: None,
         error: None,
     }
