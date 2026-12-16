@@ -7,7 +7,7 @@ mod files;
 mod geometry;
 mod knowledge;
 mod mesh;
-mod solver;
+pub(crate) mod solver;
 pub(crate) mod outcome;
 
 use outcome::{ToolOutcome, RECORDED_TOOLS};
@@ -200,6 +200,17 @@ pub fn defs() -> Vec<ToolDef> {
                 "seconds":{"type":"integer","minimum":1,"maximum":3600,"description":"wait 单次最长等待秒数，默认 30"}
             },"required":["action"]}),
         },
+        ToolDef {
+            name: "qflux_diagnose".into(),
+            description: "失败诊断（v0.1.59 A2，beta）：按日志、残差与 qflux_job 状态给出最多 3 条根因候选、证据片段、最小修复建议与置信度。只读、不自动改工程、不宣称已修复。确认重跑时传 confirm_rerun=true 并带 diagnosis_id：授权一次 qflux_run solve（同一失败最多重跑一次，仍失败需人工复核）。留空 log 时使用本次失败日志或最近输出。".into(),
+            parameters: json!({"type":"object","properties":{
+                "stage":{"type":"string","description":"失败发生的阶段，如 solve / partition / preprocess / validate"},
+                "log":{"type":"string","description":"案例内失败日志相对路径；留空使用 00_agent/diagnosis/source.log 或最近输出"},
+                "confirm_rerun":{"type":"boolean","description":"用户确认授权一次重跑；必须由用户明确要求，不能自动调用"},
+                "diagnosis_id":{"type":"string","description":"confirm_rerun 时对应的诊断编号，留空表示最近一次"}
+            }}),
+        },
+
         ToolDef {
             name: "qflux_run".into(),
             description: "执行 QFLUX 后台命令行计算，不同步当前 GUI 工程。stage 取值：preprocess（qfx→case）、partition（网格分区）、solve（求解）、recombine（合并结果）。MPI 留空或核数为 1 时自动跳过 partition/recombine，串行求解后仍核验残差。solve 可能长时间运行。GUI 导入与设置请用 qflux_execute。".into(),
@@ -421,6 +432,7 @@ fn dispatch(config: &crate::workflow_config::WorkflowConfig, name: &str, raw_arg
         "qflux_validate" => tool_qflux_validate(&args, ctx, outcome),
         "qflux_verify" => tool_qflux_verify(ctx),
         "qflux_precheck" => crate::precheck::tool(&args, ctx),
+        "qflux_diagnose" => crate::diagnosis::tool(&args, ctx),
         "run_command" => tool_run_command(&args, ctx),
         "stop_process" => tool_stop(ctx),
         "get_output" => tool_get_output(&args, ctx),
@@ -439,7 +451,8 @@ fn dispatch(config: &crate::workflow_config::WorkflowConfig, name: &str, raw_arg
             // 策略拒绝（实时模式路由 / 白名单 / 危险命令）说明这次调用按设计不允许执行，
             // 并非外部程序真的跑失败了：失败结果照常返回给模型，但不把工作流阶段置为
             // 「已失败」，避免一次被拒绝的尝试污染阶段标签与「最近失败」记录。
-            if !commands::is_policy_reject(&e)
+            let policy = commands::is_policy_reject(&e);
+            if !policy
                 && matches!(
                     name,
                     "run_command" | "run_geometry" | "run_mesh" | "qflux_run"
@@ -453,10 +466,19 @@ fn dispatch(config: &crate::workflow_config::WorkflowConfig, name: &str, raw_arg
                 }
                 (ctx.emit)(ToolEv::Stage(Stage::Failed.label().into()));
             }
-            ToolOut {
-                ok: false,
-                content: format!("执行失败：{e:#}"),
+            let mut content = format!("执行失败：{e:#}");
+            // A2：求解/回读失败附上诊断候选与证据；只读、不自动重跑。
+            if !policy
+                && matches!(name, "qflux_run" | "qflux_validate")
+                && crate::diagnosis::looks_runtime(&content)
+            {
+                let root = common::paths::case_root(ctx);
+                if let Some((_, text)) = crate::diagnosis::from_failure(&root, name, &ctx.wf.tail(120)) {
+                    content.push_str("\n\n");
+                    content.push_str(&text);
+                }
             }
+            ToolOut { ok: false, content }
         }
     }
 }
