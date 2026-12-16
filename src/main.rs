@@ -44,6 +44,7 @@ mod process;
 mod progress;
 mod prompt;
 mod reuse;
+mod repro;
 mod run_store;
 mod solver_job;
 mod skill;
