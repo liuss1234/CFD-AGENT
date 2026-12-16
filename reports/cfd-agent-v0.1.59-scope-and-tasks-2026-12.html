@@ -1,0 +1,440 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>v0.1.59 范围定稿 · 任务单与验收标准</title>
+<style>
+:root{--ink:#12212e;--muted:#5b6b7a;--line:#dbe4ec;--bg:#f4f7f9;--card:#fff;--navy:#0d2b45;--teal:#0f766e;--blue:#1d4ed8;--amber:#b45309;--red:#b91c1c;--green:#15803d}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font-size:15px;line-height:1.72;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif}
+a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}
+code{background:#eef3f7;border:1px solid #e1e9ef;border-radius:5px;padding:0 5px;font-size:.86em;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;word-break:break-all}
+.layout{display:grid;grid-template-columns:240px minmax(0,1fr);gap:32px;max-width:1420px;margin:0 auto;padding:26px}
+.toc{position:sticky;top:18px;align-self:start;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 14px;font-size:12.8px;max-height:calc(100vh - 36px);overflow:auto}
+.toc h4{margin:0 0 8px;font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.toc a{display:block;color:#33475b;padding:4px 8px;border-radius:7px}.toc a:hover{background:#eef6f6;color:var(--teal);text-decoration:none}
+main{min-width:0}
+.hero{background:linear-gradient(135deg,#0d2b45,#12455c 55%,#0f766e);color:#fff;border-radius:18px;padding:34px 38px;position:relative;overflow:hidden}
+.hero:after{content:"";position:absolute;right:-80px;top:-100px;width:300px;height:300px;border-radius:50%;background:rgba(255,255,255,.07)}
+.hero .kicker{font-size:11.5px;letter-spacing:.18em;text-transform:uppercase;opacity:.78;margin-bottom:8px}
+.hero h1{margin:0 0 8px;font-size:31px;line-height:1.25}.hero p{margin:0;max-width:900px;color:rgba(255,255,255,.9);font-size:14.5px}
+.hero .meta{display:flex;flex-wrap:wrap;gap:8px 20px;margin-top:18px;font-size:12.2px;color:rgba(255,255,255,.8)}.hero .meta b{color:#fff}
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:18px 0 6px}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}.kpi .n{font-size:24px;font-weight:750;color:var(--navy);line-height:1.1}.kpi .l{font-size:11.8px;color:var(--muted);margin-top:3px}
+section{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:26px 30px;margin:18px 0}
+section h2{margin:0 0 5px;font-size:22px;color:var(--navy)}section h2 .no{color:var(--teal);font-weight:800;margin-right:9px}
+.lede{color:var(--muted);margin:0 0 16px;font-size:13.8px}
+h3{font-size:16.5px;margin:22px 0 8px;color:var(--navy)}h4{font-size:14.2px;margin:14px 0 7px;color:#1f3b52}
+p{margin:9px 0}ul,ol{margin:8px 0 8px 21px;padding:0}li{margin:4px 0}
+.small{font-size:12.3px;color:var(--muted)}
+.callout{border-left:4px solid var(--teal);background:#f0f8f7;border-radius:0 10px 10px 0;padding:12px 16px;margin:14px 0}
+.callout.warn{border-left-color:var(--amber);background:#fff8ed}.callout.danger{border-left-color:var(--red);background:#fef3f2}.callout.info{border-left-color:var(--blue);background:#f1f6fe}
+.callout b{color:var(--navy)}
+.tag{display:inline-block;font-size:11.2px;padding:2px 8px;border-radius:999px;font-weight:650;white-space:nowrap;line-height:1.6}
+.tag.p0{background:#fde8e6;color:#9f1239}.tag.p1{background:#fff2dd;color:#92400e}.tag.fix{background:#f3e8ff;color:#6b21a8}.tag.ok{background:#e7f6ec;color:#166534}.tag.no{background:#f1f4f7;color:#64748b}
+.scroll{overflow-x:auto;border:1px solid var(--line);border-radius:10px}
+table{width:100%;border-collapse:collapse;background:#fff;font-size:13px}
+th,td{border-bottom:1px solid var(--line);padding:8px 9px;vertical-align:top;text-align:left}
+th{background:#f2f6f9;color:#20384d;font-weight:700;font-size:12.2px;white-space:nowrap}tr:last-child td{border-bottom:none}tbody tr:nth-child(even){background:#fbfcfd}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.card{border:1px solid var(--line);border-radius:12px;padding:14px 16px;background:#fff}.card h4{margin:0 0 5px;color:var(--navy)}.card .sub{font-size:11.8px;color:var(--muted);margin-bottom:6px}.card p{font-size:12.9px;margin:5px 0}
+.task{border:1px solid var(--line);border-radius:14px;margin:14px 0;overflow:hidden;background:#fff}
+.task .thead{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:12px 16px;background:linear-gradient(90deg,#f2f8f8,#fbfcfd);border-bottom:1px solid var(--line)}
+.task .thead .id{font-weight:800;color:var(--teal);font-size:14px}.task .thead .name{font-weight:750;color:var(--navy);font-size:15px}.task .thead .owner{font-size:11.8px;color:var(--muted);margin-left:auto}
+.task .tbody{padding:12px 16px}.task .tbody p{font-size:13px;margin:5px 0}
+.task ul{font-size:13px;margin:6px 0 6px 19px}
+.dod{background:#f7fafb;border:1px dashed #cfdde7;border-radius:8px;padding:9px 11px;margin-top:9px;font-size:12.6px}
+.dod b{color:var(--navy)}
+.flow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:12.8px;margin:8px 0}
+.flow .box{border:1px solid var(--line);background:#f8fbfc;border-radius:8px;padding:5px 9px}
+.flow .arrow{color:var(--teal);font-weight:800}
+footer{color:var(--muted);font-size:12px;text-align:center;padding:20px 0 6px}
+hr{border:none;border-top:1px solid var(--line);margin:18px 0}
+@media(max-width:1100px){.layout{grid-template-columns:1fr;padding:14px}.toc{display:none}.kpis{grid-template-columns:1fr 1fr}.grid2,.grid3{grid-template-columns:1fr}.hero{padding:26px 22px}.hero h1{font-size:25px}section{padding:20px 18px}}
+@media(max-width:680px){.kpis{grid-template-columns:1fr}.hero h1{font-size:22px}}
+@media print{body{background:#fff;font-size:11.4px}.layout{display:block;padding:0}.toc{display:none}section,.hero{border:none;padding:12px 0;margin:10px 0;page-break-inside:avoid}.hero{background:#0d2b45!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}a{color:inherit}}
+</style>
+</head>
+<body>
+<div class="layout">
+<aside class="toc">
+  <h4>目录</h4>
+  <a href="#summary">0 · 定稿摘要</a>
+  <a href="#assumptions">1 · 默认假设与决策点</a>
+  <a href="#scope">2 · 范围冻结</a>
+  <a href="#naming">3 · 验收输入：风扇示例命名</a>
+  <a href="#tasks">4 · 任务单（WBS）</a>
+  <a href="#order">5 · 依赖与执行顺序</a>
+  <a href="#gate">6 · 验收与发布闸门</a>
+  <a href="#risk">7 · 风险</a>
+  <a href="#change">8 · 变更控制</a>
+  <a href="#appendix">9 · 附录：命名表</a>
+</aside>
+
+<main>
+<header class="hero">
+  <div class="kicker">Scope Freeze · v0.1.59</div>
+  <h1>v0.1.59「可验证」范围定稿 · 任务单与验收标准</h1>
+  <p>目标用户：现有仿真工程师。范围锁定为：预检、失败诊断、证据报告、复现卡、Bench v0；另纳入一条验收输入——随包风扇示例与新边界面命名口径不一致，作为 P0 缺陷修复 A0。</p>
+  <div class="meta">
+    <span>基线：<b>v0.1.58（review-v0158 / 771c36e）</b></span>
+    <span>定稿日期：<b>2026-12-16</b></span>
+    <span>范围：<b>5 项 P0 功能 + 1 项 P0 修复 + 2 项 P1</b></span>
+    <span>配套：<b><a href="cfd-agent-engineering-roadmap-2026-12.html" style="color:#fff;text-decoration:underline">版本路线</a></b></span>
+  </div>
+</header>
+
+<div class="kpis">
+  <div class="kpi"><div class="n">6</div><div class="l">P0（含 A0 缺陷修复）</div></div>
+  <div class="kpi"><div class="n">2</div><div class="l">P1（可顺延）</div></div>
+  <div class="kpi"><div class="n">4</div><div class="l">决策点（D-1~D-3 + V-1）</div></div>
+  <div class="kpi"><div class="n">0</div><div class="l">本版新增云端/代理模型依赖</div></div>
+</div>
+
+<section id="summary">
+  <h2><span class="no">0</span>定稿摘要</h2>
+  <p class="lede">本版只回答一个问题：<b>Agent 的判断和建议，工程师能不能信、能不能核、能不能复现。</b></p>
+
+  <div class="grid2">
+    <div class="card">
+      <h4>范围结论</h4>
+      <ul>
+        <li><b>P0 功能：</b>A1 预检、A2 诊断、A3 证据报告、A4 复现卡、A5 Bench v0。</li>
+        <li><b>P0 修复：</b>A0 随包风扇示例与边界面命名表一致性（验收输入，发布阻断项）。</li>
+        <li><b>P1：</b>A6 网格质量面板、A7 错误知识库 v0；可顺延到 v0.1.60，但需记录。</li>
+        <li><b>不做：</b>参数扫描、模板库、审批 UI、Reviewer、MCP Server、语音、生成式几何、云/HPC、代理模型。</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h4>三条验收主线</h4>
+      <ol>
+        <li><b>判断可信：</b>预检有分级、有证据、可豁免；诊断有根因候选、有日志证据、有置信度。</li>
+        <li><b>结果可核：</b>报告数值与源文件一致、离线可开；复现卡能还原版本/输入/环境。</li>
+        <li><b>质量可量：</b>Bench v0 一条命令跑完 mock/契约层，产出基线；真实层只记录、不伪造。</li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="callout warn" style="margin-top:14px">
+    <b>范围纪律：</b>v0.1.59 不接受“顺手加一个功能”。P0 不可减；P1 可顺延；任何新增需求先进 v0.1.60 候选池，除非它是本版验收阻断缺陷（如 A0）。
+  </div>
+</section>
+
+<section id="assumptions">
+  <h2><span class="no">1</span>默认假设与决策点</h2>
+  <p class="lede">按你的决定继续推进：以下作为 v0.1.59 的固定前提，不再作为待确认问题反复打断；只在触发决策点时复核。</p>
+
+  <h3>1.1 固定假设</h3>
+  <div class="scroll">
+  <table>
+    <thead><tr><th style="width:170px">输入</th><th style="min-width:360px">本版采用</th><th style="min-width:260px">对任务的含义</th></tr></thead>
+    <tbody>
+      <tr><td><b>数据外发</b></td><td>不默认外发工程文件、网格、结果；LLM 仅接收对话文本与用户显式附加的文本/图片；不接外部代理模型。</td><td>A2/A3 的提示词与日志片段必须脱敏；报告与诊断要能纯本地完成；不新增云服务依赖。</td></tr>
+      <tr><td><b>QFLUX 日志</b></td><td>无正式错误码；只使用现有 stdout/stderr、残差 DAT、<code>state.json</code>、任务日志与可见状态。</td><td>A2 以“模式库 + 规则 + 置信度”实现；不承诺 100% 根因定位；诊断结论必须给证据与“待确认”。</td></tr>
+      <tr><td><b>测试许可</b></td><td>CI 无 QFLUX 许可证；发布门禁只跑 mock/契约层；真实链路人工抽样。</td><td>A5 的真实层不纳入自动门禁；不对外宣称真实成功率；A1/A2 的样本以合成 + 历史日志为主。</td></tr>
+      <tr><td><b>边界命名</b></td><td>按新口径：仅保留入口/出口及其交界面，其余壁面统一 <code>Wall</code>；旧名只读兼容，不再用于新示例/模板。</td><td>A0 统一命名表并改示例；A1 预检增加“命名与交界面配对”检查项；QFLUX 回读验证。</td></tr>
+      <tr><td><b>基线</b></td><td>v0.1.58（review-v0158 / 771c36e）。本环境未找到 <code>b09d694</code>。</td><td>任务路径以 v0.1.58 分支为准；若 <code>b09d694</code> 另有增量，需复核 A0/A1 改动面。</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3>1.2 决策点</h3>
+  <div class="scroll">
+  <table>
+    <thead><tr><th style="width:58px">编号</th><th style="width:150px">时点</th><th style="min-width:260px">需要确认/验证什么</th><th style="min-width:280px">默认分支（继续推进）</th><th style="min-width:240px">若条件变化</th></tr></thead>
+    <tbody>
+      <tr><td><b>D-1</b></td><td>A2 编码前</td><td>能否提供 ≥10 份失败日志 + 3 个成功案例 + QFLUX 版本清单？</td><td>先用现有/合成样本；A2 以“诊断助手”交付，top-3 ≥70%，结论带置信度。</td><td>样本充足 → 规则更精确，top-3 目标可提高到 ≥80%；A7 规则库同步扩充。</td></tr>
+      <tr><td><b>D-2</b></td><td>A2/A3 提示词设计前</td><td>是否允许云端模型接收日志片段/附件？（政策变化才触发）</td><td>只发送脱敏后的文本片段；不发送工程、网格、结果文件。</td><td>允许 → 可增强摘要，但仍需脱敏、审计与外发记录；不允许 → 全本地。</td></tr>
+      <tr><td><b>D-3</b></td><td>A5 真实层前</td><td>是否有可用于回归的 QFLUX 测试许可证？</td><td>真实层人工抽样；自动门禁只用 12 个 mock/契约案例。</td><td>有许可 → 真实层可自动化并纳入门禁；仍需固定工况与版本。</td></tr>
+      <tr><td><b>V-1</b></td><td>A0 编码前</td><td>QFLUX 是否接受统一 <code>Wall</code>，并用区域/参考系配置区分旋转与静止壁面？</td><td>先按统一 <code>Wall</code> 实现；旋转参考系由显式配置设置，不靠逐面名称。</td><td>若必须独立交界面 → 命名表增加唯一例外并回读验证，但不恢复逐面壁面名。</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="scope">
+  <h2><span class="no">2</span>范围冻结</h2>
+  <div class="grid2">
+    <div class="card">
+      <h4>本版做（In Scope）</h4>
+      <ul>
+        <li>A0 命名表 + 随包风扇示例一致性修复。</li>
+        <li>A1 求解前预检：8 类规则、blocker/warning/info、豁免理由、阶段闸门。</li>
+        <li>A2 失败诊断：分类、根因候选、证据、最小修复建议、确认后重跑一次。</li>
+        <li>A3 证据报告：离线 HTML、曲线、验收证据、复现卡、限制声明。</li>
+        <li>A4 运行清单/复现卡：版本、哈希、环境、阶段状态、导出 JSON。</li>
+        <li>A5 Bench v0：24 案例（12 mock/契约 + 12 真实可选）、指标、门禁。</li>
+        <li>A6 网格质量面板、A7 错误知识库 v0（P1）。</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h4>本版不做（Out of Scope）</h4>
+      <ul>
+        <li>参数扫描、多方案对比、模板库（v0.1.60）。</li>
+        <li>审批策略 UI、审计导出、成本预算（v0.1.60）。</li>
+        <li>Reviewer、MCP Server、CLI、经验库 2.0、知识库 2.0（v0.1.61）。</li>
+        <li>云/HPC、代理模型、生成式几何、团队协作、语音、国际化（v0.2.0 或不做）。</li>
+        <li>任何 CAD/网格/CFD 算法实现；任何 QFLUX 安装包/许可证分发。</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="naming">
+  <h2><span class="no">3</span>验收输入：风扇示例与命名口径不一致</h2>
+  <p class="lede">这是一条验收阻断缺陷：示例仍要求逐面壁面名，用户照做会与新口径冲突。纳入 v0.1.59，作为 A0。</p>
+
+  <div class="callout danger">
+    <b>现象：</b>随包风扇示例仍以 <code>wall_blades</code>、<code>wall_ceiling</code>、<code>wall_hub</code> 等逐面/逐部件壁面名组织边界；新口径要求只保留入口/出口及其交界面，其余壁面统一 <code>Wall</code>。
+  </div>
+
+  <h3>3.1 已定位的不一致点</h3>
+  <div class="scroll">
+  <table>
+    <thead><tr><th style="min-width:300px">文件</th><th style="min-width:260px">现状</th><th style="min-width:260px">目标</th></tr></thead>
+    <tbody>
+      <tr><td><code>assets/skills/ceiling-fan-cfd/assets/qflux.setup.example.json</code></td><td><code>boundaries</code> 含 <code>wall_blades</code>、<code>wall_ceiling</code>、<code>wall_fan_fixed_1/2</code>、<code>wall_floor</code>、<code>wall_hub</code>、<code>wall_inner_screen</code>、<code>wall_outer_screen</code>、<code>if_rotor_*</code>；<code>rotating_wall_boundaries</code> 按名称列出。</td><td>改为命名表：<code>inlet</code>、<code>outlet</code>、<code>Wall</code>（多区时保留入口/出口交界面）；旋转参考系由显式区域/配置表达。</td></tr>
+      <tr><td><code>assets/skills/ceiling-fan-cfd/references/mesh.md</code></td><td>按区给出 <code>face_labels</code>，每个部件一个 <code>wall_*</code> 名称；要求逐面回填。</td><td>改为“入口/出口/交界面/Wall”的最小集合；不再要求逐部件壁面名。</td></tr>
+      <tr><td><code>assets/skills/ceiling-fan-cfd/references/domain.md</code></td><td>语义名包含 <code>wall_floor/ceiling/outer_screen/inner_screen/fan_fixed/blades/hub</code>、<code>if_rotor_stat/rot</code>。</td><td>与新命名表一致；保留几何/物理说明，但不再作为边界名。</td></tr>
+      <tr><td><code>assets/skills/ceiling-fan-cfd/scripts/gmsh_surfaces.py</code></td><td>校验名称必须以 <code>wall_</code>/<code>if_</code> 开头；未知面不自动归 wall。</td><td>接受新命名表；<code>Wall</code> 作为统一壁面；未知面必须显式归类或报错，不静默。</td></tr>
+      <tr><td><code>assets/skills/ceiling-fan-cfd/scripts/qflux_adapter.py</code></td><td>按 <code>wall_</code> 前缀设置 <code>CBCWall</code>；按 <code>rotating_wall_boundaries</code> 名称列表设置参考系。</td><td>按类型/命名表设置边界；旋转参考系由区域配置决定，不再依赖逐面名称。</td></tr>
+      <tr><td><code>assets/skills/freecad-gmsh-qflux/references/qflux-handoff.md</code></td><td>命名表列出 <code>wall_rotor</code>、<code>wall_stator</code>、<code>wall_duct_*</code>、<code>interface_*</code> 等多套名称。</td><td>统一为入口/出口/交界面/<code>Wall</code>；旧表作为“历史兼容”附录，不再作为新示例依据。</td></tr>
+      <tr><td><code>assets/skills/freecad-gmsh-qflux/references/fan-example.md</code></td><td>描述 12 个 CAD 边界面组，按部件命名。</td><td>更新为命名表对应的边界集合；说明多区/旋转域如何配置。</td></tr>
+      <tr><td>v0.1.58 <code>assets/skills/freecad-gmsh-qflux/scripts/fan_example/build_fan_cfd.py</code></td><td>按区域/接触关系分配 <code>inlet</code>、<code>outlet</code>、<code>interface_*</code>、<code>wall_duct_*</code>、<code>wall_rotor_*</code>、<code>wall_stator_*</code>，共多类壁面。</td><td>输出命名表允许的最小集合；壁面统一 <code>Wall</code>；必要的内部交界面作为唯一例外并验证。</td></tr>
+      <tr><td>v0.1.58 <code>export_fan_si.py</code> / <code>check_fan_mesh.py</code></td><td>按旧名称做映射与边界数量检查。</td><td>按命名表映射与检查；旧名兼容只读；报告中标注命名口径版本。</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3>3.2 A0 的边界与原则</h3>
+  <ul>
+    <li><b>只改编排层资产</b>：示例、模板、脚本、文档、检查逻辑；不改 QFLUX 求解器，不引入新算法。</li>
+    <li><b>新示例只用新表</b>：<code>inlet</code>、<code>outlet</code>、<code>interface_inlet_*</code>、<code>interface_outlet_*</code>、<code>Wall</code>；不再出现逐部件 <code>wall_*</code>。</li>
+    <li><b>旧案例只读兼容</b>：读取旧名时给出迁移提示，不静默改名；新模板不再生成旧名。</li>
+    <li><b>旋转/静止参考系</b>：用区域/配置显式表达；若 QFLUX 必须独立交界面，则作为命名表的唯一例外（V-1），不恢复逐面壁面名。</li>
+  </ul>
+
+  <div class="callout info">
+    <b>为什么放在 v0.1.59：</b>它是“预检”的判据来源。命名表不统一，A1 的边界检查就会自相矛盾；示例不统一，用户照做就会产生错误边界。修复成本低、阻断价值高。
+  </div>
+</section>
+
+<section id="tasks">
+  <h2><span class="no">4</span>任务单（WBS）</h2>
+  <p class="lede">一行一项可交付；主责为建议分工，可按团队实际调整。所有任务共用“不新增外发、不绕过路径校验、不静默改工程”三条底线。</p>
+
+  <div class="task">
+    <div class="thead"><span class="id">A0</span><span class="name">示例与边界命名表一致性修复</span><span class="tag fix">P0 修复</span><span class="owner">主责：代码编辑｜协作：产品、代码审核、测试</span></div>
+    <div class="tbody">
+      <p><b>输入：</b>新命名口径（仅入口/出口及其交界面，其余统一 <code>Wall</code>）；现有 ceiling-fan 与 freecad-gmsh-qflux 资产；QFLUX 边界类型回读结果。</p>
+      <p><b>输出/改动面：</b></p>
+      <ul>
+        <li>单一命名表（文档 + 可被脚本读取的常量/配置）。</li>
+        <li>更新 <code>ceiling-fan-cfd</code> 的 setup 示例、mesh/domain 文档、<code>gmsh_surfaces.py</code>、<code>qflux_adapter.py</code>。</li>
+        <li>更新 <code>freecad-gmsh-qflux</code> 的 <code>qflux-handoff.md</code>、<code>fan-example.md</code>，以及 v0.1.58 的 <code>fan_example</code> 构建/导出/检查脚本。</li>
+        <li>旧名兼容读取 + 迁移提示；新模板不再生成旧名。</li>
+      </ul>
+      <p><b>依赖：</b>V-1 验证（统一 <code>Wall</code> 与旋转参考系）；QFLUX <code>CBCWall</code>/<code>CBCInterfaceBoundary</code> 映射。</p>
+      <div class="dod"><b>完成定义（DoD）：</b>①新示例/模板/命名表正文不再出现 <code>wall_blades</code>、<code>wall_ceiling</code>、<code>wall_hub</code> 等逐面壁面名（历史兼容附录可保留，但须标注“旧名，仅只读兼容”）；②两套技能的命名表一致；③<code>qflux.setup.example.json</code> 的边界集合与示例脚本输出一致；④旧名读取兼容用例通过；⑤QFLUX 回读/契约验证边界类型与数量符合命名表；⑥CHANGELOG/README 记录迁移说明。</div>
+    </div>
+  </div>
+
+  <div class="task">
+    <div class="thead"><span class="id">A1</span><span class="name">求解前预检规则包 v1</span><span class="tag p0">P0</span><span class="owner">主责：代码编辑｜协作：产品、测试、代码审核</span></div>
+    <div class="tbody">
+      <p><b>输入：</b>A0 命名表；QFX 回读字段；网格回读指标；材料/单位规则；QFLUX 版本信息。</p>
+      <p><b>输出/改动面：</b>预检工具/引擎；8 类规则；blocker/warning/info；豁免理由记录；阶段闸门；证据路径；UI 检查卡。</p>
+      <p><b>8 类规则：</b>①单位/量纲；②边界类型与命名（含交界面配对）；③材料/物性；④初始场；⑤网格-物理匹配（y+、边界层、区域）；⑥质量/能量守恒与流量一致性；⑦求解器/模型选择（湍流、MRF、参考系）；⑧文件/路径/版本（QFX、memory、输入存在）。</p>
+      <p><b>依赖：</b>A0、QFLUX 回读、网格质量指标、UI/测试桩。</p>
+      <div class="dod"><b>验收：</b>8 类规则齐全；20 个已知缺陷样本召回 ≥80%、误报 ≤10%；存在 blocker 时不得进入 Solve；每条结论带证据路径；豁免必须填理由并写入案例记录（可追溯）；不自动修改工程。</div>
+    </div>
+  </div>
+
+  <div class="task">
+    <div class="thead"><span class="id">A2</span><span class="name">失败诊断 v1</span><span class="tag p0">P0</span><span class="owner">主责：代码编辑｜协作：产品、测试</span></div>
+    <div class="tbody">
+      <p><b>输入：</b>现有日志/残差/任务状态；失败样本库；A0 命名表；QFLUX 版本清单。</p>
+      <p><b>输出/改动面：</b>失败分类（输入/路径、许可/环境、MPI/并行、内存/资源、网格/区域、边界/命名、数值发散、求解器/版本、GUI/宿主、未知）；根因候选 top-3；证据片段；1–3 条最小修复建议；置信度；确认后重跑一次。</p>
+      <p><b>依赖：</b>D-1 样本；A1 预检结论；<code>qflux_job</code> 状态；诊断规则库。</p>
+      <div class="dod"><b>验收：</b>20 个历史失败样本 top-3 命中 ≥70%；建议可执行率 ≥60%；每条结论带日志/文件证据；不自动改工程、不宣称“已修复”；重跑最多一次且需用户确认；退出码 0 不得单独作为成功。</div>
+    </div>
+  </div>
+
+  <div class="task">
+    <div class="thead"><span class="id">A3</span><span class="name">证据报告 v1</span><span class="tag p0">P0</span><span class="owner">主责：代码编辑｜协作：产品、测试</span></div>
+    <div class="tbody">
+      <p><b>输入：</b>案例元数据、设置摘要、网格质量、残差/监控数据、验收证据、A4 复现卡、A1/A2 结论。</p>
+      <p><b>输出/改动面：</b>自包含 HTML（离线可开）：概览、工况、设置、网格质量、残差/监控 SVG 曲线、验收证据（SHA/末场/步数）、复现卡、预检/诊断结论、限制与“非工程验收”声明；可选 AI 摘要（默认关闭/明确标注）。</p>
+      <p><b>依赖：</b>A4；SVG 绘图；报告模板；不新增重型依赖。</p>
+      <div class="dod"><b>验收：</b>20 个案例生成成功率 100%；报告数值与源文件一致；无网络可打开；生成不触发求解、不写求解目录；AI 摘要不编造数字且标注为辅助；日志/路径脱敏。</div>
+    </div>
+  </div>
+
+  <div class="task">
+    <div class="thead"><span class="id">A4</span><span class="name">运行清单 / 复现卡</span><span class="tag p0">P0</span><span class="owner">主责：代码编辑｜协作：测试、产品</span></div>
+    <div class="tbody">
+      <p><b>输入：</b>现有案例状态/指纹/快照；环境探测；QFLUX/FreeCAD/Gmsh/Python 版本；MPI/核数/环境脚本。</p>
+      <p><b>输出/改动面：</b>清单字段：Agent 版本、QFLUX 版本、几何/网格/求解器版本、案例 ID、run ID、qfx/输入/网格哈希、核数/MPI、环境脚本哈希、阶段状态、时间、操作者（可选主机名）；导出 JSON 并嵌入报告。</p>
+      <p><b>依赖：</b>案例状态、哈希/快照、环境探测。</p>
+      <div class="dod"><b>验收：</b>同一案例重复生成，确定性字段哈希一致率 100%；不含 API Key/许可证/密码；能定位到具体输入与产物；旧案例缺字段时明确标注“未记录”，不猜测。</div>
+    </div>
+  </div>
+
+  <div class="task">
+    <div class="thead"><span class="id">A5</span><span class="name">Bench v0 与质量门禁</span><span class="tag p0">P0</span><span class="owner">主责：测试｜协作：代码编辑、产品</span></div>
+    <div class="tbody">
+      <p><b>输入：</b><code>validation/</code> 脚本；Mock LLM；合成契约案例；真实案例（可选/人工）；指标定义。</p>
+      <p><b>输出/改动面：</b>24 个案例（12 mock/契约 + 12 真实可选）；运行器；JSON + HTML 报告；指标：执行成功率、验收通过率、一次验收通过率、人工干预次数、token/耗时、失败分类；版本对比。</p>
+      <p><b>依赖：</b>A1–A4 的验收定义；D-3 许可（仅真实层）；隐藏留出集。</p>
+      <div class="dod"><b>验收：</b>一条命令跑完 mock/契约层；输出 JSON+HTML；连续两个版本可对比；真实层仅记录基线、不伪造成功率；隐藏案例不参与调参；CI 不依赖 QFLUX 许可证。</div>
+    </div>
+  </div>
+
+  <h3>P1（版本内尽量，可顺延）</h3>
+  <div class="scroll">
+  <table>
+    <thead><tr><th style="width:52px">ID</th><th style="min-width:150px">任务</th><th style="min-width:300px">范围</th><th style="min-width:300px">验收</th><th style="min-width:180px">依赖</th></tr></thead>
+    <tbody>
+      <tr><td>A6</td><td><b>网格质量面板</b></td><td>展示最小 SICN、节点/单元、维度、命名、长宽比/质量分布（可得时）；与预检 warning 联动；不加载三维场。</td><td>指标与网格独立回读一致；大网格不阻塞 UI；可跳转到证据文件。</td><td>A1、网格回读、UI。</td></tr>
+      <tr><td>A7</td><td><b>错误知识库 v0</b></td><td>从历史失败样本沉淀“现象—原因—修复”规则；支持导入/编辑；按版本/环境过滤；冲突有优先级。</td><td>≥15 条可复用规则；每条有样本来源；不覆盖用户自定义；诊断引用可追溯。</td><td>A2、失败样本、经验库。</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="order">
+  <h2><span class="no">5</span>依赖与执行顺序</h2>
+  <p class="lede">关键路径：A0 → A1 → A2 → A3 → A5；A4 与 A1 并行，但 A3 依赖 A4。</p>
+  <div class="flow">
+    <span class="box">A0 命名表/示例</span><span class="arrow">→</span>
+    <span class="box">A1 预检</span><span class="arrow">→</span>
+    <span class="box">A2 诊断</span><span class="arrow">→</span>
+    <span class="box">A3 报告</span><span class="arrow">→</span>
+    <span class="box">A5 Bench</span>
+  </div>
+  <div class="flow">
+    <span class="box">A4 复现卡</span><span class="arrow">→</span><span class="box">A3 报告</span>
+    <span class="small" style="margin-left:8px">（A4 可与 A1 并行启动）</span>
+  </div>
+  <div class="flow">
+    <span class="box">A1/A2 样本</span><span class="arrow">→</span><span class="box">A7 错误知识库</span>
+    <span class="small" style="margin-left:8px">（P1，可顺延）</span>
+  </div>
+
+  <h3>5.1 建议拆包顺序</h3>
+  <ol>
+    <li><b>包 1（阻断修复）：</b>A0 + V-1 验证；产物是命名表、示例更新、兼容测试。</li>
+    <li><b>包 2（判断基础）：</b>A4 + A1；先让“复现卡”和“预检”可用，形成证据底座。</li>
+    <li><b>包 3（失败闭环）：</b>A2 + A7；依赖 D-1 样本，先做规则/证据，再做建议。</li>
+    <li><b>包 4（交付）：</b>A3；依赖 A4、A1/A2 结论，完成离线报告。</li>
+    <li><b>包 5（度量）：</b>A5；把 A1–A4 的验收定义固化为 Bench。</li>
+  </ol>
+  <div class="callout"><b>并行建议：</b>A0 与 A4 可并行；A1 规则编写与 A4 字段设计可并行；A2 在 D-1 样本到位前先做分类树与证据提取，不阻塞。</div>
+</section>
+
+<section id="gate">
+  <h2><span class="no">6</span>验收与发布闸门</h2>
+
+  <h3>6.1 指标与阈值</h3>
+  <div class="scroll">
+  <table>
+    <thead><tr><th style="min-width:160px">指标</th><th style="min-width:280px">定义</th><th style="min-width:220px">v0.1.59 阈值</th><th style="min-width:150px">来源</th></tr></thead>
+    <tbody>
+      <tr><td>预检召回</td><td>已知缺陷样本被 blocker/warning 命中的比例。</td><td>≥80%</td><td>A1 标注样本 / 合成样本</td></tr>
+      <tr><td>预检误报</td><td>正常样本被误报为 blocker/warning 的比例。</td><td>≤10%</td><td>A1 标注样本</td></tr>
+      <tr><td>诊断 top-3</td><td>人工标注根因出现在前 3 条候选的比例。</td><td>≥70%（D-1 样本不足时同样按此执行，并标“beta”）</td><td>A2 失败样本</td></tr>
+      <tr><td>建议可执行率</td><td>修复建议被工程师判定“可照做”的比例。</td><td>≥60%</td><td>A2 人工评审</td></tr>
+      <tr><td>报告生成成功率</td><td>20 个案例中成功生成离线报告的比例。</td><td>100%</td><td>A3</td></tr>
+      <tr><td>报告数值一致</td><td>报告中的关键数值与源文件/回读一致。</td><td>100%</td><td>A3 抽样核对</td></tr>
+      <tr><td>复现一致率</td><td>同一案例重复生成清单，确定性字段哈希一致。</td><td>100%</td><td>A4</td></tr>
+      <tr><td>Bench 可运行</td><td>一条命令跑完 mock/契约层并产出 JSON+HTML。</td><td>是</td><td>A5</td></tr>
+      <tr><td>回归</td><td>既有测试 + 新增测试。</td><td>0 failed；3 ignored 维持既有显式用例</td><td><code>cargo test</code></td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3>6.2 发布闸门</h3>
+  <div class="grid2">
+    <div class="card">
+      <h4>必须满足</h4>
+      <ul>
+        <li>A0–A5 全部 DoD 通过；A6/A7 完成或记录顺延。</li>
+        <li>风扇示例边界集合与命名表一致；旧名兼容用例通过。</li>
+        <li>Bench v0 可一键跑，产出基线。</li>
+        <li>报告离线可开，数值一致，不含敏感信息。</li>
+        <li>不新增工程/网格/结果外发；日志片段脱敏。</li>
+        <li>README/CHANGELOG/版本号/工具数一致。</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h4>工程师体验检查</h4>
+      <ul>
+        <li>预检/诊断结论能一键跳到证据文件。</li>
+        <li>所有 blocker 可豁免，但必须填理由并留痕。</li>
+        <li>诊断不自动改工程；重跑需确认且最多一次。</li>
+        <li>报告与复现卡能直接用于评审/交接。</li>
+        <li>大日志/大网格不阻塞 UI，有进度与取消。</li>
+        <li>新增控件挂测试桩语义 ID。</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="risk">
+  <h2><span class="no">7</span>风险与应对</h2>
+  <div class="scroll">
+  <table>
+    <thead><tr><th style="width:44px">#</th><th style="min-width:160px">风险</th><th style="width:64px">概率</th><th style="width:64px">影响</th><th style="min-width:360px">应对</th></tr></thead>
+    <tbody>
+      <tr><td>R1</td><td><b>命名口径改动破坏旧示例/旧案例</b></td><td>中</td><td>高</td><td>旧名只读兼容 + 迁移提示；新模板只用新表；增加兼容测试；A0 与 A1 同步。</td></tr>
+      <tr><td>R2</td><td><b>统一 <code>Wall</code> 与旋转参考系冲突</b></td><td>中</td><td>高</td><td>V-1 先用回读验证；参考系由区域/配置表达；必要时命名表加唯一例外，不恢复逐面壁面名。</td></tr>
+      <tr><td>R3</td><td><b>无正式错误码导致诊断命中率不足</b></td><td>高</td><td>中</td><td>按 D-1 默认分支：模式库 + 证据 + 置信度；先交付“诊断助手”，不承诺全自动根因。</td></tr>
+      <tr><td>R4</td><td><b>无 CI 许可证，真实 Bench 不可自动回归</b></td><td>高</td><td>中</td><td>门禁只用 mock/契约层；真实层人工抽样；报告明确分层，不宣称真实成功率。</td></tr>
+      <tr><td>R5</td><td><b>预检误报导致用户绕过</b></td><td>中</td><td>高</td><td>三级结论；豁免理由；规则版本化；用标注样本回归误报率；不把 warning 当 blocker。</td></tr>
+      <tr><td>R6</td><td><b>报告数值与源文件不一致</b></td><td>中</td><td>高</td><td>单一数据源；生成前快照；抽样核对；数值单元格带来源；不手写数字。</td></tr>
+      <tr><td>R7</td><td><b>范围蔓延</b></td><td>高</td><td>高</td><td>本版冻结；新需求进 v0.1.60 候选池；P0 不可减；P1 可顺延但需记录。</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="change">
+  <h2><span class="no">8</span>变更控制</h2>
+  <ul>
+    <li><b>范围冻结：</b>v0.1.59 只接受 A0–A7；新增需求默认进入 v0.1.60 候选池。</li>
+    <li><b>例外条件：</b>仅当缺陷会阻断 A0–A5 验收时，才可作为 P0 修复纳入；需记录“为什么不能顺延”。</li>
+    <li><b>P1 顺延：</b>A6/A7 未完成时，在 CHANGELOG 与版本记录中写明原因、当前状态、目标版本。</li>
+    <li><b>假设变更：</b>D-1/D-2/D-3/V-1 任一触发条件变化，先更新本任务单的对应验收阈值，再改代码。</li>
+    <li><b>验收口径：</b>测试工程师按第 6 节指标验收；代码审核按 A0–A5 的 DoD 与安全底线复核；产品负责范围与文案。</li>
+  </ul>
+</section>
+
+<section id="appendix">
+  <h2><span class="no">9</span>附录：边界命名表（v0.1.59 定稿）</h2>
+  <p class="lede">用于 A0 示例更新与 A1 预检规则；新示例/模板只允许下列名称。</p>
+  <div class="scroll">
+  <table>
+    <thead><tr><th style="width:180px">类别</th><th style="min-width:240px">名称</th><th style="min-width:360px">说明</th></tr></thead>
+    <tbody>
+      <tr><td>入口</td><td><code>inlet</code></td><td>计算域入口；单区直接使用。</td></tr>
+      <tr><td>出口</td><td><code>outlet</code></td><td>计算域出口；单区直接使用。</td></tr>
+      <tr><td>入口交界面</td><td><code>interface_inlet_stationary</code><br><code>interface_inlet_rotating</code></td><td>多区（静止/旋转）需要配对时保留；两侧独立命名。</td></tr>
+      <tr><td>出口交界面</td><td><code>interface_outlet_stationary</code><br><code>interface_outlet_rotating</code></td><td>同上；仅用于进出口交界面。</td></tr>
+      <tr><td>壁面</td><td><code>Wall</code></td><td>除入口/出口/进出口交界面外的所有壁面统一使用；不再按部件/逐面命名。</td></tr>
+      <tr><td>内部旋转/静止交界面（待验证例外）</td><td><code>interface_rotor_stator</code>（或既有 <code>if_rotor_*</code> 兼容名）</td><td><b>不默认启用。</b>仅当 QFLUX 要求内部交界面独立配对时，经 V-1 回读验证后作为唯一例外；不得借此恢复逐面壁面名。</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <div class="callout warn" style="margin-top:14px">
+    <b>兼容策略：</b>旧案例中的 <code>wall_blades</code>、<code>wall_ceiling</code>、<code>wall_hub</code> 等名称<b>只读兼容</b>：读取时给出迁移提示，不静默改写；新建示例/模板/报告一律使用上表。<b>默认统一使用 <code>Wall</code>；内部旋转/静止交界面的例外未经 V-1 验证前不启用。</b>报告与复现卡需记录命名口径版本，便于评审追溯。
+  </div>
+</section>
+
+<footer>
+  <p>本任务单用于 v0.1.59 范围冻结与验收，不构成工期承诺。<br>基线：CFD-AGENT v0.1.58（review-v0158 / 771c36e）｜定稿：2026-12-16</p>
+</footer>
+</main>
+</div>
+</body>
+</html>
