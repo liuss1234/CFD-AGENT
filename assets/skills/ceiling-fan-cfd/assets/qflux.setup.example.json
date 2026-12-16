@@ -1,8 +1,8 @@
 {
   "status": "setup_only",
   "naming_version": "v0.1.59",
-  "model": "example_fan",
-  "rpm": 180.0,
+  "model": "example_duct_static",
+  "rpm": 0.0,
   "mesh": {
     "id": "example_mesh",
     "version": "R01",
@@ -10,12 +10,10 @@
     "sha256": "replace-with-verified-mesh-sha256",
     "cells": 0,
     "zone_cells": {
-      "fluid_stationary": 0,
-      "fluid_rotating": 0
+      "fluid_stationary": 0
     },
     "zone_names_cells": {
-      "fluid_stationary_surfaces_m": 0,
-      "fluid_rotating_surfaces_m": 0
+      "fluid_stationary_surfaces_m": 0
     }
   },
   "files": {
@@ -24,10 +22,10 @@
   "qflux_run": "/absolute/new/result",
   "names": {
     "QFlux": "example_fan_R01",
-    "rotor": "rotor_180rpm"
+    "rotor": "rotor_static"
   },
   "physics": {
-    "omega_rad_s": -18.84955592153876,
+    "omega_rad_s": 0.0,
     "axis_origin_m": [
       0.0,
       0.0,
@@ -46,9 +44,6 @@
   "boundary_zones": {
     "fluid_stationary": [
       "Wall"
-    ],
-    "fluid_rotating": [
-      "Wall"
     ]
   },
   "reference_frames": [
@@ -58,13 +53,6 @@
         "Wall"
       ],
       "frame": 0
-    },
-    {
-      "zone": "fluid_rotating",
-      "boundaries": [
-        "Wall"
-      ],
-      "frame": 1
     }
   ],
   "exceptions": {
@@ -139,5 +127,6 @@
     },
     "USlip": 0.01,
     "UDS": {}
-  }
+  },
+  "note": "默认可跑示例为单区静态契约；双区旋转参考系见 qflux.setup.mrf.example.json（V-1 待裁定，不参与默认 self-test/bench）。"
 }
