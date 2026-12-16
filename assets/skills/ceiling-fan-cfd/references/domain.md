@@ -14,6 +14,6 @@
 
 总空气A=房间−屏−固定件−转动产品；旋转空气Ar=A∩包络E，静止空气As=A−E。检查两域交叠为0、并集覆盖A、均正体积/封闭/深度有效。E包住完整扫掠体并留裕量；位于E内不等于固定吊杆也要旋转。
 
-按邻接和实际外面恢复名称，不沿用布尔前face tag。语义为fluid_stationary/fluid_rotating、wall_floor/ceiling/outer_screen/inner_screen/fan_fixed/blades/hub、if_rotor_stat/rot。导出带后缀固定件仍保持静止。接口面积/位置应对应，非共形两侧面数可不同，实际配对才能求解。
+按邻接和实际外面恢复名称，不沿用布尔前face tag。区名为 fluid_stationary/fluid_rotating；边界面按 [命名表](boundary-names.json)：静止区所有壁面统一为 `Wall`、旋转区所有壁面统一为 `Wall_rotating`——这是按参考系统一的壁面名，不是逐部件名（天花板、地面、内外屏、固定件同属 `Wall`，叶片与轮毂同属 `Wall_rotating`）；内部旋转/静止交界面两侧为 `interface_rotor_stator_stationary`/`interface_rotor_stator_rotating`，是命名表唯一例外之一，须标注「V-1 待真机验证」、真机回读后才启用。导出带后缀固定件仍保持静止。接口面积/位置应对应，非共形两侧面数可不同，实际配对才能求解。
 
 已指定“离地1m、直径比风扇大0.8m”时：中心(0,0,1m)，Φ=D_swept+0.8m，法向−Z。不要与旧工况“扇下1.5D、Φ2D”混用。净通量∫U·n dA、仅向下分量、速度模积分和测点加权法要分清。m³/s转m³/min乘60；导出圆面积核对πr²，场重构与原生监测的差值另列。

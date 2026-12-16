@@ -18,14 +18,14 @@ REGION_NAMES = {
 }
 BOUNDARY_NAMES = {
     "inlet": "inlet", "outlet": "outlet",
-    "wall_rotor_rotating": "wall_rotor",
-    "wall_stator_rotating": "wall_stator_rotating",
-    "wall_stator_stationary_outlet": "wall_stator",
-    "wall_duct_stationary_inlet": "wall_duct_upstream",
-    "wall_duct_rotating": "wall_duct_rotating",
-    "wall_duct_stationary_outlet": "wall_duct_downstream",
+    "Wall": "Wall", "Wall_rotating": "Wall_rotating",
     "interface_inlet": "interface_inlet",
     "interface_outlet": "interface_outlet",
+}
+# CGNS 边界类型码：9 入口、13 出口、20 壁面、1 交界面；接口与壁面的 *_stationary/_rotating 后缀在查询前去掉了。
+BOUNDARY_TYPE_CODES = {
+    "inlet": 9, "outlet": 13, "Wall": 20, "Wall_rotating": 20,
+    "interface_inlet": 1, "interface_outlet": 1,
 }
 
 import datetime
@@ -39,6 +39,17 @@ sys.path.insert(0, str(EXCHANGE_DIRECTORY))
 import gmsh
 import h5py
 import numpy as np
+
+
+def boundary_type(name):
+    """按去掉参考系后缀的基名查 CGNS 边界类型码；未知名称直接报错，不静默降级。"""
+    for suffix in ("_stationary", "_rotating"):
+        if name.endswith(suffix):
+            name = name[:-len(suffix)]
+            break
+    if name not in BOUNDARY_TYPE_CODES:
+        raise KeyError("未登记的边界名称：" + name)
+    return BOUNDARY_TYPE_CODES[name]
 
 
 def row_keys(values):
@@ -73,6 +84,7 @@ def source_data(manifest):
             arrays.append(connections[0].reshape(-1,3).astype(np.uint32))
         patches[old_name] = np.concatenate(arrays)
     zones = {}
+    assigned = {}
     for old_region, entity in manifest["regions"].items():
         types, _, connections = gmsh.model.mesh.getElements(3,entity)
         if list(types) != [4]:
@@ -84,18 +96,25 @@ def source_data(manifest):
         boundary_keys, boundary_faces = outward_boundary(tets)
         zone_patches = {}
         for old_name, triangles in patches.items():
-            adjacent = next(m["adjacent_regions"] for m in manifest["surface_matching"] if m["patch"] == old_name)
+            # 同名壁面组（Wall）跨多个网格区：区域归属取该组的全部相邻区，三角形按区筛选。
+            adjacent = {region for m in manifest["surface_matching"] if m["patch"] == old_name
+                        for region in m["adjacent_regions"]}
             if old_region not in adjacent:
                 continue
             target = BOUNDARY_NAMES[old_name]
             if old_name.startswith("interface_"):
                 target += "_rotating" if old_region == "fluid_rotating" else "_stationary"
-            index = np.searchsorted(boundary_keys,row_keys(np.sort(triangles,axis=1)))
-            if np.any(index >= len(boundary_keys)) or not np.array_equal(boundary_keys[index],row_keys(np.sort(triangles,axis=1))):
+            sorted_faces = np.sort(triangles,axis=1)
+            keys = row_keys(sorted_faces)
+            index = np.minimum(np.searchsorted(boundary_keys,keys), len(boundary_keys)-1)
+            present = np.all(boundary_keys.view(np.uint32).reshape(-1,3)[index] == sorted_faces, axis=1)
+            if not np.any(present):
                 raise RuntimeError(f"面 {target} 不在区域 {old_region} 的边界")
+            picked = index[present]
+            assigned[old_name] = assigned.get(old_name,0) + int(np.count_nonzero(present))
             zone_patches[target] = {
-                "local_faces":local[boundary_faces[index]],
-                "global_faces":boundary_faces[index], "source_patch":old_name,
+                "local_faces":local[boundary_faces[picked]],
+                "global_faces":boundary_faces[picked], "source_patch":old_name,
             }
         if sum(len(p["local_faces"]) for p in zone_patches.values()) != len(boundary_keys):
             raise RuntimeError(f"区域 {old_region} 有未命名边界面")
@@ -103,6 +122,11 @@ def source_data(manifest):
             "global_nodes":global_nodes, "local_map":local, "coords":coords[global_nodes],
             "tets":local[tets], "global_tets":tets, "patches":zone_patches,
         }
+    for old_name, triangles in patches.items():
+        # 接口面在两侧区各出现一次，其余面只属于一个区；计数不符说明有三角形没落到任何区。
+        expected = len(triangles) * (2 if old_name.startswith("interface_") else 1)
+        if assigned.get(old_name,0) != expected:
+            raise RuntimeError(f"面 {old_name} 的三角形未在所有相关区域被识别为边界")
     return zones, tags, coords
 
 
@@ -167,7 +191,7 @@ def write_cgns(path, zones):
                      faces.ctypes.data_as(p_size),ct.byref(section))
                 face_range = np.array([offset+1,offset+len(faces)],dtype=np.int64)
                 bc = integer()
-                bc_type = 9 if patch_name == "inlet" else 13 if patch_name == "outlet" else 20 if patch_name.startswith("wall_") else 1
+                bc_type = boundary_type(patch_name)
                 call("cg_boco_write",fn,base,zone,patch_name.encode(),bc_type,4,2,face_range.ctypes.data_as(p_size),ct.byref(bc))
                 call("cg_boco_gridlocation_write",fn,base,zone,bc,4)
                 offset += len(faces)
@@ -258,8 +282,10 @@ def main():
                   "regions":checks,"zone_count":len(checks),"boundary_side_count":sum(len(z["boundaries"]) for z in checks.values()),
                   "global_unique_nodes":len(tags),"tetrahedra":reimport_count,
                   "region_name_map":REGION_NAMES,"boundary_name_map":BOUNDARY_NAMES,
+                  "naming_version":"v0.1.59",
+                  "boundary_type_codes":BOUNDARY_TYPE_CODES,
                   "rotation":{"axis":[0,0,1],"origin_m":[0,0,0],"rpm":None},
-                  "stationary_walls_inside_rotating_zone":["wall_duct_rotating","wall_stator_rotating"]}
+                  "walls_in_rotating_zone":{"absolute_stationary":["Wall"],"rotating_frame":["Wall_rotating"]}}
         (directory/"si_export_check.json").write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
         (WORK_DIRECTORY/"latest_qflux_si.json").write_text(json.dumps({"output_directory":str(directory)},indent=2),encoding="utf-8")
         print(json.dumps({"output_directory":str(directory),"zones":report["zone_count"],"boundary_sides":report["boundary_side_count"],"tetrahedra":reimport_count,"units":"m"},ensure_ascii=False),flush=True)

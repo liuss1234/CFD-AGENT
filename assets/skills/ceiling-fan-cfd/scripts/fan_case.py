@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath
 # 所有默认路径相对技能目录；业务参数来自case.json，不内置用户机器路径。
 SKILL = Path(__file__).resolve().parents[1]
 CONFIG_REL = Path('03日志脚本/03工况配置/case.json')
+NAMES_REL = Path('references/boundary-names.json')
 TOP_DIRS = ('01模型文件', '02工程及计算结果文件', '03日志脚本')
 BLOCKED_SUFFIXES = {'.exe', '.dll', '.key', '.pem', '.pfx', '.lic', '.pyc'}
 BLOCKED_NAMES = {'environment.json', '.env', 'id_rsa', 'id_ed25519', 'credentials', '.git-credentials'}
@@ -37,6 +38,56 @@ def digest(path):
         for block in iter(lambda: stream.read(4*1024*1024), b''):
             value.update(block)
     return value.hexdigest()
+
+
+def boundary_table():
+    """读取技能内边界面命名表；脚本、文档与检查共用这一份。"""
+    return read_json(SKILL/NAMES_REL)
+
+
+def boundary_target(name, table=None):
+    """解析单个名称：新名原样返回，旧名给出迁移目标，歧义或未知名给出原因。"""
+    table = table or boundary_table();legacy = table['legacy']
+    if any(spec['name'] == name for spec in table['names']):return name, ''
+    if name in legacy['ambiguous']:
+        return None, name+' 分不清静止/旋转两侧，请改用 interface_*_stationary/rotating'
+    if name in legacy['exact']:
+        return legacy['exact'][name], name+' 是旧名，仅只读兼容；新模板请写 '+legacy['exact'][name]
+    for rule in legacy['prefix']:
+        if name.startswith(rule['prefix']):
+            return rule['target'], rule['note']+'（'+name+' → '+rule['target']+'）'
+    return None, name+' 不在命名表内：只允许 inlet、outlet、interface_*_stationary/rotating、Wall、Wall_rotating'
+
+
+def canonical_boundary(name, table=None):
+    """转为命名表名称；旧名在stderr提示迁移，未知或歧义名报错而不静默归到Wall。"""
+    target, hint = boundary_target(name, table)
+    if target is None:raise ValueError(hint)
+    if hint:print('MIGRATION: '+hint, file=sys.stderr, flush=True)
+    return target
+
+
+def boundary_kind(name, table=None):
+    """名称类别wall/inlet/outlet/interface；未知名返回None。"""
+    spec = next((s for s in (table or boundary_table())['names'] if s['name'] == name), None)
+    return None if spec is None else spec['kind']
+
+
+def boundary_frame(name, table=None):
+    """名称声明的参考系；未知名返回None。"""
+    spec = next((s for s in (table or boundary_table())['names'] if s['name'] == name), None)
+    return None if spec is None else spec['reference_frame']
+
+
+def wall_boundaries(table=None):
+    """壁面名：按参考系统一，不按部件。"""
+    return [s['name'] for s in (table or boundary_table())['names'] if s['kind'] == 'wall']
+
+
+def boundary_pairs(table=None):
+    """交界面配对：静止侧、旋转侧、是否为命名表例外。"""
+    return [(s['name'], s['pair'], 'exception' in s) for s in (table or boundary_table())['names']
+            if s['kind'] == 'interface' and s.get('role') == 'stationary']
 
 
 def positive(value, name):
