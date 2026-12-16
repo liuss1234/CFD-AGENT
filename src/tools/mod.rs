@@ -486,7 +486,11 @@ fn dispatch(config: &crate::workflow_config::WorkflowConfig, name: &str, raw_arg
                 && crate::diagnosis::looks_runtime(&content)
             {
                 let root = common::paths::case_root(ctx);
-                if let Some((_, text)) = crate::diagnosis::from_failure(&root, name, &ctx.wf.tail(120)) {
+                // 以真实操作阶段落盘（solve/partition/validate 等），不能一律记成工具名。
+                let stage = crate::diagnosis::stage_key(
+                    args["stage"].as_str().filter(|value| !value.is_empty()).unwrap_or(name),
+                );
+                if let Some((_, text)) = crate::diagnosis::from_failure(&root, &stage, &ctx.wf.tail(120)) {
                     content.push_str("\n\n");
                     content.push_str(&text);
                 }
