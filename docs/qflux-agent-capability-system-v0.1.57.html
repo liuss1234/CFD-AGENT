@@ -1,0 +1,334 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QFLUX Agent 产品能力体系（v0.1.57）</title>
+<style>
+:root{
+  --ink:#0f172a;--muted:#475569;--faint:#64748b;--line:#dbe3ee;--bg:#f5f8fc;
+  --card:#fff;--blue:#0369a1;--teal:#0f766e;--amber:#b45309;--red:#b91c1c;--purple:#6d28d9;
+  --shadow:0 12px 32px rgba(15,23,42,.07);
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:"Microsoft YaHei","PingFang SC","Noto Sans SC","Segoe UI",sans-serif;font-size:14.5px;line-height:1.72}
+a{color:var(--blue);text-decoration:none;border-bottom:1px solid rgba(3,105,161,.25)}
+a:hover{border-bottom-color:var(--blue)}
+code{font-family:"Cascadia Mono",Consolas,monospace;font-size:.9em;background:#eef3f9;border:1px solid #e2e8f0;border-radius:5px;padding:1px 5px}
+.hero{padding:46px 28px 34px;color:#eaf3ff;background:radial-gradient(900px 300px at 12% -10%,rgba(56,189,248,.26),transparent 65%),radial-gradient(760px 280px at 92% 0%,rgba(251,191,36,.13),transparent 62%),linear-gradient(135deg,#0b1220 0%,#101d32 60%,#0e2a2e 100%)}
+.hero-inner{max-width:1240px;margin:0 auto}
+.eyebrow{font-size:11.5px;letter-spacing:.18em;text-transform:uppercase;color:#7dd3fc;font-weight:700}
+h1{font-size:34px;line-height:1.25;margin:12px 0 10px;letter-spacing:-.01em}
+.lede{max-width:960px;color:#bed2e8;margin:0 0 18px}
+.lede b{color:#fff}
+.meta{display:flex;flex-wrap:wrap;gap:8px 20px;color:#9fb6d1;font-size:12.5px}
+.meta b{color:#e2eefc}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin-top:24px;max-width:1050px}
+.kpi{background:rgba(255,255,255,.07);border:1px solid rgba(148,163,184,.22);border-radius:12px;padding:12px 14px}
+.kpi strong{display:block;font-size:24px;color:#fff;line-height:1.2}
+.kpi span{font-size:11.5px;color:#9fb6d1}
+nav.toc{position:sticky;top:0;z-index:20;background:rgba(245,248,252,.94);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+nav.toc .inner{max-width:1240px;margin:0 auto;padding:10px 20px;display:flex;gap:8px;flex-wrap:wrap}
+nav.toc a{font-size:12.5px;color:#334155;border:1px solid var(--line);background:#fff;border-radius:999px;padding:4px 12px}
+nav.toc a:hover{border-color:#93c5fd;color:var(--blue)}
+main{max-width:1240px;margin:0 auto;padding:26px 20px 60px}
+section{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:26px 28px;margin:20px 0;box-shadow:var(--shadow)}
+#map{width:calc(100vw - 24px);max-width:none;margin-left:calc(50% - 50vw + 12px);margin-right:calc(50% - 50vw + 12px)}
+h2{font-size:24px;margin:0 0 6px;letter-spacing:-.01em}
+h2 .num{color:var(--blue);font-weight:800;margin-right:8px}
+h3{font-size:17px;margin:0}
+p{margin:8px 0}
+.sub{color:var(--muted);font-size:13px;margin:0 0 14px}
+.callout{border:1px solid #bfdbfe;background:#eff6ff;border-radius:12px;padding:14px 16px;margin:14px 0;color:#1e3a5f}
+.callout.warn{border-color:#fde68a;background:#fffbeb;color:#78350f}
+.callout.ok{border-color:#a7f3d0;background:#ecfdf5;color:#065f46}
+.callout b{font-weight:700}
+.diagram-wrap{overflow:auto;border:1px solid var(--line);border-radius:14px;background:#fbfdff;padding:10px;margin:14px 0}
+.diagram-wrap svg{display:block;min-width:1100px;width:100%;height:auto}
+.legend{display:flex;flex-wrap:wrap;gap:10px 20px;font-size:12.5px;color:var(--muted);margin-top:10px}
+.legend .sw{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px;border:1px solid #cbd5e1}
+.bars{margin:12px 0 4px}
+.bar{display:grid;grid-template-columns:88px 1fr 86px;gap:10px;align-items:center;margin:7px 0;font-size:12.5px}
+.bar .track{height:9px;background:#edf2f7;border-radius:999px;overflow:hidden}
+.bar .fill{height:100%;border-radius:999px}
+.bar .num{color:var(--faint);text-align:right;font-size:11.5px}
+.domain{border:1px solid var(--line);border-left:5px solid var(--acc);border-radius:14px;padding:18px 20px;margin:14px 0;background:linear-gradient(180deg,#fff, #fcfdff)}
+.domain header{display:flex;gap:14px;align-items:flex-start}
+.dnum{width:42px;height:42px;border-radius:10px;background:var(--acc);color:#fff;font-weight:800;display:flex;align-items:center;justify-content:center;font-size:15px;flex:none}
+.dhead h3{display:flex;align-items:baseline;gap:9px}
+.dhead h3 span{font-size:10.5px;letter-spacing:.12em;color:var(--acc);opacity:.65}
+.dq{color:var(--faint);font-size:12.5px;margin:2px 0 0}
+.dcount{margin-left:auto;font-size:11.5px;color:var(--faint);white-space:nowrap;padding-top:5px}
+.dvalue{margin:12px 0 4px;color:#1e3a5f;font-size:13.5px}
+table{width:100%;border-collapse:separate;border-spacing:0;margin:8px 0;font-size:13px}
+th,td{padding:9px 10px;border-bottom:1px solid #e6edf6;vertical-align:top;text-align:left}
+th{background:#f4f8fd;color:#1e3a5f;font-size:11.5px;letter-spacing:.03em}
+tbody tr:nth-child(even) td{background:#fbfdff}
+tbody tr:hover td{background:#f5faff}
+.caps td:first-child{width:220px}
+.caps td:last-child{width:190px}
+.capcode{display:inline-block;min-width:34px;text-align:center;color:#fff;border-radius:6px;padding:1px 7px;font-size:10.5px;font-weight:700;margin-right:7px}
+.form{display:inline-block;margin-top:4px;font-size:10.5px;color:#64748b;background:#f1f5f9;border:1px solid #e2e8f0;border-radius:999px;padding:0 7px}
+.fcell{line-height:2}
+.fchip{display:inline-block;font-family:"Cascadia Mono",Consolas,monospace;font-size:10.5px;font-weight:700;color:#0b5f8a;background:#e8f4fd;border:1px solid #bfe0f5;border-radius:5px;padding:1px 5px;margin:0 4px 3px 0}
+.fchip.sm{font-size:10px}
+.judge{margin:10px 0 0;padding:10px 12px;background:var(--soft);border-radius:9px;color:#334155;font-size:12.5px}
+.judge b{color:var(--acc)}
+.journey td.step{width:44px;font-weight:800;color:var(--blue)}
+.journey td.capsline{font-family:"Cascadia Mono",Consolas,monospace;font-size:11.5px;color:#0b5f8a}
+.mapping td.fid{font-family:"Cascadia Mono",Consolas,monospace;font-weight:700;color:#0b5f8a;white-space:nowrap;width:52px}
+.mapping td:nth-child(2){width:230px}
+.mapping td:nth-child(3){width:110px}
+.mapping td:nth-child(4){width:200px}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:7px;vertical-align:1px}
+.principle{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;margin:12px 0}
+.pcard{border:1px solid var(--line);border-radius:12px;padding:14px 16px;background:#fbfdff}
+.pcard h4{margin:0 0 6px;font-size:14px}
+.pcard p{margin:4px 0;color:var(--muted);font-size:13px}
+ul.clean{margin:8px 0;padding-left:22px}
+ul.clean li{margin:5px 0}
+.tag{display:inline-block;font-size:11px;font-weight:700;border-radius:999px;padding:1px 8px;margin-right:6px;border:1px solid}
+.tag.conf{color:#065f46;background:#ecfdf5;border-color:#a7f3d0}
+.tag.todo{color:#92400e;background:#fffbeb;border-color:#fde68a}
+.tag.no{color:#991b1b;background:#fef2f2;border-color:#fecaca}
+footer{max-width:1240px;margin:0 auto 40px;padding:0 20px;color:var(--faint);font-size:12px}
+@media (max-width:900px){h1{font-size:26px}section{padding:20px}.dcount{display:none}.caps td:first-child{width:150px}.caps td:last-child{width:130px}}
+@media print{body{background:#fff}nav.toc{display:none}section{box-shadow:none;break-inside:avoid}.hero{background:#0b1220!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+</style>
+</head>
+<body>
+<header class="hero">
+  <div class="hero-inner">
+    <div class="eyebrow">CFD-AGENT · QFLUX Agent · 产品能力体系</div>
+    <h1>从 57 项功能，到 7 大能力域</h1>
+    <p class="lede">
+      这份材料不再按代码模块罗列，而是按<b>用户价值</b>和<b>使用场景</b>重新归并：
+      用户不需要知道 <code>tools/mod.rs</code> 或 <code>workflow_config</code>，
+      只需要知道——<b>能不能马上跑、能不能把任务跑完、结果凭什么可信、下次能不能更快。</b>
+      每项能力保留与 F01–F57 的追溯关系，便于回到源码级明细核对。
+    </p>
+    <div class="meta">
+      <span>源码基准：<b>v0.1.57</b></span>
+      <span>能力域：<b>7 个</b></span>
+      <span>能力项：<b>24 个</b></span>
+      <span>原功能：<b>57 项</b></span>
+      <span>使用阶段：<b>6 段</b></span>
+    </div>
+    <div class="kpis">
+      <div class="kpi"><strong>7</strong><span>用户价值能力域</span></div>
+      <div class="kpi"><strong>24</strong><span>可理解的能力项</span></div>
+      <div class="kpi"><strong>57</strong><span>F01–F57 全量映射</span></div>
+      <div class="kpi"><strong>6</strong><span>准备到治理的使用阶段</span></div>
+      <div class="kpi"><strong>100%</strong><span>功能有归属、可追溯</span></div>
+    </div>
+  </div>
+</header>
+
+<nav class="toc"><div class="inner">
+  <a href="#map">一页看懂</a>
+  <a href="#domains">能力域详解</a>
+  <a href="#journey">用户旅程</a>
+  <a href="#mapping">F01–F57 映射</a>
+  <a href="#judgement">产品判断</a>
+  <a href="qflux-agent-architecture-v0.1.57.html">源码级明细</a>
+</div></nav>
+
+<main>
+<section id="map">
+  <h2><span class="num">1</span>一页看懂：七域能力地图</h2>
+  <p class="sub">上方五段是用户完成任务的主链路，下方两域是贯穿全链路的支撑能力；每个能力项后列出对应的原功能编号。</p>
+  <div class="diagram-wrap"><svg viewBox="0 0 1680 840" role="img" aria-label="QFLUX Agent 产品能力体系图" xmlns="http://www.w3.org/2000/svg"><defs>
+      <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z" fill="#94a3b8"/>
+      </marker>
+      <marker id="arr-dark" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z" fill="#475569"/>
+      </marker>
+    </defs>
+    <style>
+      .ttl{font-family:"Microsoft YaHei","PingFang SC",sans-serif;font-size:22px;font-weight:700;fill:#0f172a}
+      .sub{font-family:"Microsoft YaHei","PingFang SC",sans-serif;font-size:12px;fill:#64748b}
+      .val{font-family:"Microsoft YaHei","PingFang SC",sans-serif;font-size:15px;font-weight:600;fill:#ffffff}
+      .dname{font-family:"Microsoft YaHei","PingFang SC",sans-serif;font-size:17px;font-weight:700}
+      .dq{font-family:"Microsoft YaHei","PingFang SC",sans-serif;font-size:11.5px}
+      .iname{font-family:"Microsoft YaHei","PingFang SC",sans-serif;font-size:12.4px;font-weight:600;fill:#0f172a}
+      .ifs{font-family:"Cascadia Mono",Consolas,monospace;font-size:10.2px;fill:#64748b}
+      .foot{font-family:"Microsoft YaHei","PingFang SC",sans-serif;font-size:11.5px;fill:#64748b}
+    </style><rect x="0" y="0" width="1680" height="840" fill="#f8fafc"/><text class="ttl" x="40" y="38">QFLUX Agent 产品能力体系</text><text class="sub" x="40" y="60">按用户价值与使用场景归并 · 7 大能力域 / 24 个能力项 / 57 项原功能</text><rect x="40" y="78" width="1600" height="48" rx="10" fill="#0f172a"/><text class="val" x="840" y="108" text-anchor="middle">用户价值：把自然语言变成可验收、可复用、可扩展的仿真交付</text><rect x="40" y="150" width="300" height="410" rx="12" fill="#ffffff" stroke="#e0f2fe" stroke-width="1.5"/><path d="M52 150 H328 Q340 150 340 162 V228 H40 V162 Q40 150 52 150 Z" fill="#e0f2fe"/><text class="dname" x="58" y="180" fill="#0369a1">01 快速就绪<tspan font-size="10" font-weight="600" fill="#0369a1" opacity=".65">  READY</tspan></text><text class="dq" x="58" y="202" fill="#0369a1">我能不能</text><text class="dq" x="58" y="218" fill="#0369a1">马上跑起来？</text><rect x="54" y="305" width="272" height="52" rx="7" fill="#fbfdff" stroke="#e2e8f0"/><text class="iname" x="66" y="326">A1  启动与桌面形态</text><text class="ifs" x="66" y="344">F01 · F03</text><rect x="54" y="365" width="272" height="52" rx="7" fill="#fbfdff" stroke="#e2e8f0"/><text class="iname" x="66" y="386">A2  环境探测与运行诊断</text><text class="ifs" x="66" y="404">F02 · F53</text><rect x="54" y="425" width="272" height="52" rx="7" fill="#fbfdff" stroke="#e2e8f0"/><text class="iname" x="66" y="446">A3  多模式入口</text><text class="ifs" x="66" y="464">F04</text><text class="ifs" x="58" y="544" fill="#94a3b8">3 项能力 · 5 项功能</text><path d="M340 355 L358 355" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arr)"/><rect x="360" y="150" width="300" height="410" rx="12" fill="#ffffff" stroke="#ccfbf1" stroke-width="1.5"/><path d="M372 150 H648 Q660 150 660 162 V228 H360 V162 Q360 150 372 150 Z" fill="#ccfbf1"/><text class="dname" x="378" y="180" fill="#0f766e">02 自然交互<tspan font-size="10" font-weight="600" fill="#0f766e" opacity=".65">  EXPRESS</tspan></text><text class="dq" x="378" y="202" fill="#0f766e">我能不能用</text><text class="dq" x="378" y="218" fill="#0f766e">自然语言说清楚？</text><rect x="374" y="275" width="272" height="52" rx="7" fill="#fbfdff" stroke="#e2e8f0"/><text class="iname" x="386" y="296">B1  对话与模型接入</text><text class="ifs" x="386" y="314">F06 · F18 · F19 · F20 · F21</text><rect x="374" y="335" width="272" height="52" rx="7" fill="#fbfdff" stroke="#e2e8f0"/><text class="iname" x="386" y="356">B2  任务组织与会话连续性</text><text class="ifs" x="386" y="374">F09 · F16 · F31</text><rect x="374" y="395" width="272" height="52" rx="7" fill="#fbfdff" stroke="#e2e8f0"/><text class="iname" x="386" y="416">B3  工作台信息呈现</text><text class="ifs" x="386" y="434">F05 · F08 · F10</text><rect x="374" y="455" width="272" height="52" rx="7" fill="#fbfdff" stroke="#e2e8f0"/><text class="iname" x="386" y="476">B4  配置与个性化</text><text class="ifs" x="386" y="494">F07</text><text class="ifs" x="378" y="544" fill="#94a3b8">4 项能力 · 12 项功能</text><path d="M660 355 L678 355" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arr)"/><rect x="680" y="150" width="300" height="410" rx="12" fill="#ffffff" stroke="#fef3c7" stroke-width="1.5"/><path d="M692 150 H968 Q980 150 980 162 V228 H680 V162 Q680 150 692 150 Z" fill="#fef3c7"/><text class="dname" x="698" y="180" fill="#b45309">03 仿真执行<tspan font-size="10" font-weight="600" fill="#b45309" opacity=".65">  EXECUTE</tspan></text><text class="dq" x="698" y="202" fill="#b45309">它能不能</text><text class="dq" x="698" y="218" fill="#b45309">把仿真真正跑完？</text><rect x="694" y="245" width="272" height="52" rx="7" fill="#fbfdff" stroke="#e2e8f0"/><text class="iname" x="706" y="266">C1  编排、调度与流程知识</text><text class="ifs" x="706" y="284">F11 · F12 · F13 · F22 · F23</text><rect x="694" y="305" width="272" height="52" rx="7" fill="#fbfdff" stroke="#e2e8f0"/><text class="iname" x="706" y="326">C2  文件、案例与工作区</text><text class="ifs" x="706" y="344">F24</text><rect x="694" y="365" width="272" height="52" rx="7" fill="#fbfdff" stroke="#e2e8f0"/><text class="iname" x="706" y="386">C3  几何与网格执行</text><text class="ifs" x="706" y="404">F25</text><rect x="694" y="425" width="272" height="52" rx="7" fill="#fbfdff" stroke="#e2e8f0"/><text class="iname" x="706" y="446">C4  QFLUX 求解执行</text><text class="ifs" x="706" y="464">F26 · F28 · F29</text><rect x="694" y="485" width="272" height="52" rx="7" fill="#fbfdff" stroke="#e2e8f0"/><text class="iname" x="706" y="506">C5  命令与进程控制</text><text class="ifs" x="706" y="524">F30</text><text class="ifs" x="698" y="544" fill="#94a3b8">5 项能力 · 11 项功能</text><path d="M980 355 L998 355" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arr)"/><rect x="1000" y="150" width="300" height="410" rx="12" fill="#ffffff" stroke="#fee2e2" stroke-width="1.5"/><path d="M1012 150 H1288 Q1300 150 1300 162 V228 H1000 V162 Q1000 150 1012 150 Z" fill="#fee2e2"/><text class="dname" x="1018" y="180" fill="#b91c1c">04 可信验收<tspan font-size="10" font-weight="600" fill="#b91c1c" opacity=".65">  TRUST</tspan></text><text class="dq" x="1018" y="202" fill="#b91c1c">结果凭什么</text><text class="dq" x="1018" y="218" fill="#b91c1c">让我相信？</text><rect x="1014" y="275" width="272" height="52" rx="7" fill="#fbfdff" stroke="#e2e8f0"/><text class="iname" x="1026" y="296">D1  四环节阶段管理</text><text class="ifs" x="1026" y="314">F32 · F33 · F36</text><rect x="1014" y="335" width="272" height="52" rx="7" fill="#fbfdff" stroke="#e2e8f0"/><text class="iname" x="1026" y="356">D2  前置条件与产物验收</text><text class="ifs" x="1026" y="374">F34 · F35 · F37</text><rect x="1014" y="395" width="272" height="52" rx="7" fill="#fbfdff" stroke="#e2e8f0"/><text class="iname" x="1026" y="416">D3  独立产物校验</text><text class="ifs" x="1026" y="434">F27 · F39</text><rect x="1014" y="455" width="272" height="52" rx="7" fill="#fbfdff" stroke="#e2e8f0"/><text class="iname" x="1026" y="476">D4  失败保护与过程透明</text><text class="ifs" x="1026" y="494">F14 · F15 · F17</text><text class="ifs" x="1018" y="544" fill="#94a3b8">4 项能力 · 11 项功能</text><path d="M1300 355 L1318 355" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arr)"/><rect x="1320" y="150" width="300" height="410" rx="12" fill="#ffffff" stroke="#ede9fe" stroke-width="1.5"/><path d="M1332 150 H1608 Q1620 150 1620 162 V228 H1320 V162 Q1320 150 1332 150 Z" fill="#ede9fe"/><text class="dname" x="1338" y="180" fill="#6d28d9">05 资产复用<tspan font-size="10" font-weight="600" fill="#6d28d9" opacity=".65">  REUSE</tspan></text><text class="dq" x="1338" y="202" fill="#6d28d9">下次能不能</text><text class="dq" x="1338" y="218" fill="#6d28d9">更快复用？</text><rect x="1334" y="275" width="272" height="52" rx="7" fill="#fbfdff" stroke="#e2e8f0"/><text class="iname" x="1346" y="296">E1  结果归档与历史案例</text><text class="ifs" x="1346" y="314">F38 · F41 · F49</text><rect x="1334" y="335" width="272" height="52" rx="7" fill="#fbfdff" stroke="#e2e8f0"/><text class="iname" x="1346" y="356">E2  复用判定</text><text class="ifs" x="1346" y="374">F40</text><rect x="1334" y="395" width="272" height="52" rx="7" fill="#fbfdff" stroke="#e2e8f0"/><text class="iname" x="1346" y="416">E3  技能与知识沉淀</text><text class="ifs" x="1346" y="434">F50 · F51</text><rect x="1334" y="455" width="272" height="52" rx="7" fill="#fbfdff" stroke="#e2e8f0"/><text class="iname" x="1346" y="476">E4  经验与结果资产</text><text class="ifs" x="1346" y="494">F52 · F43</text><text class="ifs" x="1338" y="544" fill="#94a3b8">4 项能力 · 8 项功能</text><rect x="40" y="590" width="790" height="190" rx="12" fill="#ffffff" stroke="#e0e7ff" stroke-width="1.5"/><path d="M52 590 H818 Q830 590 830 602 V654 H40 V602 Q40 590 52 590 Z" fill="#e0e7ff"/><text class="dname" x="58" y="620" fill="#4338ca">06 扩展集成<tspan font-size="10" font-weight="600" fill="#4338ca" opacity=".65">  EXTEND</tspan></text><text class="dq" x="58" y="640" fill="#4338ca">能不能接我自己的工具？</text><rect x="58" y="668" width="366" height="82" rx="8" fill="#fbfdff" stroke="#e2e8f0"/><text class="iname" x="72" y="691">X1  MCP 集成</text><text class="ifs" x="72" y="709">F42</text><text class="dq" x="72" y="731" fill="#475569">通过 MCP 接入 QFLUX 宿主和更多外部工具。</text><rect x="448" y="668" width="366" height="82" rx="8" fill="#fbfdff" stroke="#e2e8f0"/><text class="iname" x="462" y="691">X2  外部程序适配</text><text class="ifs" x="462" y="709">F44 · F45 · F46</text><text class="dq" x="462" y="731" fill="#475569">不同安装路径、参数模板和 GUI 需求都能适配。</text><rect x="850" y="590" width="790" height="190" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/><path d="M862 590 H1628 Q1640 590 1640 602 V654 H850 V602 Q850 590 862 590 Z" fill="#e2e8f0"/><text class="dname" x="868" y="620" fill="#334155">07 安全质量<tspan font-size="10" font-weight="600" fill="#334155" opacity=".65">  GOVERN</tspan></text><text class="dq" x="868" y="640" fill="#334155">安全与质量有没有底线？</text><rect x="868" y="668" width="366" height="82" rx="8" fill="#fbfdff" stroke="#e2e8f0"/><text class="iname" x="882" y="691">Q1  凭证与配置治理</text><text class="ifs" x="882" y="709">F47 · F48</text><text class="dq" x="882" y="731" fill="#475569">API Key 不落明文，配置可保存，环境漂移有提醒。</text><rect x="1258" y="668" width="366" height="82" rx="8" fill="#fbfdff" stroke="#e2e8f0"/><text class="iname" x="1272" y="691">Q2  可测试性与回归</text><text class="ifs" x="1272" y="709">F54 · F55 · F56 · F57</text><text class="dq" x="1272" y="731" fill="#475569">不接真实模型/CFD 也能自动巡检界面与对话流程。</text><path d="M435 590 L435 562" stroke="#475569" stroke-width="1.4" stroke-dasharray="5 4" marker-end="url(#arr-dark)"/><path d="M1245 590 L1245 562" stroke="#475569" stroke-width="1.4" stroke-dasharray="5 4" marker-end="url(#arr-dark)"/><text class="foot" x="40" y="810">读法：上方五段是用户完成任务的主链路，下方两域是贯穿全链路的支撑能力；能力项后的 F 编号可回查原 57 项功能。</text></svg></div>
+  <div class="legend">
+    <span><span class="sw" style="background:#e0f2fe"></span>快速就绪</span>
+    <span><span class="sw" style="background:#ccfbf1"></span>自然交互</span>
+    <span><span class="sw" style="background:#fef3c7"></span>仿真执行</span>
+    <span><span class="sw" style="background:#fee2e2"></span>可信验收</span>
+    <span><span class="sw" style="background:#ede9fe"></span>资产复用</span>
+    <span><span class="sw" style="background:#e0e7ff"></span>扩展集成</span>
+    <span><span class="sw" style="background:#e2e8f0"></span>安全质量</span>
+  </div>
+  <div class="callout ok">
+    <b>一句话产品定位：</b>QFLUX Agent 不是“会聊天的 CFD 软件”，而是<b>把自然语言任务变成有阶段、有证据、可复用的仿真交付</b>的编排型智能体。
+  </div>
+  <h3 style="margin-top:18px">57 项功能的能力分布</h3>
+  <div class="bars"><div class="bar"><span>01 快速就绪</span><span class="track"><span class="fill" style="width:8.8%;background:#0369a1"></span></span><span class="num">5 项 / 3 能力</span></div><div class="bar"><span>02 自然交互</span><span class="track"><span class="fill" style="width:21.1%;background:#0f766e"></span></span><span class="num">12 项 / 4 能力</span></div><div class="bar"><span>03 仿真执行</span><span class="track"><span class="fill" style="width:19.3%;background:#b45309"></span></span><span class="num">11 项 / 5 能力</span></div><div class="bar"><span>04 可信验收</span><span class="track"><span class="fill" style="width:19.3%;background:#b91c1c"></span></span><span class="num">11 项 / 4 能力</span></div><div class="bar"><span>05 资产复用</span><span class="track"><span class="fill" style="width:14.0%;background:#6d28d9"></span></span><span class="num">8 项 / 4 能力</span></div><div class="bar"><span>06 扩展集成</span><span class="track"><span class="fill" style="width:7.0%;background:#4338ca"></span></span><span class="num">4 项 / 2 能力</span></div><div class="bar"><span>07 安全质量</span><span class="track"><span class="fill" style="width:10.5%;background:#334155"></span></span><span class="num">6 项 / 2 能力</span></div></div>
+  <p class="sub">分布不等于重要性：自然交互与仿真执行功能最多，是因为它们直接承载主任务；扩展集成与安全质量功能较少，但属于底线与长期扩展面。</p>
+</section>
+
+<section id="domains">
+  <h2><span class="num">2</span>能力域详解</h2>
+  <p class="sub">每个能力域按“用户问题 → 用户价值 → 能力项 → 对应功能 → 产品判断”展开。F 编号仅用于追溯，不作为用户语言。</p>
+  
+        <article class="domain" style="--acc:#0369a1;--soft:#e0f2fe">
+          <header>
+            <div class="dnum">01</div>
+            <div class="dhead"><h3>快速就绪<span>READY</span></h3>
+              <p class="dq">用户问题：我能不能马上跑起来？</p></div>
+            <div class="dcount">3 项能力 · 5 项功能</div>
+          </header>
+          <p class="dvalue">不用先学工具链，打开就知道能不能跑、缺什么、怎么补。</p>
+          <table class="caps">
+            <thead><tr><th>能力项</th><th>用户获得什么</th><th>对应功能</th></tr></thead>
+            <tbody><tr><td><span class="capcode" style="background:#0369a1">A1</span><b>启动与桌面形态</b><br><span class="form">默认可用</span></td><td>双击即进入悬浮窗，始终置顶但不占满屏幕，适合边看模型边对话。</td><td class="fcell"><span class="fchip" title="启动与多入口分发">F01</span><span class="fchip" title="无边框悬浮窗与图标">F03</span></td></tr><tr><td><span class="capcode" style="background:#0369a1">A2</span><b>环境探测与运行诊断</b><br><span class="form">依赖本机环境</span></td><td>首次启动给出环境摘要与诊断，知道缺什么、能不能跑。</td><td class="fcell"><span class="fchip" title="配置装配与自动探测">F02</span><span class="fchip" title="本机诊断、媒体与资源">F53</span></td></tr><tr><td><span class="capcode" style="background:#0369a1">A3</span><b>多模式入口</b><br><span class="form">依赖本机环境</span></td><td>不进入 GUI 也能检查配置、预览作业或跑离线任务。</td><td class="fcell"><span class="fchip" title="验收入口与离线入口">F04</span></td></tr></tbody>
+          </table>
+          <p class="judge"><b>产品判断：</b>已经做到“打开即探测”，但真实可跑仍取决于本机 FreeCAD/Gmsh/QFLUX/Python 与许可证；这是产品承诺边界，不是软件缺陷。</p>
+        </article>
+        <article class="domain" style="--acc:#0f766e;--soft:#ccfbf1">
+          <header>
+            <div class="dnum">02</div>
+            <div class="dhead"><h3>自然交互<span>EXPRESS</span></h3>
+              <p class="dq">用户问题：我能不能用自然语言说清楚？</p></div>
+            <div class="dcount">4 项能力 · 12 项功能</div>
+          </header>
+          <p class="dvalue">把目标说出来，软件负责拆步骤、调工具、把过程讲明白。</p>
+          <table class="caps">
+            <thead><tr><th>能力项</th><th>用户获得什么</th><th>对应功能</th></tr></thead>
+            <tbody><tr><td><span class="capcode" style="background:#0f766e">B1</span><b>对话与模型接入</b><br><span class="form">默认可用（需模型）</span></td><td>用自然语言描述目标，流式看到回答；可切换云端兼容接口或本地 Ollama。</td><td class="fcell"><span class="fchip" title="对话页与执行反馈">F06</span><span class="fchip" title="统一 LLM 客户端与后端分发">F18</span><span class="fchip" title="OpenAI 兼容接口">F19</span><span class="fchip" title="Ollama 本地后端">F20</span><span class="fchip" title="可取消 HTTP 传输">F21</span></td></tr><tr><td><span class="capcode" style="background:#0f766e">B2</span><b>任务组织与会话连续性</b><br><span class="form">默认可用</span></td><td>长任务中可排队、插队、停止；附件与会话可恢复，不丢上下文。</td><td class="fcell"><span class="fchip" title="消息队列与立即插入">F09</span><span class="fchip" title="上下文裁剪、附件与会话恢复">F16</span><span class="fchip" title="知识库工具与计划工具">F31</span></td></tr><tr><td><span class="capcode" style="background:#0f766e">B3</span><b>工作台信息呈现</b><br><span class="form">默认可用</span></td><td>对话、历史、结果、设置四个视图，工具动作、阶段与产物都能看懂。</td><td class="fcell"><span class="fchip" title="四视图与无边框外壳">F05</span><span class="fchip" title="历史案例与结果文件页">F08</span><span class="fchip" title="主题、控件、Markdown 与预览">F10</span></td></tr><tr><td><span class="capcode" style="background:#0f766e">B4</span><b>配置与个性化</b><br><span class="form">默认可用</span></td><td>模型、工具、QFLUX、扩展集中配置，主题与显示可调。</td><td class="fcell"><span class="fchip" title="设置页">F07</span></td></tr></tbody>
+          </table>
+          <p class="judge"><b>产品判断：</b>交互闭环完整，队列、恢复、多视图是差异化体验；实际回答质量取决于所选模型，Ollama 需模型支持 tools。</p>
+        </article>
+        <article class="domain" style="--acc:#b45309;--soft:#fef3c7">
+          <header>
+            <div class="dnum">03</div>
+            <div class="dhead"><h3>仿真执行<span>EXECUTE</span></h3>
+              <p class="dq">用户问题：它能不能把仿真真正跑完？</p></div>
+            <div class="dcount">5 项能力 · 11 项功能</div>
+          </header>
+          <p class="dvalue">从建模到后处理一条链路跑通，并支持后台、GUI、离线三种求解方式。</p>
+          <table class="caps">
+            <thead><tr><th>能力项</th><th>用户获得什么</th><th>对应功能</th></tr></thead>
+            <tbody><tr><td><span class="capcode" style="background:#b45309">C1</span><b>编排、调度与流程知识</b><br><span class="form">默认可用</span></td><td>模型按 QFLUX 流程工作，自动选择工具并把多轮执行串起来。</td><td class="fcell"><span class="fchip" title="Agent 独立线程与双向通道">F11</span><span class="fchip" title="单轮主循环 turn">F12</span><span class="fchip" title="工具调度与宿主旁路">F13</span><span class="fchip" title="系统提示词装配与扩展注入">F22</span><span class="fchip" title="工具注册表与统一入口">F23</span></td></tr><tr><td><span class="capcode" style="background:#b45309">C2</span><b>文件、案例与工作区</b><br><span class="form">默认可用</span></td><td>用对话建案例、读写文件、查状态，所有操作有边界。</td><td class="fcell"><span class="fchip" title="配置、状态、案例与文件工具">F24</span></td></tr><tr><td><span class="capcode" style="background:#b45309">C3</span><b>几何与网格执行</b><br><span class="form">依赖本机环境</span></td><td>一句话驱动 FreeCAD 建模、Gmsh 划网格，并归集产物。</td><td class="fcell"><span class="fchip" title="几何与网格工具">F25</span></td></tr><tr><td><span class="capcode" style="background:#b45309">C4</span><b>QFLUX 求解执行</b><br><span class="form">依赖本机环境</span></td><td>支持后台阶段求解、GUI 实时执行与离线任务三种方式。</td><td class="fcell"><span class="fchip" title="QFLUX 后台阶段工具 qflux_run">F26</span><span class="fchip" title="QFLUX GUI 实时执行 qflux_execute">F28</span><span class="fchip" title="离线 QSolver 任务 qflux_job">F29</span></td></tr><tr><td><span class="capcode" style="background:#b45309">C5</span><b>命令与进程控制</b><br><span class="form">可选</span></td><td>在受控白名单内调用本机程序，输出可见、可停止。</td><td class="fcell"><span class="fchip" title="通用命令与进程控制">F30</span></td></tr></tbody>
+          </table>
+          <p class="judge"><b>产品判断：</b>编排层覆盖完整，三种求解方式并存；不包含 CAD/网格/CFD 算法，真实执行依赖外部程序与许可证。</p>
+        </article>
+        <article class="domain" style="--acc:#b91c1c;--soft:#fee2e2">
+          <header>
+            <div class="dnum">04</div>
+            <div class="dhead"><h3>可信验收<span>TRUST</span></h3>
+              <p class="dq">用户问题：结果凭什么让我相信？</p></div>
+            <div class="dcount">4 项能力 · 11 项功能</div>
+          </header>
+          <p class="dvalue">不是“工具跑完就算”，而是每一步都有前置条件、产物证据和独立复核。</p>
+          <table class="caps">
+            <thead><tr><th>能力项</th><th>用户获得什么</th><th>对应功能</th></tr></thead>
+            <tbody><tr><td><span class="capcode" style="background:#b91c1c">D1</span><b>四环节阶段管理</b><br><span class="form">默认可用</span></td><td>几何、网格、求解、后处理四环节状态清晰，只前进不回退。</td><td class="fcell"><span class="fchip" title="四环节状态机">F32</span><span class="fchip" title="声明式内置工作流">F33</span><span class="fchip" title="阶段推断与后处理识别">F36</span></td></tr><tr><td><span class="capcode" style="background:#b91c1c">D2</span><b>前置条件与产物验收</b><br><span class="form">默认可用</span></td><td>输入不对提前拦，产物不合格不进入下一阶段。</td><td class="fcell"><span class="fchip" title="prepare 前置条件与输入解析">F34</span><span class="fchip" title="finish 产物验收与阶段提交">F35</span><span class="fchip" title="结构化工具结果 ToolOutcome">F37</span></td></tr><tr><td><span class="capcode" style="background:#b91c1c">D3</span><b>独立产物校验</b><br><span class="form">默认可用</span></td><td>几何、网格、场结果由外部读取器复核，不只看退出码。</td><td class="fcell"><span class="fchip" title="QFLUX 回读与核验工具">F27</span><span class="fchip" title="产物独立校验">F39</span></td></tr><tr><td><span class="capcode" style="background:#b91c1c">D4</span><b>失败保护与过程透明</b><br><span class="form">默认可用</span></td><td>同类错误有限重试，宿主不误操作，时间和用量可追溯。</td><td class="fcell"><span class="fchip" title="宿主准入门禁与重连">F14</span><span class="fchip" title="失败熔断与工具冻结">F15</span><span class="fchip" title="计时账本与用量统计">F17</span></td></tr></tbody>
+          </table>
+          <p class="judge"><b>产品判断：</b>最大产品差异点是“证据驱动验收”，不是“工具成功即完成”；但物理正确性仍需测试工程师最终验收。</p>
+        </article>
+        <article class="domain" style="--acc:#6d28d9;--soft:#ede9fe">
+          <header>
+            <div class="dnum">05</div>
+            <div class="dhead"><h3>资产复用<span>REUSE</span></h3>
+              <p class="dq">用户问题：下次能不能更快复用？</p></div>
+            <div class="dcount">4 项能力 · 8 项功能</div>
+          </header>
+          <p class="dvalue">案例、结果、知识、经验都留下来，下一次不必从零开始。</p>
+          <table class="caps">
+            <thead><tr><th>能力项</th><th>用户获得什么</th><th>对应功能</th></tr></thead>
+            <tbody><tr><td><span class="capcode" style="background:#6d28d9">E1</span><b>结果归档与历史案例</b><br><span class="form">默认可用</span></td><td>每次求解独立归档，历史案例可回看、恢复、归档或删除。</td><td class="fcell"><span class="fchip" title="运行目录隔离与结果归档">F38</span><span class="fchip" title="案例会话与状态落盘">F41</span><span class="fchip" title="历史案例归档与删除">F49</span></td></tr><tr><td><span class="capcode" style="background:#6d28d9">E2</span><b>复用判定</b><br><span class="form">默认可用</span></td><td>打开旧案例先判断可复用、需重验还是必须重算。</td><td class="fcell"><span class="fchip" title="案例复用判定与验收指纹">F40</span></td></tr><tr><td><span class="capcode" style="background:#6d28d9">E3</span><b>技能与知识沉淀</b><br><span class="form">默认可用</span></td><td>团队方法可装成技能，团队文档可进本地知识库。</td><td class="fcell"><span class="fchip" title="技能（Skill）管理">F50</span><span class="fchip" title="本地知识库">F51</span></td></tr><tr><td><span class="capcode" style="background:#6d28d9">E4</span><b>经验与结果资产</b><br><span class="form">默认可用</span></td><td>任务经验可沉淀为 Skill 草稿，MCP 图片与文件可直接查看。</td><td class="fcell"><span class="fchip" title="任务经验与 Skill 经验">F52</span><span class="fchip" title="MCP 资产与图片落盘">F43</span></td></tr></tbody>
+          </table>
+          <p class="judge"><b>产品判断：</b>案例、结果、知识、经验形成复利；经验只提示不自动写 Skill，避免污染，当前是稳健策略。</p>
+        </article>
+        <article class="domain" style="--acc:#4338ca;--soft:#e0e7ff">
+          <header>
+            <div class="dnum">06</div>
+            <div class="dhead"><h3>扩展集成<span>EXTEND</span></h3>
+              <p class="dq">用户问题：能不能接我自己的工具？</p></div>
+            <div class="dcount">2 项能力 · 4 项功能</div>
+          </header>
+          <p class="dvalue">模型、工具、MCP 服务可替换、可扩展，不被单一实现锁死。</p>
+          <table class="caps">
+            <thead><tr><th>能力项</th><th>用户获得什么</th><th>对应功能</th></tr></thead>
+            <tbody><tr><td><span class="capcode" style="background:#4338ca">X1</span><b>MCP 集成</b><br><span class="form">可选配置</span></td><td>通过 MCP 接入 QFLUX 宿主和更多外部工具。</td><td class="fcell"><span class="fchip" title="MCP 客户端">F42</span></td></tr><tr><td><span class="capcode" style="background:#4338ca">X2</span><b>外部程序适配</b><br><span class="form">依赖本机环境</span></td><td>不同安装路径、参数模板和 GUI 需求都能适配。</td><td class="fcell"><span class="fchip" title="外部程序适配与命令组装">F44</span><span class="fchip" title="子进程执行器">F45</span><span class="fchip" title="原生过程窗口">F46</span></td></tr></tbody>
+          </table>
+          <p class="judge"><b>产品判断：</b>MCP 与模板化外部程序是主要扩展面；自动发现以 QFLUX 自带 qflux-mcp.exe 为主，其他 MCP 服务需配置。</p>
+        </article>
+        <article class="domain" style="--acc:#334155;--soft:#e2e8f0">
+          <header>
+            <div class="dnum">07</div>
+            <div class="dhead"><h3>安全质量<span>GOVERN</span></h3>
+              <p class="dq">用户问题：安全与质量有没有底线？</p></div>
+            <div class="dcount">2 项能力 · 6 项功能</div>
+          </header>
+          <p class="dvalue">凭证不落明文、命令有白名单、版本可自动回归。</p>
+          <table class="caps">
+            <thead><tr><th>能力项</th><th>用户获得什么</th><th>对应功能</th></tr></thead>
+            <tbody><tr><td><span class="capcode" style="background:#334155">Q1</span><b>凭证与配置治理</b><br><span class="form">默认可用（Windows 凭证）</span></td><td>API Key 不落明文，配置可保存，环境漂移有提醒。</td><td class="fcell"><span class="fchip" title="配置持久化与漂移告警">F47</span><span class="fchip" title="凭证安全存储">F48</span></td></tr><tr><td><span class="capcode" style="background:#334155">Q2</span><b>可测试性与回归</b><br><span class="form">仅测试</span></td><td>不接真实模型/CFD 也能自动巡检界面与对话流程。</td><td class="fcell"><span class="fchip" title="测试桩接线与隔离">F54</span><span class="fchip" title="语义 ID、事件注入、状态树与截图">F55</span><span class="fchip" title="测试桩 stdio MCP 服务">F56</span><span class="fchip" title="Mock LLM 与假宿主">F57</span></td></tr></tbody>
+          </table>
+          <p class="judge"><b>产品判断：</b>凭证、命令白名单、测试桩隔离构成安全底线；Linux 原生窗口/进程组分支未实跑，发布需明确平台范围。</p>
+        </article>
+</section>
+
+<section id="journey">
+  <h2><span class="num">3</span>用户旅程 × 能力</h2>
+  <p class="sub">同一条能力体系，放到用户实际使用顺序里看：每一步用户想完成什么、依赖哪些能力、能看到什么结果。</p>
+  <table class="journey">
+    <thead><tr><th>阶段</th><th>阶段名</th><th>用户目标</th><th>关键能力项</th><th>用户可见结果</th></tr></thead>
+    <tbody><tr><td class="step">01</td><td><b>准备</b></td><td>确认能不能跑</td><td class="capsline">A1 / A2 / Q1</td><td>启动成功、环境摘要、配置与凭证状态</td></tr><tr><td class="step">02</td><td><b>发起</b></td><td>把想法说清楚</td><td class="capsline">B1 / B2 / B3 / B4</td><td>流式回答、计划卡、附件、模型选择</td></tr><tr><td class="step">03</td><td><b>执行</b></td><td>把任务跑完</td><td class="capsline">C1 / C2 / C3 / C4 / C5 / X1 / X2</td><td>工具卡片、阶段推进、几何/网格/求解产物</td></tr><tr><td class="step">04</td><td><b>验收</b></td><td>确认结果可信</td><td class="capsline">D1 / D2 / D3 / D4</td><td>阶段通过/回退、校验报告、失败原因</td></tr><tr><td class="step">05</td><td><b>复用</b></td><td>下次更快</td><td class="capsline">E1 / E2 / E3 / E4</td><td>历史案例、结果文件、复用判定、技能/知识/经验</td></tr><tr><td class="step">06</td><td><b>治理</b></td><td>安全可回归</td><td class="capsline">Q1 / Q2 / X1</td><td>凭据不落盘、命令白名单、测试桩报告</td></tr></tbody>
+  </table>
+  <div class="callout">
+    <b>旅程视角的关键判断：</b>产品体验的分水岭不在“能不能生成一条命令”，而在<b>执行中是否可见、失败时是否可解释、结束后是否可复用</b>。这三点分别由可信验收（D）和资产复用（E）承载。
+  </div>
+</section>
+
+<section id="mapping">
+  <h2><span class="num">4</span>F01–F57 全量映射</h2>
+  <p class="sub">保持与上一份源码级材料一一对应：每项原功能只归入一个主要能力项，避免重复计数；跨域作用在能力卡中说明。</p>
+  <table class="mapping">
+    <thead><tr><th>F 编号</th><th>原功能（技术名）</th><th>能力域</th><th>能力项</th><th>对用户意味着什么</th></tr></thead>
+    <tbody><tr><td class="fid">F01</td><td>启动与多入口分发</td><td><span class="dot" style="background:#0369a1"></span>快速就绪</td><td><b>A1</b> 启动与桌面形态</td><td>按场景选择 GUI、验收或离线模式，减少启动等待。</td></tr><tr><td class="fid">F02</td><td>配置装配与自动探测</td><td><span class="dot" style="background:#0369a1"></span>快速就绪</td><td><b>A2</b> 环境探测与运行诊断</td><td>首次打开即可知道本机工具是否就绪。</td></tr><tr><td class="fid">F03</td><td>无边框悬浮窗与图标</td><td><span class="dot" style="background:#0369a1"></span>快速就绪</td><td><b>A1</b> 启动与桌面形态</td><td>悬浮窗不打断当前工作，随时唤起。</td></tr><tr><td class="fid">F04</td><td>验收入口与离线入口</td><td><span class="dot" style="background:#0369a1"></span>快速就绪</td><td><b>A3</b> 多模式入口</td><td>不进入 UI 也能检查配置或跑离线任务。</td></tr><tr><td class="fid">F05</td><td>四视图与无边框外壳</td><td><span class="dot" style="background:#0f766e"></span>自然交互</td><td><b>B3</b> 工作台信息呈现</td><td>对话、历史、结果、设置一屏切换。</td></tr><tr><td class="fid">F06</td><td>对话页与执行反馈</td><td><span class="dot" style="background:#0f766e"></span>自然交互</td><td><b>B1</b> 对话与模型接入</td><td>像聊天一样看进度、工具动作和阶段结果。</td></tr><tr><td class="fid">F07</td><td>设置页</td><td><span class="dot" style="background:#0f766e"></span>自然交互</td><td><b>B4</b> 配置与个性化</td><td>模型、工具、QFLUX 与扩展在一个页面配好。</td></tr><tr><td class="fid">F08</td><td>历史案例与结果文件页</td><td><span class="dot" style="background:#0f766e"></span>自然交互</td><td><b>B3</b> 工作台信息呈现</td><td>回看案例、恢复上下文、直接打开结果。</td></tr><tr><td class="fid">F09</td><td>消息队列与立即插入</td><td><span class="dot" style="background:#0f766e"></span>自然交互</td><td><b>B2</b> 任务组织与会话连续性</td><td>长任务中继续提需求，重要指令可插队。</td></tr><tr><td class="fid">F10</td><td>主题、控件、Markdown 与预览</td><td><span class="dot" style="background:#0f766e"></span>自然交互</td><td><b>B3</b> 工作台信息呈现</td><td>结果可读、图片可看、界面可换肤。</td></tr><tr><td class="fid">F11</td><td>Agent 独立线程与双向通道</td><td><span class="dot" style="background:#b45309"></span>仿真执行</td><td><b>C1</b> 编排、调度与流程知识</td><td>界面不卡，任务与反馈持续流动。</td></tr><tr><td class="fid">F12</td><td>单轮主循环 turn</td><td><span class="dot" style="background:#b45309"></span>仿真执行</td><td><b>C1</b> 编排、调度与流程知识</td><td>一个目标自动多轮推进，不用反复点下一步。</td></tr><tr><td class="fid">F13</td><td>工具调度与宿主旁路</td><td><span class="dot" style="background:#b45309"></span>仿真执行</td><td><b>C1</b> 编排、调度与流程知识</td><td>普通工具与 QFLUX GUI 操作各走正确通道。</td></tr><tr><td class="fid">F14</td><td>宿主准入门禁与重连</td><td><span class="dot" style="background:#b91c1c"></span>可信验收</td><td><b>D4</b> 失败保护与过程透明</td><td>没到合适阶段不会误操作求解器，掉线可恢复。</td></tr><tr><td class="fid">F15</td><td>失败熔断与工具冻结</td><td><span class="dot" style="background:#b91c1c"></span>可信验收</td><td><b>D4</b> 失败保护与过程透明</td><td>同类错误不会无限重试，避免浪费时间和算力。</td></tr><tr><td class="fid">F16</td><td>上下文裁剪、附件与会话恢复</td><td><span class="dot" style="background:#0f766e"></span>自然交互</td><td><b>B2</b> 任务组织与会话连续性</td><td>长对话不丢关键信息，附件和会话可续。</td></tr><tr><td class="fid">F17</td><td>计时账本与用量统计</td><td><span class="dot" style="background:#b91c1c"></span>可信验收</td><td><b>D4</b> 失败保护与过程透明</td><td>知道时间花在模型、工具还是宿主等待上。</td></tr><tr><td class="fid">F18</td><td>统一 LLM 客户端与后端分发</td><td><span class="dot" style="background:#0f766e"></span>自然交互</td><td><b>B1</b> 对话与模型接入</td><td>换模型不换使用方式。</td></tr><tr><td class="fid">F19</td><td>OpenAI 兼容接口</td><td><span class="dot" style="background:#0f766e"></span>自然交互</td><td><b>B1</b> 对话与模型接入</td><td>可接 DeepSeek 等兼容服务，流式出结果。</td></tr><tr><td class="fid">F20</td><td>Ollama 本地后端</td><td><span class="dot" style="background:#0f766e"></span>自然交互</td><td><b>B1</b> 对话与模型接入</td><td>无外网也可用本地模型。</td></tr><tr><td class="fid">F21</td><td>可取消 HTTP 传输</td><td><span class="dot" style="background:#0f766e"></span>自然交互</td><td><b>B1</b> 对话与模型接入</td><td>随时停止生成，不残留后台请求。</td></tr><tr><td class="fid">F22</td><td>系统提示词装配与扩展注入</td><td><span class="dot" style="background:#b45309"></span>仿真执行</td><td><b>C1</b> 编排、调度与流程知识</td><td>模型按 QFLUX 流程和用户技能工作，而不是泛泛聊天。</td></tr><tr><td class="fid">F23</td><td>工具注册表与统一入口</td><td><span class="dot" style="background:#b45309"></span>仿真执行</td><td><b>C1</b> 编排、调度与流程知识</td><td>工具能力有统一说明、参数和结果格式。</td></tr><tr><td class="fid">F24</td><td>配置、状态、案例与文件工具</td><td><span class="dot" style="background:#b45309"></span>仿真执行</td><td><b>C2</b> 文件、案例与工作区</td><td>用对话完成建案例、读写文件、查状态。</td></tr><tr><td class="fid">F25</td><td>几何与网格工具</td><td><span class="dot" style="background:#b45309"></span>仿真执行</td><td><b>C3</b> 几何与网格执行</td><td>自然语言驱动 FreeCAD/Gmsh 产出几何与网格。</td></tr><tr><td class="fid">F26</td><td>QFLUX 后台阶段工具 qflux_run</td><td><span class="dot" style="background:#b45309"></span>仿真执行</td><td><b>C4</b> QFLUX 求解执行</td><td>前处理、分区、求解、合并按阶段执行。</td></tr><tr><td class="fid">F27</td><td>QFLUX 回读与核验工具</td><td><span class="dot" style="background:#b91c1c"></span>可信验收</td><td><b>D3</b> 独立产物校验</td><td>求解结果能独立回读，不只看进程是否退出。</td></tr><tr><td class="fid">F28</td><td>QFLUX GUI 实时执行 qflux_execute</td><td><span class="dot" style="background:#b45309"></span>仿真执行</td><td><b>C4</b> QFLUX 求解执行</td><td>需要在 GUI 里看过程时，可在宿主中实时跑脚本。</td></tr><tr><td class="fid">F29</td><td>离线 QSolver 任务 qflux_job</td><td><span class="dot" style="background:#b45309"></span>仿真执行</td><td><b>C4</b> QFLUX 求解执行</td><td>长求解可交给后台任务，随时查状态。</td></tr><tr><td class="fid">F30</td><td>通用命令与进程控制</td><td><span class="dot" style="background:#b45309"></span>仿真执行</td><td><b>C5</b> 命令与进程控制</td><td>在受控白名单内调用本机程序，并能停止。</td></tr><tr><td class="fid">F31</td><td>知识库工具与计划工具</td><td><span class="dot" style="background:#0f766e"></span>自然交互</td><td><b>B2</b> 任务组织与会话连续性</td><td>可查本地知识，任务步骤对用户可见。</td></tr><tr><td class="fid">F32</td><td>四环节状态机</td><td><span class="dot" style="background:#b91c1c"></span>可信验收</td><td><b>D1</b> 四环节阶段管理</td><td>用户始终知道在几何、网格、求解还是后处理。</td></tr><tr><td class="fid">F33</td><td>声明式内置工作流</td><td><span class="dot" style="background:#b91c1c"></span>可信验收</td><td><b>D1</b> 四环节阶段管理</td><td>流程按阶段自动推进，不靠模型即兴发挥。</td></tr><tr><td class="fid">F34</td><td>prepare 前置条件与输入解析</td><td><span class="dot" style="background:#b91c1c"></span>可信验收</td><td><b>D2</b> 前置条件与产物验收</td><td>输入不对时提前拦住，不把错误带到下一步。</td></tr><tr><td class="fid">F35</td><td>finish 产物验收与阶段提交</td><td><span class="dot" style="background:#b91c1c"></span>可信验收</td><td><b>D2</b> 前置条件与产物验收</td><td>只有产物真的合格才进入下一阶段。</td></tr><tr><td class="fid">F36</td><td>阶段推断与后处理识别</td><td><span class="dot" style="background:#b91c1c"></span>可信验收</td><td><b>D1</b> 四环节阶段管理</td><td>命令和 MCP 操作也能被正确归入流程阶段。</td></tr><tr><td class="fid">F37</td><td>结构化工具结果 ToolOutcome</td><td><span class="dot" style="background:#b91c1c"></span>可信验收</td><td><b>D2</b> 前置条件与产物验收</td><td>每次执行留下可追溯的证据。</td></tr><tr><td class="fid">F38</td><td>运行目录隔离与结果归档</td><td><span class="dot" style="background:#6d28d9"></span>资产复用</td><td><b>E1</b> 结果归档与历史案例</td><td>每次求解互不污染，结果有版本。</td></tr><tr><td class="fid">F39</td><td>产物独立校验</td><td><span class="dot" style="background:#b91c1c"></span>可信验收</td><td><b>D3</b> 独立产物校验</td><td>几何、网格、场结果由外部读取器复核。</td></tr><tr><td class="fid">F40</td><td>案例复用判定与验收指纹</td><td><span class="dot" style="background:#6d28d9"></span>资产复用</td><td><b>E2</b> 复用判定</td><td>打开旧案例就知道能否复用、要不要重算。</td></tr><tr><td class="fid">F41</td><td>案例会话与状态落盘</td><td><span class="dot" style="background:#6d28d9"></span>资产复用</td><td><b>E1</b> 结果归档与历史案例</td><td>关掉软件后回来还能接上。</td></tr><tr><td class="fid">F42</td><td>MCP 客户端</td><td><span class="dot" style="background:#4338ca"></span>扩展集成</td><td><b>X1</b> MCP 集成</td><td>可接入更多外部工具与 QFLUX 宿主能力。</td></tr><tr><td class="fid">F43</td><td>MCP 资产与图片落盘</td><td><span class="dot" style="background:#6d28d9"></span>资产复用</td><td><b>E4</b> 经验与结果资产</td><td>外部工具产出的图片和文件能直接查看。</td></tr><tr><td class="fid">F44</td><td>外部程序适配与命令组装</td><td><span class="dot" style="background:#4338ca"></span>扩展集成</td><td><b>X2</b> 外部程序适配</td><td>不同本机安装路径和参数都能适配。</td></tr><tr><td class="fid">F45</td><td>子进程执行器</td><td><span class="dot" style="background:#4338ca"></span>扩展集成</td><td><b>X2</b> 外部程序适配</td><td>外部程序输出实时可见，超时可停止。</td></tr><tr><td class="fid">F46</td><td>原生过程窗口</td><td><span class="dot" style="background:#4338ca"></span>扩展集成</td><td><b>X2</b> 外部程序适配</td><td>需要看 FreeCAD/Gmsh 界面时可直接弹出。</td></tr><tr><td class="fid">F47</td><td>配置持久化与漂移告警</td><td><span class="dot" style="background:#334155"></span>安全质量</td><td><b>Q1</b> 凭证与配置治理</td><td>配置可保存，环境变化会提醒。</td></tr><tr><td class="fid">F48</td><td>凭证安全存储</td><td><span class="dot" style="background:#334155"></span>安全质量</td><td><b>Q1</b> 凭证与配置治理</td><td>API Key 不落明文配置文件。</td></tr><tr><td class="fid">F49</td><td>历史案例归档与删除</td><td><span class="dot" style="background:#6d28d9"></span>资产复用</td><td><b>E1</b> 结果归档与历史案例</td><td>案例可整理、可清理，不误删工作目录。</td></tr><tr><td class="fid">F50</td><td>技能（Skill）管理</td><td><span class="dot" style="background:#6d28d9"></span>资产复用</td><td><b>E3</b> 技能与知识沉淀</td><td>可安装和启用团队自己的方法包。</td></tr><tr><td class="fid">F51</td><td>本地知识库</td><td><span class="dot" style="background:#6d28d9"></span>资产复用</td><td><b>E3</b> 技能与知识沉淀</td><td>团队文档可被检索并用于回答。</td></tr><tr><td class="fid">F52</td><td>任务经验与 Skill 经验</td><td><span class="dot" style="background:#6d28d9"></span>资产复用</td><td><b>E4</b> 经验与结果资产</td><td>跑过的任务可沉淀为可复用经验。</td></tr><tr><td class="fid">F53</td><td>本机诊断、媒体与资源</td><td><span class="dot" style="background:#0369a1"></span>快速就绪</td><td><b>A2</b> 环境探测与运行诊断</td><td>一键检查 Python/工具，附件和图标正常显示。</td></tr><tr><td class="fid">F54</td><td>测试桩接线与隔离</td><td><span class="dot" style="background:#334155"></span>安全质量</td><td><b>Q2</b> 可测试性与回归</td><td>不接真实模型/CFD 也能回归 UI。</td></tr><tr><td class="fid">F55</td><td>语义 ID、事件注入、状态树与截图</td><td><span class="dot" style="background:#334155"></span>安全质量</td><td><b>Q2</b> 可测试性与回归</td><td>界面行为可自动巡检、可截图留证。</td></tr><tr><td class="fid">F56</td><td>测试桩 stdio MCP 服务</td><td><span class="dot" style="background:#334155"></span>安全质量</td><td><b>Q2</b> 可测试性与回归</td><td>自动化测试可驱动界面。</td></tr><tr><td class="fid">F57</td><td>Mock LLM 与假宿主</td><td><span class="dot" style="background:#334155"></span>安全质量</td><td><b>Q2</b> 可测试性与回归</td><td>无外部依赖也能复现对话与工具调用。</td></tr></tbody>
+  </table>
+  <div class="callout warn">
+    <b>追溯说明：</b>F 编号沿用上一份《QFLUX Agent 功能清单与软件架构（v0.1.57）》；如需查看每个功能的源码文件、起始行与实现细节，请打开
+    <a href="qflux-agent-architecture-v0.1.57.html">源码级明细</a>。
+  </div>
+</section>
+
+<section id="judgement">
+  <h2><span class="num">5</span>产品判断与边界</h2>
+  <div class="principle">
+    <div class="pcard"><h4>支点一：低门槛入口</h4><p>悬浮窗 + 自然语言 + 自动探测，把“装工具、记命令、查文档”压缩成一次对话。真实可用仍依赖本机 FreeCAD/Gmsh/QFLUX/Python。</p></div>
+    <div class="pcard"><h4>支点二：可信验收</h4><p>阶段推进依赖前置条件、产物哈希、独立回读与残差证据，而不是“进程退出即成功”。这是与普通脚本封装的核心差异。</p></div>
+    <div class="pcard"><h4>支点三：资产复用</h4><p>案例、结果、技能、知识、经验都被保存并可再次使用；打开旧案例先做复用判定，避免重复算或误用旧结果。</p></div>
+  </div>
+
+  <h3>能力体系结论</h3>
+  <ul class="clean">
+    <li><span class="tag conf">已确认</span>57 项功能全部有唯一主要归属，覆盖 7 大能力域、24 个能力项；无遗漏、无重复计数。</li>
+    <li><span class="tag conf">已确认</span>主链路完整：就绪 → 表达 → 执行 → 验收 → 复用；扩展与安全质量作为横向支撑。</li>
+    <li><span class="tag conf">已确认</span>产品差异点集中在“可信验收”和“资产复用”，不是单纯的对话界面或命令封装。</li>
+    <li><span class="tag no">边界</span>不包含 CAD/网格/CFD 算法本身、QFLUX 安装包与许可证、FreeCAD/Gmsh 二进制、超算调度。</li>
+    <li><span class="tag no">边界</span>最终物理正确性、数值精度与工程适用性仍需测试工程师在目标机器验收，不能由编排层替代。</li>
+    <li><span class="tag todo">待确认</span>文档口径仍有历史残留：<code>MODULE_MAP.md</code> 为 v0.1.47，README 第 6 节写“12 个工具”，与当前 20 个工具不一致。</li>
+    <li><span class="tag todo">待确认</span>Linux 可构建，但原生窗口/进程组等平台分支未在真实机器实跑；对外发布需明确平台验收范围。</li>
+  </ul>
+
+  <div class="callout">
+    <b>给产品与测试的共同语言：</b>讨论需求时先问“它增强哪个能力域、哪个能力项、对应哪些 F 编号”，再问“用户能看到什么结果、失败时如何解释”。这样能避免把实现细节当成用户价值，也能避免新增功能没有归属。
+  </div>
+</section>
+</main>
+
+<footer>
+  生成依据：CFD-AGENT 仓库当前工作区源码（v0.1.57，提交 5eacff1）；整理日期：2026-12-16。本材料为产品能力梳理，不替代代码审核与真实 CFD 验收结论。
+</footer>
+</body>
+</html>

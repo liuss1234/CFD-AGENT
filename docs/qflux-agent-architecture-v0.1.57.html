@@ -144,6 +144,10 @@
 <section id="overview">
   <h2><span class="num">0</span>阅读说明与结论</h2>
   <p class="sub">先给结论，再给细节；所有判断均以仓库当前源码为准，不把 README 中的历史描述当作已实现能力。</p>
+  <div class="callout">
+    <b>产品视角版本：</b>同一批 57 项功能已按用户价值与使用场景重新归并为 7 大能力域、24 个能力项，见
+    <a href="qflux-agent-capability-system-v0.1.57.html">QFLUX Agent 产品能力体系</a>；本页继续保留源码级实现明细。
+  </div>
   <div class="callout ok">
     <b>结论：</b>当前版本是一套“编排壳 + 外部工具适配器”。它不实现 CAD、网格或 CFD 算法，而是把自然语言请求拆成受控工具调用，
     通过 FreeCAD/Gmsh/QFLUX 的命令行或 MCP 宿主执行，并用产物哈希、独立回读与残差核验决定阶段是否真正完成。
