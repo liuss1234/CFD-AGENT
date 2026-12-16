@@ -1,6 +1,6 @@
 # qflux-agent 模块依赖与调用关系清单
 
-> 版本基准：v0.1.59（HEAD 实测，`wc -l` 过滤空行）　｜　统计口径：`src/**/*.rs`，行数为非空行
+> 版本基准：v0.1.60（HEAD 实测，`wc -l` 过滤空行）　｜　统计口径：`src/**/*.rs`，行数为非空行
 > 生成方式：扫描全部 `mod` 声明与 `use crate::` 依赖，并抽取关键函数调用点核对
 
 ---
@@ -12,7 +12,7 @@
 | Rust 源文件 | 98 个（含测试文件） |
 | 非空代码行 | 44,344 |
 | 顶层模块 | 37 个（main.rs 声明） |
-| 对外工具 | 24 个（`tools::defs()`；`qflux_job` 7 个动作） |
+| 对外工具 | 27 个（`tools::defs()`；`qflux_job` 7 个动作） |
 | 界面视图 | 4 个（Chat / History / Results / Settings） |
 | 工作流阶段 | 4 个（几何 → 网格 → 求解 → 后处理） |
 
@@ -42,7 +42,7 @@
          │              └───────────┘  └───────────┘
          │                    │
          │              ┌─────▼─────────────────────────────┐
-         │              │ tools/ 24 个工具 + workflow_config │
+         │              │ tools/ 27 个工具 + workflow_config │
          │              │ 声明式阶段校验 + outcome 结构化落盘 │
          │              └─────┬─────────────────────────────┘
          │                    │
@@ -109,6 +109,10 @@
 | `workflow_config.rs` + `post.rs` | 563 + 173 | 声明式阶段配置、前置条件、glob 越界校验、阶段推进与回退 |
 | `progress.rs` | 245 | 依据命令/工具特征推断阶段 |
 | `run_store.rs` | 131 | run 目录、唯一 ID、当前 run 检索 |
+| `sweep.rs` | 420 | v0.1.60 B1 参数扫描：白名单映射、2–5 工况、失败隔离、续跑、not_started、每 run 复现卡 |
+| `compare.rs` | 330 | v0.1.60 B2 多方案对比：对比表、baseline delta、设置/输入/结果差异、离线 HTML/CSV |
+| `templates.rs` | 420 | v0.1.60 B3 模板库：5 类内置模板、版本固定、企业导入导出、预检 R9 偏差 |
+| `textdecode.rs` | 120 | S2-01/12/13：UTF-16/GBK/UTF-8 解码与轮转安全的日志尾部读取 |
 | `solver_job.rs` | 1,721 | 离线 QSolver 任务：提交、状态派生、监控、校验、中止 `stop`、异常处置 `inspect` / `resolve_failed` |
 | `pdf.rs` | 1,177 | PDF 文本层抽取、页标记、失败分级、SHA256 缓存与 `read_pdf` 工具 |
 
