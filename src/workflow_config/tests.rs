@@ -278,6 +278,13 @@ fn main(){let a=std::env::args().skip(1).collect::<Vec<_>>();
   if !serial {
    fixture.cfg.qflux.partition=partition.to_string_lossy().into();
    let failed=fixture.call("qflux_run",r#"{"stage":"partition"}"#);assert!(!failed.ok);
+   // r4：分区失败也计入重跑额度，未确认前第二次直接阻断。
+   let blocked=fixture.call("qflux_run",r#"{"stage":"partition"}"#);
+   assert!(!blocked.ok && blocked.content.contains("重跑"),"{}",blocked.content);
+   let state=crate::diagnosis::rerun_state(&fixture.root);
+   assert_eq!(state.stage,"partition");
+   crate::diagnosis::request_rerun(&fixture.root,&state.diagnosis_id,Some("测试工程师".into())).unwrap();
+   crate::diagnosis::authorize(&fixture.root,&state.diagnosis_id,true).unwrap();
    std::fs::write(project.join("partition-ok.marker"),"fixture").unwrap();
    let retried=fixture.call("qflux_run",r#"{"stage":"partition"}"#);assert!(retried.ok && retried.content.contains("old partial absent true"),"{}",retried.content);
    let records=history(&fixture.root).unwrap();assert!(records.iter().filter(|r|r.run.stage_name=="partition_parallel").flat_map(|r|&r.artifacts).all(|a|!a.verified),"记录分区文件不等于独立 CFD 验证通过");

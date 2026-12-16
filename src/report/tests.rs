@@ -22,11 +22,12 @@ fn make(name: &str, cells: u64, sicn: f64, rpm: f64, with_precheck: bool) -> Cas
     let mut setup = json!({
         "naming_version": "v0.1.59", "model": "example_fan", "rpm": rpm,
         "mesh": {"zone_cells": {"fluid_stationary": cells / 2, "fluid_rotating": cells / 2}},
-        "boundaries": ["Wall"],
+        "boundaries": ["Wall", "interface_rotor_stator_stationary", "interface_rotor_stator_rotating"],
         "physics": {"omega_rad_s": rpm * std::f64::consts::PI / 30.0, "energy": false, "gravity": false,
             "density_kg_m3": 1.184, "viscosity_Pa_s": 1.849e-05, "temperature_K": 298.15, "reference_pressure_Pa": 101325.0},
         "solver": {"cores": 4, "max_iterations": 3000, "save_interval": 100,
             "initial_k_m2_s2": 0.00375, "initial_epsilon_m2_s3": 0.00866430437576842},
+        "exceptions": {"internal_interface": true},
         "reference_frames": [
             {"zone": "fluid_stationary", "boundaries": [], "frame": 0},
             {"zone": "fluid_rotating", "boundaries": ["Wall"], "frame": 1}
@@ -40,7 +41,11 @@ fn make(name: &str, cells: u64, sicn: f64, rpm: f64, with_precheck: bool) -> Cas
         "kind": "mesh", "valid": true, "units": "m", "dimension": 3,
         "cells": cells, "nodes": cells / 5, "min_sicn": sicn,
         "bbox": [[-3.25, -3.25, 0.0], [3.25, 3.25, 4.0]],
-        "physical_groups": [{"dimension": 2, "name": "Wall"}],
+        "physical_groups": [
+            {"dimension": 2, "name": "Wall"},
+            {"dimension": 2, "name": "interface_rotor_stator_stationary"},
+            {"dimension": 2, "name": "interface_rotor_stator_rotating"}
+        ],
         "gmsh_version": "4.13.1"
     });
     let outcome = json!({
