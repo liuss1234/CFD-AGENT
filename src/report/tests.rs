@@ -1,0 +1,127 @@
+//! A3 证据报告回归：自包含离线、数值与来源一致、20 个案例全部生成。
+
+use super::*;
+use serde_json::json;
+
+struct Case {
+    root: PathBuf,
+}
+
+impl Drop for Case {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+#[allow(clippy::type_complexity)]
+fn make(name: &str, cells: u64, sicn: f64, rpm: f64, with_precheck: bool) -> Case {
+    let root = std::env::temp_dir().join(format!("qfa-report-{}-{name}", crate::run_store::unique_id()));
+    std::fs::create_dir_all(root.join("03_project")).unwrap();
+    std::fs::create_dir_all(root.join("00_agent/runs/run-1/stages/mesh")).unwrap();
+    std::fs::write(root.join("03_project/fan.qfx"), b"qfx fixture for report").unwrap();
+    let mut setup = json!({
+        "naming_version": "v0.1.59", "model": "example_fan", "rpm": rpm,
+        "mesh": {"zone_cells": {"fluid_stationary": cells / 2, "fluid_rotating": cells / 2}},
+        "boundaries": ["Wall", "Wall_rotating"],
+        "physics": {"omega_rad_s": rpm * std::f64::consts::PI / 30.0, "energy": false, "gravity": false,
+            "density_kg_m3": 1.184, "viscosity_Pa_s": 1.849e-05, "temperature_K": 298.15, "reference_pressure_Pa": 101325.0},
+        "solver": {"cores": 4, "max_iterations": 3000, "save_interval": 100,
+            "initial_k_m2_s2": 0.00375, "initial_epsilon_m2_s3": 0.00866430437576842},
+        "reference_frames": [
+            {"zone": "fluid_stationary", "boundaries": ["Wall"], "frame": 0},
+            {"zone": "fluid_rotating", "boundaries": ["Wall_rotating"], "frame": 1}
+        ],
+        "measurement": {"radius_m": 0.7, "diameter_m": 1.4, "center_m": [0.0, 0.0, 1.0]},
+    });
+    // 让网格哈希来自实际文件，保证预检可通过。
+    setup["mesh"]["sha256"] = json!(crate::validation::sha256(&root.join("03_project/fan.qfx")).unwrap());
+    std::fs::write(root.join("03_project/fan.setup.json"), serde_json::to_vec(&setup).unwrap()).unwrap();
+    let mesh = json!({
+        "kind": "mesh", "valid": true, "units": "m", "dimension": 3,
+        "cells": cells, "nodes": cells / 5, "min_sicn": sicn,
+        "bbox": [[-3.25, -3.25, 0.0], [3.25, 3.25, 4.0]],
+        "physical_groups": [{"dimension": 2, "name": "Wall"}, {"dimension": 2, "name": "Wall_rotating"}],
+        "gmsh_version": "4.13.1"
+    });
+    let outcome = json!({
+        "status": "Succeeded", "stage": "mesh",
+        "metrics": {"validation_reports": [{"input": "02_mesh/mesh.msh", "kind": "mesh", "accepted": true, "report": mesh}]},
+        "artifacts": [], "message": "", "error": null, "workflow": null
+    });
+    std::fs::write(root.join("00_agent/runs/run-1/stages/mesh/result.json"), serde_json::to_vec(&outcome).unwrap()).unwrap();
+    if with_precheck {
+        let cfg = crate::config::Config::default();
+        crate::precheck::run(&root, &cfg).unwrap();
+    }
+    Case { root }
+}
+
+/// 20 个案例 100% 生成，且报告中的关键数值与来源 JSON 一致。
+#[test]
+fn twenty_cases_generate_with_consistent_numbers() {
+    let cfg = crate::config::Config::default();
+    for index in 0..20 {
+        let cells = 100_000 + index * 13_700;
+        let sicn = 0.11 + index as f64 * 0.017;
+        let rpm = 90.0 + index as f64 * 15.0;
+        let case = make(&format!("case{index}"), cells, sicn, rpm, index % 2 == 0);
+        let report = build(&case.root, &cfg).unwrap();
+        assert!(report.path.is_file(), "案例 {index} 未生成报告");
+        for expected in [cells.to_string(), format!("{sicn:.6}"), format!("{rpm:.1}")] {
+            assert!(report.html.contains(&expected), "案例 {index} 报告缺少数值 {expected}");
+        }
+        let sha = report.card.inputs["qfx"]["sha256"].as_str().unwrap();
+        assert_eq!(sha.len(), 64);
+        assert!(report.html.contains(sha), "报告缺少输入哈希");
+        assert!(report.html.contains(&report.card.deterministic_hash));
+        let _ = std::fs::remove_dir_all(&case.root);
+    }
+}
+
+/// 报告离线自包含：不含外部脚本/样式/链接，也不引用 http(s)。
+#[test]
+fn report_is_offline_and_self_contained() {
+    let cfg = crate::config::Config::default();
+    let case = make("offline", 330_000, 0.42, 180.0, true);
+    let report = build(&case.root, &cfg).unwrap();
+    for banned in ["http://", "https://", "<script src", "<link rel=\"stylesheet\"", "@import"] {
+        assert!(!report.html.contains(banned), "报告不应包含 {banned}");
+    }
+    assert!(report.html.contains("<style>"));
+    assert!(report.html.contains("不构成网格无关性、实验精度或工程验收结论"));
+    assert!(report.html.contains("预检通过"), "预检结论应进入报告");
+    assert!(report.html.contains("Wall_rotating"));
+}
+
+/// 缺字段标注“未记录”，且不因缺证据编造数值。
+#[test]
+fn missing_evidence_is_marked_not_invented() {
+    let root = std::env::temp_dir().join(format!("qfa-report-empty-{}", crate::run_store::unique_id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let cfg = crate::config::Config::default();
+    let report = build(&root, &cfg).unwrap();
+    assert!(report.html.contains("未记录"));
+    assert!(!report.html.contains("预检通过"), "没有预检时不得声称通过");
+    assert!(!report.html.contains("<polyline"), "没有残差时不得绘制曲线");
+    assert!(report.card.missing.iter().any(|item| item.contains("未记录")));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// 残差序列进入报告并影响曲线点数，不产生凭空数值。
+#[test]
+fn residual_series_is_rendered_from_source() {
+    let cfg = crate::config::Config::default();
+    let case = make("residual", 210_000, 0.31, 120.0, false);
+    let file = case.root.join("04_results/monitor-residual.dat");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let mut text = String::from("# iter continuity x-momentum y-momentum z-momentum\n");
+    for iter in 1..=50 {
+        let value = 1.0e-2 * (0.9_f64).powi(iter);
+        text.push_str(&format!("{iter} {value:.6e} {value:.6e} {value:.6e} {value:.6e}\n"));
+    }
+    std::fs::write(&file, text).unwrap();
+    let report = build(&case.root, &cfg).unwrap();
+    assert!(report.html.contains("<polyline"));
+    assert!(report.html.contains("迭代 1 → 50"));
+    assert_eq!(report.data["residuals"].as_array().unwrap().len(), 50);
+}
