@@ -294,7 +294,8 @@ fn script_mentions_solver(path: &Path) -> bool {
         return false;
     }
     let Ok(bytes) = std::fs::read(path) else { return false };
-    let text = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
+    // S2-01：UTF-16LE/BE 脚本先按 BOM/零字节特征解码，否则 NUL 间隔会让关键词永不命中。
+    let text = crate::textdecode::decode(&bytes).to_ascii_lowercase();
     SOLVER_MARKERS.iter().any(|marker| text.contains(marker))
 }
 
@@ -376,7 +377,11 @@ fn powershell_encoded(args: &[String]) -> Option<String> {
     let mut iter = args.iter();
     while let Some(argument) = iter.next() {
         let flag = argument.trim().to_ascii_lowercase();
-        if matches!(flag.as_str(), "-encodedcommand" | "-enc" | "-ec" | "-e") {
+        // PowerShell 接受唯一前缀：-e / -en / -enc / -enco 均等价于 -EncodedCommand。
+        if matches!(
+            flag.as_str(),
+            "-encodedcommand" | "-enc" | "-enco" | "-en" | "-ec" | "-e"
+        ) {
             let payload = iter.next()?.trim().trim_matches('"');
             let bytes = base64_decode(payload)?;
             let units = bytes

@@ -525,7 +525,8 @@ pub(crate) fn qflux_script_source(raw: &str, ctx: &ToolCtx) -> Result<String> {
                 bail!("实时脚本应为 .py 文件");
             }
             if std::fs::metadata(&path)?.len() > 2 * 1024 * 1024 { bail!("脚本超过 2 MiB，请拆分"); }
-            std::fs::read_to_string(path).context("实时脚本必须采用 UTF-8 编码")?
+            // S2-01：UTF-16 脚本按 BOM/零字节特征解码后再校验，不能整份拒绝。
+            crate::textdecode::decode(&std::fs::read(path)?)
         }
         _ => bail!("qflux_execute 的 code 与 script 必须二选一，且不得为空"),
     };

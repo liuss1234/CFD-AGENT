@@ -21,12 +21,29 @@ use std::{
 
 #[derive(Serialize, Deserialize)]
 struct Request {
+    /// S2-03：旧 payload 没有 root；默认空值，按任务目录反推案例根目录。
+    #[serde(default)]
     root: PathBuf,
     dir: PathBuf,
     install: PathBuf,
     cores: u32,
     timeout: u64,
     token: String,
+}
+
+impl Request {
+    /// 兼容旧 payload：root 缺失时从 `root/03_project/qflux_runs/job-*` 反推。
+    fn case_root(&self) -> PathBuf {
+        if self.root.as_os_str().is_empty() {
+            self.dir
+                .ancestors()
+                .nth(3)
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| self.dir.clone())
+        } else {
+            self.root.clone()
+        }
+    }
 }
 fn directory(root: &Path, id: &str) -> Result<PathBuf> {
     ensure!(
@@ -877,7 +894,7 @@ pub(crate) fn worker() -> Result<()> {
     // 后台任务失败同样进入诊断与重跑额度，避免 qflux_job 成为绕过人工确认的入口；
     // 用户主动取消不是失败，不写诊断、不占重跑额度。
     if result.is_err() && should_record(&s) {
-        record_failure(&req.root, &req.dir, &s);
+        record_failure(&req.case_root(), &req.dir, &s);
     }
     result
 }
@@ -906,20 +923,14 @@ fn record_failure(root: &Path, dir: &Path, state: &Value) {
     // 求解输出分散在四类文件：worker 错误、solver 的 stdout/stderr、监控时间线。
     // 按字节定位尾部，避免整份读入；from_utf8_lossy 保证 GBK 等非 UTF-8 日志不会整份被跳过。
     for name in ["stdout.log", "stderr.log", "timeline.txt", "worker.log"] {
-        let Ok(mut file) = std::fs::File::open(dir.join(name)) else { continue };
-        let Ok(meta) = file.metadata() else { continue };
-        use std::io::{Read, Seek, SeekFrom};
-        if meta.len() > TAIL_BYTES && file.seek(SeekFrom::Start(meta.len() - TAIL_BYTES)).is_err() {
+        // S2-12/S2-13：按字节读尾部，UTF-16/GBK 统一解码；轮转或截断时重开文件。
+        let Some(text) = crate::textdecode::read_tail_text(&dir.join(name), TAIL_BYTES) else {
             continue;
-        }
-        let mut buffer = Vec::new();
-        if file.take(TAIL_BYTES).read_to_end(&mut buffer).is_err() {
-            continue;
-        }
+        };
         log.push_str("\n--- ");
         log.push_str(name);
         log.push_str(" ---\n");
-        log.push_str(&String::from_utf8_lossy(&buffer));
+        log.push_str(&text);
     }
     if crate::diagnosis::looks_runtime(&log) {
         let _ = crate::diagnosis::from_failure(root, "solve", &log);
@@ -1049,6 +1060,15 @@ fn latest_field(dir: &Path) -> Result<(u64, PathBuf)> {
         .context("未发现非零步末场，不能确认结果")
 }
 
+/// S2-08：监控文件列名大小写不敏感，统一输出规范键，避免同一指标出现重复键。
+fn normalize_metric_key(key: &str) -> String {
+    if key.eq_ignore_ascii_case("minsicn") || key.eq_ignore_ascii_case("min_sicn") {
+        "minSICN".into()
+    } else {
+        key.to_string()
+    }
+}
+
 // Read headers and the last complete row only. Never load 3D DAT files to read monitors.
 fn monitor(p: &Path) -> Result<Option<Value>> {
     let mut f = File::open(p)?;
@@ -1059,7 +1079,11 @@ fn monitor(p: &Path) -> Result<Option<Value>> {
     let Some(header) = text.lines().find(|l| l.trim_start().starts_with("#iter")) else {
         return Ok(None);
     };
-    let keys = header.split_whitespace().skip(1).collect::<Vec<_>>();
+    let keys = header
+        .split_whitespace()
+        .skip(1)
+        .map(normalize_metric_key)
+        .collect::<Vec<_>>();
     if keys.is_empty() {
         return Ok(None);
     }
@@ -1087,7 +1111,7 @@ fn monitor(p: &Path) -> Result<Option<Value>> {
         if values.len() != keys.len() || !values.iter().all(|x| x.is_finite()) {
             continue;
         }
-        let fields: std::collections::BTreeMap<_, _> = keys.iter().copied().zip(values).collect();
+        let fields: std::collections::BTreeMap<_, _> = keys.iter().cloned().zip(values).collect();
         return Ok(Some(
             json!({"file":p.file_name().and_then(|v|v.to_str()),"iteration":iter,"values":fields}),
         ));
@@ -1146,6 +1170,23 @@ mod tests {
         assert_eq!(all[0]["values"]["Total.z"], 0.0025);
         fs::remove_dir_all(root).unwrap();
     }
+    /// S2-08：监控列名大小写不敏感，输出规范键且不产生重复键。
+    #[test]
+    fn monitor_normalizes_minsicn_case_variants() {
+        let root = temp();
+        for name in ["minSICN", "minsicn", "MinSICN", "MINSICN"] {
+            let file = root.join(format!("region-00-{name}.dat"));
+            fs::write(&file, format!("#iter {name}\n1 0.5\n")).unwrap();
+        }
+        let rows = monitors(&root, false).unwrap();
+        for row in rows.as_array().unwrap() {
+            let values = row["values"].as_object().unwrap();
+            assert_eq!(values.len(), 1, "规范键必须唯一：{values:?}");
+            assert_eq!(values["minSICN"], 0.5);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn no_old_field_or_corrupt_receipt() {
         let root = temp();
@@ -1768,6 +1809,43 @@ mod r5_tests {
         assert!(!crate::diagnosis::rerun_state(&root).diagnosis_id.is_empty(), "GBK 日志不得被整份跳过");
         crate::diagnosis::clear(&root);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// S2-12：UTF-16LE 日志不能变成 NUL 间隔，诊断仍要命中许可类别。
+    #[test]
+    fn background_failure_decodes_utf16le_logs() {
+        let root = std::env::temp_dir().join(format!("qfa-job-u16-{}", crate::run_store::unique_id()));
+        let dir = root.join(DIR_PROJECT).join("qflux_runs/job-u16");
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = "License checkout failed: license server not responding\n";
+        let mut bytes = vec![0xFF, 0xFE];
+        for unit in text.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        std::fs::write(dir.join("stderr.log"), &bytes).unwrap();
+        let state = json!({"state": "failed", "job_id": "u16", "error": ""});
+        record_failure(&root, &dir, &state);
+        let latest = crate::diagnosis::dir(&root).join("latest.json");
+        let value: Value = serde_json::from_slice(&std::fs::read(&latest).unwrap()).unwrap();
+        assert_eq!(value["candidates"][0]["category"], "license");
+        crate::diagnosis::clear(&root);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// S2-03：旧 payload 缺 root 可反序列化，新 payload 正常，非法类型仍拒绝。
+    #[test]
+    fn request_root_has_serde_default_and_derives_case_root() {
+        let base = json!({"dir":"/tmp/case/03_project/qflux_runs/job-a","install":"/opt/qflux","cores":4,"timeout":60,"token":"t"});
+        let old: Request = serde_json::from_value(base.clone()).unwrap();
+        assert!(old.root.as_os_str().is_empty());
+        assert_eq!(old.case_root(), PathBuf::from("/tmp/case"));
+        let mut with_root = base.clone();
+        with_root["root"] = json!("/data/case");
+        let new: Request = serde_json::from_value(with_root).unwrap();
+        assert_eq!(new.case_root(), PathBuf::from("/data/case"));
+        let mut bad = base;
+        bad["root"] = json!(42);
+        assert!(serde_json::from_value::<Request>(bad).is_err());
     }
 
     /// 失败日志要覆盖 stdout/stderr/timeline，避免只拼 error 落到未知类别。
