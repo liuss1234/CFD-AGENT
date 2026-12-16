@@ -26,6 +26,17 @@ pub(super) fn solve_check(ctx: &ToolCtx, dir: &Path) -> validation::SolveCheck {
     )
 }
 
+/// A2 诊断用：目录内各残差文件的末段迭代历史（迭代号, 该步最大残差）。只读。
+pub(crate) fn residual_history(dir: &Path) -> Vec<(u64, f64)> {
+    let mut history = read_residuals(dir)
+        .into_iter()
+        .flat_map(|series| series.history)
+        .collect::<Vec<_>>();
+    history.sort_by_key(|(iter, _)| *iter);
+    let start = history.len().saturating_sub(120);
+    history[start..].to_vec()
+}
+
 /// 把求解结果（从工程目录 / 案例根）复制到 04_results
 fn collect_results(src_dir: &Path, results: &Path) -> Result<Vec<String>> {
     let mut copied = Vec::new();

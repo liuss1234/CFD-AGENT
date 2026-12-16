@@ -7,7 +7,7 @@ mod files;
 mod geometry;
 mod knowledge;
 mod mesh;
-mod solver;
+pub(crate) mod solver;
 pub(crate) mod outcome;
 
 use outcome::{ToolOutcome, RECORDED_TOOLS};
@@ -201,6 +201,25 @@ pub fn defs() -> Vec<ToolDef> {
             },"required":["action"]}),
         },
         ToolDef {
+            name: "qflux_diagnose".into(),
+            description: "失败诊断（v0.1.59 A2，beta）：按日志、残差与 qflux_job 状态给出最多 3 条根因候选、证据片段、最小修复建议与置信度。只读、不自动改工程、不宣称已修复。确认重跑时传 confirm_rerun=true 并带 diagnosis_id：授权一次 qflux_run solve（同一失败最多重跑一次，仍失败需人工复核）。留空 log 时使用本次失败日志或最近输出。".into(),
+            parameters: json!({"type":"object","properties":{
+                "stage":{"type":"string","description":"失败发生的阶段，如 solve / partition / preprocess / validate"},
+                "log":{"type":"string","description":"案例内失败日志相对路径；留空使用 00_agent/diagnosis/source.log 或最近输出"},
+                "confirm_rerun":{"type":"boolean","description":"用户确认授权一次重跑；必须由用户明确要求，不能自动调用"},
+                "diagnosis_id":{"type":"string","description":"confirm_rerun 时对应的诊断编号，留空表示最近一次"}
+            }}),
+        },
+
+        ToolDef {
+            name: "qflux_report".into(),
+            description: "证据报告与复现卡（v0.1.59 A3/A4）：只读案例落盘证据，生成自包含离线 HTML 到 04_results/reports/，内含概览、工况设置、网格质量、残差曲线、验收证据哈希、复现卡、预检与诊断结论、限制声明；card_only=true 时只导出 00_agent/repro/card.json（确定性哈希，同案例重复生成一致）。不启动求解、不联网、不改写工程。".into(),
+            parameters: json!({"type":"object","properties":{
+                "card_only":{"type":"boolean","description":"只导出复现卡 JSON，不生成 HTML 报告"}
+            }}),
+        },
+
+        ToolDef {
             name: "qflux_run".into(),
             description: "执行 QFLUX 后台命令行计算，不同步当前 GUI 工程。stage 取值：preprocess（qfx→case）、partition（网格分区）、solve（求解）、recombine（合并结果）。MPI 留空或核数为 1 时自动跳过 partition/recombine，串行求解后仍核验残差。solve 可能长时间运行。GUI 导入与设置请用 qflux_execute。".into(),
             parameters: json!({
@@ -217,6 +236,16 @@ pub fn defs() -> Vec<ToolDef> {
             name: "qflux_verify".into(),
             description: "只读核验当前案例的求解结果：运行目录一致性、核心 CASE、残差收敛、数据产物与末场文件。不启动进程、不改变工作流阶段；求解结束后或怀疑结果不可用时调用，未通过会列出缺失项。".into(),
             parameters: json!({"type": "object", "properties": {}}),
+        },
+        ToolDef {
+            name: "qflux_precheck".into(),
+            description: "求解前预检（v0.1.59 A1）：按 8 类规则（单位、边界命名与交界面配对、材料物性、初始场、网格-物理匹配、流量/检测面一致性、求解器与MRF参考系、文件与命名口径版本）只读检查案例证据，给出 blocker/warning/info 三级结论、证据路径与建议。存在未豁免 blocker 时阶段闸门禁止进入 Solve。需要豁免时传 waive_code 与 waive_reason（必填理由），豁免写入 00_agent/precheck/waivers.json 可追溯；不修改工程。".into(),
+            parameters: json!({"type":"object","properties":{
+                "waive_code":{"type":"string","description":"要豁免的结论 code，如 R7_CORES_INVALID"},
+                "waive_reason":{"type":"string","description":"豁免理由，必填；写入案例记录，可追溯"},
+                "operator":{"type":"string","description":"豁免登记人（可选）"},
+                "include_info":{"type":"boolean","description":"是否在返回文本中列出 info 级结论，默认 false"}
+            }}),
         },
         ToolDef {
             name: "read_pdf".into(),
@@ -410,6 +439,9 @@ fn dispatch(config: &crate::workflow_config::WorkflowConfig, name: &str, raw_arg
         "qflux_run" => tool_qflux_run(&args, ctx, outcome),
         "qflux_validate" => tool_qflux_validate(&args, ctx, outcome),
         "qflux_verify" => tool_qflux_verify(ctx),
+        "qflux_precheck" => crate::precheck::tool(&args, ctx),
+        "qflux_diagnose" => crate::diagnosis::tool(&args, ctx),
+        "qflux_report" => crate::report::tool(&args, ctx),
         "run_command" => tool_run_command(&args, ctx),
         "stop_process" => tool_stop(ctx),
         "get_output" => tool_get_output(&args, ctx),
@@ -428,7 +460,8 @@ fn dispatch(config: &crate::workflow_config::WorkflowConfig, name: &str, raw_arg
             // 策略拒绝（实时模式路由 / 白名单 / 危险命令）说明这次调用按设计不允许执行，
             // 并非外部程序真的跑失败了：失败结果照常返回给模型，但不把工作流阶段置为
             // 「已失败」，避免一次被拒绝的尝试污染阶段标签与「最近失败」记录。
-            if !commands::is_policy_reject(&e)
+            let policy = commands::is_policy_reject(&e);
+            if !policy
                 && matches!(
                     name,
                     "run_command" | "run_geometry" | "run_mesh" | "qflux_run"
@@ -442,10 +475,19 @@ fn dispatch(config: &crate::workflow_config::WorkflowConfig, name: &str, raw_arg
                 }
                 (ctx.emit)(ToolEv::Stage(Stage::Failed.label().into()));
             }
-            ToolOut {
-                ok: false,
-                content: format!("执行失败：{e:#}"),
+            let mut content = format!("执行失败：{e:#}");
+            // A2：求解/回读失败附上诊断候选与证据；只读、不自动重跑。
+            if !policy
+                && matches!(name, "qflux_run" | "qflux_validate")
+                && crate::diagnosis::looks_runtime(&content)
+            {
+                let root = common::paths::case_root(ctx);
+                if let Some((_, text)) = crate::diagnosis::from_failure(&root, name, &ctx.wf.tail(120)) {
+                    content.push_str("\n\n");
+                    content.push_str(&text);
+                }
             }
+            ToolOut { ok: false, content }
         }
     }
 }

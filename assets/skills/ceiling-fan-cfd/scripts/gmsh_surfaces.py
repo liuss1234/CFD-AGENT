@@ -4,11 +4,15 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from fan_case import CONFIG_REL,read_json,write_json,validate_config,digest
+from fan_case import CONFIG_REL,read_json,write_json,validate_config,digest,canonical_boundary,wall_boundaries,boundary_pairs
 
 # 本工具只输出线性三角表面，带棱柱层的体网格由STAR生成。
 ZONES=('fluid_stationary','fluid_rotating')
 TARGET_API_MAJOR=4
+# 名称一律取自 references/boundary-names.json；内部交界面对是命名表唯一例外。
+WALLS=tuple(wall_boundaries())
+PAIR=next((a,b) for a,b,exception in boundary_pairs() if exception)
+INTERFACE={'fluid_stationary':PAIR[0],'fluid_rotating':PAIR[1]}
 
 
 def imported(gmsh, path, name, scale):
@@ -22,7 +26,7 @@ def imported(gmsh, path, name, scale):
 
 
 def run(action, case, domain, labels, output, cad_unit):
-    """inspect生成待标注清单；mesh拒绝来源/版本不符及漏标面。"""
+    """inspect生成待标注清单；mesh拒绝来源/版本不符及漏标面，旧名只提示迁移。"""
     import gmsh
     cfg=read_json(Path(case)/CONFIG_REL);validate_config(cfg);domain=Path(domain);out=Path(output)
     if out.exists():raise FileExistsError(out)
@@ -45,17 +49,17 @@ def run(action, case, domain, labels, output, cad_unit):
             if action=='mesh':
                 expected=mapping['zones'][zone]
                 if expected['source_sha256']!=sha:raise ValueError('CAD来源已改变，请重新标面')
-                face_labels={int(k):v for k,v in expected['face_labels'].items()}
+                face_labels={int(k):canonical_boundary(v) for k,v in expected['face_labels'].items()}
                 if set(face_labels)!=set(oriented):raise ValueError('面标签有缺失或多余：'+zone)
-                if any(not isinstance(n,str) or not n.startswith(('wall_','if_')) or not n.isascii() or not n.replace('_','').isalnum() for n in face_labels.values()):raise ValueError('边界名需为ASCII语义wall_/if_')
                 groups={}
                 for tag,name in face_labels.items():groups.setdefault(name,[]).append(tag)
-                interface='if_rotor_rot' if zone=='fluid_rotating' else 'if_rotor_stat'
-                if interface not in groups:raise ValueError('缺旋转接口侧：'+interface)
+                interface=INTERFACE[zone]
+                if interface not in groups:raise ValueError('缺内部交界面对应侧：'+interface)
                 for name,tags in groups.items():gmsh.model.addPhysicalGroup(2,tags,name=name)
                 gmsh.model.addPhysicalGroup(3,[vol],name=zone)
-                mesh=cfg['mesh'];surfaces=[t for t,n in face_labels.items() if n.startswith(('wall_blades','wall_hub','wall_fan_fixed'))]
-                if not surfaces:raise ValueError('未标注任何产品表面')
+                # 逐部件壁面名退役后，叶片/轮毂局部加密按参考系壁面 Wall_rotating 取面；没有旋转壁面时退回全部壁面。
+                mesh=cfg['mesh'];surfaces=[t for t,n in face_labels.items() if n=='Wall_rotating'] or [t for t,n in face_labels.items() if n in WALLS]
+                if not surfaces:raise ValueError('未标注任何壁面：'+zone)
                 distance=gmsh.model.mesh.field.add('Distance');gmsh.model.mesh.field.setNumbers(distance,'SurfacesList',surfaces)
                 gmsh.model.mesh.field.setNumber(distance,'Sampling',150)
                 threshold=gmsh.model.mesh.field.add('Threshold')

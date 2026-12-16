@@ -4,7 +4,13 @@ import argparse
 import math
 import sys
 from pathlib import Path
-from fan_case import CONFIG_REL,read_json,write_json,validate_config,digest,positive
+from fan_case import CONFIG_REL,read_json,write_json,validate_config,digest,positive,boundary_frame,boundary_pairs,wall_boundaries
+
+# 边界面名取自命名表：每区壁面按参考系统一，内部交界面对是唯一例外。
+WALLS=wall_boundaries()
+PAIR=next((a,b) for a,b,exception in boundary_pairs() if exception)
+BOUNDARIES={'fluid_stationary':[n for n in WALLS if boundary_frame(n)==0]+[PAIR[0]],
+            'fluid_rotating':[n for n in WALLS if boundary_frame(n)==1]+[PAIR[1]]}
 
 
 def build(case, fan_path, output, audit):
@@ -44,7 +50,7 @@ def build(case, fan_path, output, audit):
     rotating=air.common(rotor).removeSplitter();stationary=air.cut(rotor).removeSplitter()
     top=Part.makeBox(w,w,h-split*1000,App.Vector(-w/2,-w/2,split*1000))
     shapes=dict(fluid_stationary=stationary,fluid_rotating=rotating,fan_product=fan,inner_screen=screen,
-                wall_fan_fixed=fan.common(top).removeSplitter(),wall_fan_rotating=fan.cut(top).removeSplitter())
+                fan_fixed_part=fan.common(top).removeSplitter(),fan_rotating_part=fan.cut(top).removeSplitter())
     reports={}
     for name,shape in shapes.items():
         if not shape.isValid() or not shape.isClosed() or shape.Volume<=0:raise ValueError('无效实体：'+name)
@@ -55,7 +61,7 @@ def build(case, fan_path, output, audit):
     out.mkdir(parents=True)
     for name,shape in shapes.items():shape.exportBrep(str(out/(name+'_mm.brep')))
     result=dict(passed=True,source_sha256=digest(fan_path),units='mm',shapes=reports,
-                overlap_mm3=overlap,volume_balance_relative=error,
+                overlap_mm3=overlap,volume_balance_relative=error,boundary_names=BOUNDARIES,
                 arrangement='parameterized project room; verify physical screen arrangement')
     write_json(audit,result);return result
 

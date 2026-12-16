@@ -5,15 +5,15 @@
 
 测试入口、实际覆盖和未完成的验收项见[验证说明](validation/README.md)。
 
-## 1. 本地版本 v0.1.58
+## 1. 本地版本 v0.1.59
 
-本次本地 Windows x64 测试包为 `dist/QFluxAgent-0.1.58-win64.zip`，程序、版本说明和 SHA256 清单在同一目录。仓库只跟踪源码和说明，构建产物不入库。按第 8 节可自行构建 release 版本。
+本次本地 Windows x64 测试包为 `dist/QFluxAgent-0.1.59-win64.zip`，程序、版本说明和 SHA256 清单在同一目录。仓库只跟踪源码和说明，构建产物不入库。按第 8 节可自行构建 release 版本。
 
-详见 [0.1.58 更新说明](CHANGELOG-0.1.58.md)。
+详见 [0.1.59 更新说明](CHANGELOG-0.1.59.md)。
 
 ## 2. 快速开始（Windows）
 
-1. 双击 `dist/QFluxAgent-0.1.58-win64.exe`，窗口为无边框悬浮窗，默认置顶。
+1. 双击 `dist/QFluxAgent-0.1.59-win64.exe`，窗口为无边框悬浮窗，默认置顶。
 2. 点标题栏右侧「设置」，填写：
    - **AI 引擎**：`DeepSeek / OpenAI 兼容` → Base URL `https://api.deepseek.com/v1`、自己的 API Key、该接口实际支持的模型名称；
      或选 `Ollama 本地` → 地址 `http://127.0.0.1:11434`、模型 `qwen2.5:7b`（需先 `ollama serve` 并 `ollama pull qwen2.5:7b`，模型须支持 tools）。
@@ -204,12 +204,13 @@
 - 每次执行都会写入 `<案例目录>/logs/agent-YYYYmmdd-HHMMSS.log`，界面卡片可展开查看实时输出，也可让智能体「看最后 60 行」。
 - 求解可能长时间运行；`writeControl = atEnd` 的案例中途停止不会产出流场文件（QFLUX 自身行为，非本工具限制）。
 
-## 6. 智能体能力（21 个工具）
+## 6. 智能体能力（24 个工具）
 
 - 配置与状态：`configure`、`get_state`、`create_case`、`update_plan`
 - 文件：`write_file`、`write_files`、`read_file`、`list_files`、`read_pdf`
 - 几何与网格：`run_geometry`、`run_mesh`
 - 求解：`qflux_validate`、`qflux_execute`（GUI 宿主直通）、`qflux_run`、`qflux_job`、`qflux_verify`
+- 可验证（v0.1.59）：`qflux_precheck`（求解前预检与豁免）、`qflux_diagnose`（失败诊断，beta）、`qflux_report`（证据报告 / 复现卡）
 - 命令与进程：`run_command`、`stop_process`、`get_output`
 - 知识库：`search_kb`、`read_kb`
 
@@ -229,6 +230,25 @@
 - 知识库：识别 `.pdf` 并把抽取文本纳入列表、`search_kb`（命中标注行号与可判定页码）与 `read_kb`；失败或超限的 PDF 在设置页显示状态与原因，但不参与检索；抽取文本超过 2 MiB 时显示「可检索（已截断至前 2 MiB）」。缓存按源文件 SHA256 与抽取器版本失效。
 - 失败分级：`encrypted`（不带解密，请提供无密码版本）、`no_text_layer`（疑似扫描件，需先 OCR）、`font_missing`（字体缺少 ToUnicode，文本可能乱码）、`corrupt`、`empty`、`too_large`、`unsupported`。任何失败都不返回空文本冒充成功。本版不做 OCR、解密、版面/表格还原与图片抽取，也不执行 PDF 内嵌脚本、动作或外链。
 
+### 可验证（v0.1.59：A0–A5）
+
+本版只做「可验证」的 P0 能力，不包含参数扫描、模板库、审批 UI、Reviewer、MCP Server、语音、生成式几何、云/HPC 与代理模型。
+
+- **A0 边界面命名表**：随包示例与技能统一到 `inlet`、`outlet`、`interface_inlet_stationary/rotating`、`interface_outlet_stationary/rotating`、`Wall`；另有且仅有两类例外：`Wall_rotating`（旋转参考系壁面）与 `interface_rotor_stator_stationary/rotating`（内部旋转/静止交界面，默认不启用，须 V-1 真机回读）。旧名（`wall_*`、`if_rotor_*`）只读兼容并提示迁移，新示例/模板/报告不再出现逐面壁面名。命名表以 `assets/skills/*/references/boundary-names.json` 为单一来源，脚本在运行时读取，Rust 侧 `src/boundary_names.rs` 编译期内嵌并用测试保证两份副本一致。
+- **A1 求解前预检**：`qflux_precheck` 按 8 类规则（单位/量纲、边界与交界面配对、材料物性、初始场、网格-物理匹配、流量/检测面一致性、求解器与 MRF 参考系、文件与命名口径版本）只读检查，输出 blocker/warning/info、证据路径与可执行建议；存在未豁免 blocker 时程序在进入 Solve 前强制拦截。豁免必须填理由并写入 `00_agent/precheck/waivers.json`，可追溯。结果页「预检与证据」卡片支持运行预检、一键跳到证据文件、生成报告与导出复现卡。
+- **A2 失败诊断（beta）**：`qflux_diagnose` 基于日志、残差序列与任务状态给出最多 3 条根因候选、证据片段、最小修复建议与置信度，覆盖输入路径、许可、MPI、内存、网格、边界、发散、版本、GUI 宿主等类别。没有正式错误码，因此结论按「诊断助手」口径，不宣称已定位根因。同一失败重复出现时程序停止自动重跑，需用户确认后授权一次（`confirm_rerun=true`），仍失败则停下等人工复核。
+- **A3 证据报告**：`qflux_report` 生成自包含离线 HTML（概览、工况设置、网格质量、残差曲线、验收证据哈希、复现卡、预检与诊断结论、限制声明），写到 `04_results/reports/`，不联网、不启动求解，数值全部来自案例落盘文件。
+- **A4 复现卡**：同一命令的 `card_only=true` 导出 `00_agent/repro/card.json`，记录版本、输入哈希、环境、阶段状态与命名口径；易变字段不参与确定性哈希，同一案例重复生成哈希一致。
+- **A5 Bench v0**：一条命令跑完 mock/契约层 12 个任务并输出 JSON + HTML：
+
+```bash
+cargo run --locked -- --bench mock --out validation/bench/out
+```
+
+  报告含通过数、首次通过率、调用次数、人工干预次数、耗时、失败类别与上一版本对比；token 在契约层记为 0 并注明原因。真实链路仍需人工抽样，本版不宣称全链路自动验收。
+
+**自测口径（v0.1.59）**：预检 20 个缺陷样本召回 20/20、10 个正常样本误报 0/10；诊断 20 个历史失败样本 top-3 命中 20/20；证据报告 20 个案例 100% 生成且关键数值与来源一致；复现卡重复生成哈希 3/3 一致；Bench 12/12 通过。V-1（QFLUX 是否接受统一 `Wall`、是否要求内部交界面独立配对、同名校验规则）尚未真机验证，已按「可加唯一例外」的方式实现并在设置/文档中标注待回读。
+
 ## 7. 安全限制
 
 - 文件读写只允许在工作目录与当前案例目录内（路径做词法归一化，拒绝 `..` 逃逸）。
@@ -243,10 +263,10 @@
 
 ```powershell
 # ui profile：Mock LLM + 假宿主，毫秒级回放，不碰真实模型与 CFD；工作区自动落在临时目录
-.\QFluxAgent-0.1.58-win64.exe --test-harness --profile ui
+.\QFluxAgent-0.1.59-win64.exe --test-harness --profile ui
 
 # e2e profile：真实 LLM、真实 MCP 宿主与真实求解
-.\QFluxAgent-0.1.58-win64.exe --test-harness --profile e2e
+.\QFluxAgent-0.1.59-win64.exe --test-harness --profile e2e
 
 # 其他参数：--hidden 只做状态树巡检；--scenario text|tool 控制 Mock 回放；--allow-destructive 放行停止/删除类控件
 ```
@@ -257,7 +277,7 @@ MCP 客户端配置示例：
 {
   "mcpServers": {
     "qflux-harness": {
-      "command": "C:\\QAgent\\dist\\QFluxAgent-0.1.58-win64.exe",
+      "command": "C:\\QAgent\\dist\\QFluxAgent-0.1.59-win64.exe",
       "args": ["--test-harness", "--profile", "ui"]
     }
   }
@@ -312,7 +332,7 @@ cargo test --locked                  # 并发
 cargo test --locked -- --test-threads=1   # 串行
 ```
 
-v0.1.58 结果：串行与并发均为 **348 passed / 0 failed / 3 ignored**。3 个 ignored 为既有显式用例（真实工具驱动、Markdown 离屏预览、历史页离屏预览），新增功能测试未被忽略。
+v0.1.59 结果：**376 passed / 0 failed / 3 ignored**（v0.1.58 基线 348）。3 个 ignored 为既有显式用例（真实工具驱动、Markdown 离屏预览、历史页离屏预览），新增功能测试未被忽略。
 
 覆盖：配置读写与兼容回退、参数模板解析（含 Windows 反斜杠路径）、QFLUX 命令组装、路径越界拦截、
 文件读写工具、日志截断、离线任务列表/中止/异常处置、PDF 抽取分级与缓存失效，以及内置 mock OpenAI 服务的端到端测试（流式解析 + 工具调用 + 文件落盘）。
@@ -325,7 +345,7 @@ src/
 ├── config.rs      配置结构、默认值、持久化、脱敏摘要
 ├── llm/           模型接入（mod / openai / ollama / transport）
 ├── agent.rs       智能体线程外壳；agent/ 拆分 turn/context/host/recovery/tools_ui
-├── tools/         21 个工具的实现与 Schema、路径安全（files/commands/solver/…）
+├── tools/         24 个工具的实现与 Schema、路径安全（files/commands/solver/…）
 ├── workflow.rs    流程状态机、步骤记录、输出尾部缓存
 ├── workflow_config.rs  声明式阶段校验、白名单与越界检查
 ├── solver_job.rs  离线任务：提交、状态、监控、校验、中止、异常处置
