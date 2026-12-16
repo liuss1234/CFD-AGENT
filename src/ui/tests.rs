@@ -68,6 +68,7 @@ pub(super) fn fixture() -> (App, Receiver<AgentCmd>, Sender<AgentEv>) {
         jobs_refresh_count: 0,
         jobs_error: None,
         jobs_expanded: None,
+        evidence: None,
         jobs_task: None,
         jobs_pending_stop: None,
         jobs_pending_resolve: None,

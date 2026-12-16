@@ -7,6 +7,7 @@
 mod adapters;
 mod agent;
 mod atomic_file;
+mod boundary_names;
 mod builtin_skill;
 mod case_history;
 mod config;
@@ -36,6 +37,7 @@ mod markdown;
 mod mcp;
 mod media;
 mod pdf;
+mod precheck;
 mod preview;
 mod process;
 mod progress;
