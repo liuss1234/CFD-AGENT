@@ -1,0 +1,620 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CFD-AGENT 仿真工程师优先 · 版本路线（2026-12）</title>
+<style>
+:root{
+  --ink:#12212e; --muted:#5b6b7a; --line:#dbe4ec; --bg:#f4f7f9; --card:#fff;
+  --navy:#0d2b45; --teal:#0f766e; --blue:#1d4ed8; --amber:#b45309; --red:#b91c1c; --green:#15803d; --violet:#6d28d9;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font-size:15px;line-height:1.72;
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans SC","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif}
+a{color:var(--blue);text-decoration:none}
+a:hover{text-decoration:underline}
+code{background:#eef3f7;border:1px solid #e1e9ef;border-radius:5px;padding:0 5px;font-size:.88em;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+.layout{display:grid;grid-template-columns:248px minmax(0,1fr);gap:34px;max-width:1420px;margin:0 auto;padding:28px}
+.toc{position:sticky;top:18px;align-self:start;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px 16px;font-size:13px;max-height:calc(100vh - 36px);overflow:auto}
+.toc h4{margin:0 0 10px;font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.toc a{display:block;color:#33475b;padding:5px 8px;border-radius:7px}
+.toc a:hover{background:#eef6f6;text-decoration:none;color:var(--teal)}
+.toc .sub{padding-left:20px;font-size:12px;color:#6b7c8c}
+main{min-width:0}
+.hero{background:linear-gradient(135deg,#0d2b45 0%,#12455c 58%,#0f766e 100%);color:#fff;border-radius:18px;padding:36px 40px;position:relative;overflow:hidden}
+.hero:after{content:"";position:absolute;right:-70px;top:-100px;width:300px;height:300px;border-radius:50%;background:rgba(255,255,255,.07)}
+.hero:before{content:"";position:absolute;right:80px;bottom:-130px;width:230px;height:230px;border-radius:50%;background:rgba(255,255,255,.05)}
+.hero .kicker{font-size:12px;letter-spacing:.18em;text-transform:uppercase;opacity:.78;margin-bottom:10px}
+.hero h1{margin:0 0 10px;font-size:33px;line-height:1.25;letter-spacing:-.01em}
+.hero p{margin:0;max-width:880px;color:rgba(255,255,255,.9);font-size:15px}
+.hero .meta{display:flex;flex-wrap:wrap;gap:10px 22px;margin-top:22px;font-size:12.5px;color:rgba(255,255,255,.8)}
+.hero .meta b{color:#fff;font-weight:600}
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:20px 0 8px}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:15px 18px}
+.kpi .n{font-size:25px;font-weight:750;color:var(--navy);line-height:1.1}
+.kpi .l{font-size:12px;color:var(--muted);margin-top:4px}
+section{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:28px 32px;margin:20px 0}
+section h2{margin:0 0 6px;font-size:23px;color:var(--navy);letter-spacing:-.01em}
+section h2 .no{color:var(--teal);font-weight:800;margin-right:10px}
+.lede{color:var(--muted);margin:0 0 18px;font-size:14px}
+h3{font-size:17.5px;margin:26px 0 10px;color:var(--navy)}
+h4{font-size:14.5px;margin:16px 0 8px;color:#1f3b52}
+p{margin:10px 0}
+ul,ol{margin:10px 0 10px 22px;padding:0}
+li{margin:5px 0}
+.small{font-size:12.5px;color:var(--muted)}
+.callout{border-left:4px solid var(--teal);background:#f0f8f7;border-radius:0 10px 10px 0;padding:14px 18px;margin:16px 0}
+.callout.warn{border-left-color:var(--amber);background:#fff8ed}
+.callout.danger{border-left-color:var(--red);background:#fef3f2}
+.callout.info{border-left-color:var(--blue);background:#f1f6fe}
+.callout b{color:var(--navy)}
+.tag{display:inline-block;font-size:11.5px;padding:2px 8px;border-radius:999px;font-weight:650;white-space:nowrap;line-height:1.6}
+.tag.p0{background:#fde8e6;color:#9f1239}
+.tag.p1{background:#fff2dd;color:#92400e}
+.tag.p2{background:#e8f1fd;color:#1e40af}
+.tag.p3{background:#eef2f5;color:#475569}
+.tag.up{background:#e7f6ec;color:#166534}
+.tag.down{background:#f1f4f7;color:#64748b}
+.tag.new{background:#e6f7f5;color:#0f766e}
+.tag.cond{background:#f3e8ff;color:#6b21a8}
+.scroll{overflow-x:auto;border:1px solid var(--line);border-radius:10px}
+table{width:100%;border-collapse:collapse;background:#fff;font-size:13.2px}
+th,td{border-bottom:1px solid var(--line);padding:9px 10px;vertical-align:top;text-align:left}
+th{background:#f2f6f9;color:#20384d;font-weight:700;font-size:12.5px;white-space:nowrap}
+tr:last-child td{border-bottom:none}
+tbody tr:nth-child(even){background:#fbfcfd}
+td.num{white-space:nowrap}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.card{border:1px solid var(--line);border-radius:12px;padding:16px 18px;background:#fff}
+.card h4{margin:0 0 6px;color:var(--navy)}
+.card .sub{font-size:12px;color:var(--muted);margin-bottom:8px}
+.card p{font-size:13.2px;margin:6px 0}
+.quote{font-size:12.8px;color:#455a6b;background:#f7fafb;border:1px dashed #d6e2ea;border-radius:8px;padding:8px 10px;margin:8px 0}
+.rule{border-left:3px solid var(--teal);padding:2px 0 2px 12px;margin:8px 0;font-size:13.3px}
+.version{border:1px solid var(--line);border-radius:14px;padding:0;overflow:hidden;margin:18px 0;background:#fff}
+.version .vhead{display:flex;flex-wrap:wrap;align-items:baseline;gap:12px;padding:16px 20px;background:linear-gradient(90deg,#f2f8f8,#fbfcfd);border-bottom:1px solid var(--line)}
+.version .vhead .ver{font-size:24px;font-weight:800;color:var(--navy)}
+.version .vhead .theme{font-size:14px;font-weight:700;color:var(--teal)}
+.version .vhead .goal{font-size:12.6px;color:var(--muted);flex-basis:100%}
+.version .vbody{padding:16px 20px}
+.gate{border-top:1px dashed var(--line);margin-top:12px;padding-top:12px;font-size:12.8px;color:#33475b}
+.gate b{color:var(--navy)}
+.roadmap{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:14px}
+.rel{border:1px solid var(--line);border-radius:12px;padding:15px 14px;background:#fff;position:relative}
+.rel:before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;border-radius:12px 0 0 12px;background:var(--teal)}
+.rel.r2:before{background:#2563eb}.rel.r3:before{background:#6d28d9}.rel.r4:before{background:#64748b}
+.rel .ver{font-size:17px;font-weight:800;color:var(--navy)}
+.rel .theme{font-size:12px;color:var(--teal);font-weight:700;margin:2px 0 6px}
+.rel ul{margin:0 0 8px 17px;font-size:12.4px}
+.rel .exit{font-size:11.6px;color:var(--muted);border-top:1px dashed var(--line);padding-top:7px}
+footer{color:var(--muted);font-size:12px;text-align:center;padding:22px 0 8px}
+hr{border:none;border-top:1px solid var(--line);margin:22px 0}
+.pill{display:inline-block;background:#eef6f6;color:#0f766e;border-radius:999px;padding:2px 9px;font-size:11.5px;font-weight:650;margin:2px 4px 2px 0}
+@media (max-width:1100px){
+  .layout{grid-template-columns:1fr;padding:16px}.toc{display:none}
+  .kpis,.roadmap{grid-template-columns:1fr 1fr}.grid3{grid-template-columns:1fr}
+  .hero{padding:28px 24px}.hero h1{font-size:26px}section{padding:22px 20px}
+}
+@media (max-width:680px){.grid2,.kpis,.roadmap{grid-template-columns:1fr}.hero h1{font-size:22px}}
+@media print{
+  body{background:#fff;font-size:11.5px}.layout{display:block;padding:0;max-width:none}.toc{display:none}
+  section,.hero{border:none;margin:12px 0;padding:14px 0;page-break-inside:avoid}
+  .hero{background:#0d2b45 !important;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  a{color:inherit}
+}
+</style>
+</head>
+<body>
+<div class="layout">
+<aside class="toc">
+  <h4>目录</h4>
+  <a href="#summary">0 · 结论与总览</a>
+  <a href="#persona">1 · 目标用户与优先级原则</a>
+  <a href="#changes">2 · 优先级调整清单</a>
+  <a href="#v0159">3 · v0.1.59「可验证」</a>
+  <a href="#v0160">4 · v0.1.60「可比较」</a>
+  <a href="#v0161">5 · v0.1.61「可复用」</a>
+  <a href="#v020">6 · v0.2.0「可扩展」</a>
+  <a href="#schedule">7 · 排期视图与关键路径</a>
+  <a href="#branches">8 · 待确认输入的分支影响</a>
+  <a href="#metrics">9 · 度量与发布闸门</a>
+  <a href="#risk">10 · 风险与应对</a>
+  <a href="#backlog">11 · 需求池总表</a>
+</aside>
+
+<main>
+<header class="hero">
+  <div class="kicker">Roadmap · Engineer-first</div>
+  <h1>CFD-AGENT 仿真工程师优先 · 版本路线</h1>
+  <p>目标用户已确认：<b>优先服务现有仿真工程师</b>。这份路线把“证据、复现、对比、模板”提到前面，把“语音、生成式几何、多智能体评审、生态”往后放；云端模型/QFLUX 日志与许可仍未确认，按默认假设给出分支影响。</p>
+  <div class="meta">
+    <span>基线：<b>v0.1.58（review-v0158 / 771c36e）</b></span>
+    <span>编制日期：<b>2026-12-16</b></span>
+    <span>排期单位：<b>版本（不绑定日历日期）</b></span>
+    <span>配套：<b>竞品调研报告</b></span>
+  </div>
+</header>
+
+<div class="kpis">
+  <div class="kpi"><div class="n">4</div><div class="l">版本：0.1.59 → 0.2.0</div></div>
+  <div class="kpi"><div class="n">11</div><div class="l">P0 功能项（四个版本合计）</div></div>
+  <div class="kpi"><div class="n">8</div><div class="l">P1 功能项</div></div>
+  <div class="kpi"><div class="n">2</div><div class="l">待确认输入（按分支处理）</div></div>
+</div>
+
+<section id="summary">
+  <h2><span class="no">0</span>结论与总览</h2>
+  <p class="lede">工程师优先不是“把界面做简单”，而是“把判断依据做扎实”。</p>
+
+  <div class="grid2">
+    <div class="card">
+      <h4>三条排期结论</h4>
+      <ol style="font-size:13.5px">
+        <li><b>先补“验证闭环”，不先补“自动修复”。</b>v0.1.59 用预检 + 诊断 + 证据报告 + 复现卡，解决工程师最痛的三件事：设置错、失败后翻日志、评审时说不清。</li>
+        <li><b>参数扫描与模板库提前。</b>对仿真工程师，参数研究与企业标准复用是日常刚需，因此从原 P1 提升为 v0.1.60 的 P0；这是本路线最大的优先级变化。</li>
+        <li><b>“智能”能力降级为可选。</b>Reviewer、MCP Server、语音、生成式几何不进入 0.1.x 主线；工程师更信任确定性检查与可核对证据，而不是另一个 AI 意见。</li>
+      </ol>
+    </div>
+    <div class="card">
+      <h4>四个版本一句话</h4>
+      <ul style="font-size:13.5px">
+        <li><b>v0.1.59 可验证：</b>求解前有底、失败有据、结果可交付。</li>
+        <li><b>v0.1.60 可比较：</b>从单次成功到参数研究与方案对比。</li>
+        <li><b>v0.1.61 可复用：</b>经验与知识沉淀，减少重复劳动。</li>
+        <li><b>v0.2.0 可扩展：</b>云/HPC、代理模型、协作只在条件满足时立项。</li>
+      </ul>
+      <div class="callout" style="margin-top:10px"><b>发布原则：</b>P0 未达出口闸门不发布；P1 可顺延，但必须在版本记录中写明原因与去向。</div>
+    </div>
+  </div>
+
+  <h3>0.1 与竞品调研报告的衔接</h3>
+  <p>本路线沿用调研报告中的 G1–G10 缺口，但按“仿真工程师优先”重新排序：G1 预检、G2 诊断、G3 报告、G4 评测仍是 P0；G5 扫描、G6 模板库提升为 P0；G7 拆分（审计/复现↑、常规审批↓）；G8/G9/G10 降级或拆分。配套调研见 <a href="cfd-agent-competitive-research-2026-12.html">cfd-agent-competitive-research-2026-12.html</a>。</p>
+</section>
+
+<section id="persona">
+  <h2><span class="no">1</span>目标用户与优先级原则</h2>
+  <p class="lede">先明确“工程师要什么、不要什么”，再谈版本。</p>
+
+  <div class="grid2">
+    <div class="card">
+      <h4>典型画像</h4>
+      <ul>
+        <li>已掌握 CFD、网格、边界条件、材料与求解器设置，<b>不需要教学式引导</b>。</li>
+        <li>日常在 QFLUX/FreeCAD/Gmsh 之间切换，<b>已有成熟 CAD 与建模流程</b>。</li>
+        <li>痛点是重复设置、长任务失败后排错、方案对比、评审材料、复现与追溯。</li>
+        <li>对 AI 的信任门槛高：要可解释、可覆盖、可追溯；<b>不接受黑箱自动改工程</b>。</li>
+        <li>工作环境偏本机/内网，受许可证、MPI、Windows 环境约束。</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h4>五条优先级原则</h4>
+      <div class="rule"><b>① 证据优先于自动化：</b>先给检查项、证据与结论，再谈“自动修复”。</div>
+      <div class="rule"><b>② 工程师保留控制权：</b>所有写操作可审、可撤、可覆盖；不做静默修改。</div>
+      <div class="rule"><b>③ 复用优先于生成：</b>模板、经验、对比 &gt; 从零生成几何/脚本。</div>
+      <div class="rule"><b>④ 本地优先：</b>默认不外发工程、网格与结果；云端能力必须可控可审计。</div>
+      <div class="rule"><b>⑤ 可度量：</b>每个功能有验收指标，不以“感觉更智能”结项。</div>
+    </div>
+  </div>
+
+  <h3>1.1 对功能取舍的直接含义</h3>
+  <table>
+    <thead><tr><th style="width:180px">能力方向</th><th>工程师视角</th><th style="width:90px">结论</th></tr></thead>
+    <tbody>
+      <tr><td>预检 / 诊断 / 证据</td><td>直接影响无效求解与排错成本，是最愿意付费/使用的部分。</td><td><span class="tag up">提升</span></td></tr>
+      <tr><td>参数扫描 / 方案对比</td><td>设计研究、工况对比是日常任务，手工整理表格耗时。</td><td><span class="tag up">提升</span></td></tr>
+      <tr><td>模板 / 企业标准</td><td>团队已有成熟设置，复用与一致性比“AI 重新生成”更重要。</td><td><span class="tag up">提升</span></td></tr>
+      <tr><td>审计 / 复现 / 报告</td><td>评审、交接、问题追溯需要证据链，不是聊天记录。</td><td><span class="tag up">提升</span></td></tr>
+      <tr><td>频繁审批弹窗</td><td>会打断连续操作；工程师希望“危险操作才确认”。</td><td><span class="tag down">降级</span></td></tr>
+      <tr><td>语音输入</td><td>桌面工程场景收益低，且识别错误会增加修正成本。</td><td><span class="tag down">降级</span></td></tr>
+      <tr><td>生成式几何</td><td>已有 CAD 流程与几何规范，不需要 AI 生成概念几何。</td><td><span class="tag down">不做 / 生态</span></td></tr>
+      <tr><td>多智能体评审</td><td>更信任确定性校验；多一轮 AI 评审会增加成本与不确定性。</td><td><span class="tag down">降级</span></td></tr>
+      <tr><td>MCP Server / 对外生态</td><td>当前以桌面使用为主，生态价值需验证。</td><td><span class="tag down">观察</span></td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="changes">
+  <h2><span class="no">2</span>优先级调整清单</h2>
+  <p class="lede">相对上一版计划，哪些升了、哪些降了、哪些是新增的。</p>
+
+  <div class="scroll">
+  <table>
+    <thead><tr><th style="width:64px">编号</th><th style="min-width:150px">功能项</th><th style="width:120px">原计划</th><th style="width:120px">本路线</th><th style="width:70px">调整</th><th style="min-width:280px">原因（仿真工程师优先）</th></tr></thead>
+    <tbody>
+      <tr><td>G1</td><td>求解前预检</td><td>P0 / 0.1.59</td><td>P0 / 0.1.59</td><td><span class="tag up">强化</span></td><td>工程师最怕“设置错导致长任务白跑”；需要规则包、证据与豁免理由，而不是一句“建议检查”。</td></tr>
+      <tr><td>G2</td><td>失败诊断</td><td>P0 / 0.1.59</td><td>P0 / 0.1.59</td><td><span class="tag up">强化</span></td><td>排错是高频痛点；但要根因候选与日志证据，不自动改工程、不宣称“已修复”。</td></tr>
+      <tr><td>G3</td><td>结果解读与报告</td><td>P0</td><td>报告 P0；AI 物理解读为可选增强（默认关闭）</td><td><span class="tag up">拆分</span></td><td>工程师要“证据报告”用于评审；AI 物理解读不可替代验收，因此不单列版本承诺，只作为可关闭的辅助摘要。</td></tr>
+      <tr><td>G4</td><td>评测基准</td><td>P0 / 0.1.59</td><td>P0 / 0.1.59</td><td><span class="tag up">强化</span></td><td>增加“一次验收通过率、人工干预次数、复现一致率”，不只看执行成功率。</td></tr>
+      <tr><td>G5</td><td>参数扫描 / 方案对比</td><td>P1 / 0.1.60</td><td><b>P0 / 0.1.60</b></td><td><span class="tag up">提升</span></td><td>参数研究是工程师日常；已有 <code>qflux_job</code> 可复用，提升后能直接减少手工建案与整理表格。</td></tr>
+      <tr><td>G6</td><td>模板库 / 标准检查</td><td>P1 / 0.1.60</td><td><b>P0 / 0.1.60</b></td><td><span class="tag up">提升</span></td><td>企业标准与复用优先于生成；预检也需要模板作为判据；比“更大模型”更可控。</td></tr>
+      <tr><td>G7</td><td>审批 / 审计 / 成本</td><td>P1</td><td>审计/复现 P0–P1；常规审批 P2</td><td><span class="tag up">拆分</span></td><td>评审与追溯需要审计；但工程师不希望频繁被打断，审批只保留给危险操作。</td></tr>
+      <tr><td>G8</td><td>Reviewer / 多角色评审</td><td>P2 / 0.1.61</td><td>P3 / 观察</td><td><span class="tag down">降级</span></td><td>工程师更信确定性检查；多智能体评审成本高、收益不确定，暂不进入主线。</td></tr>
+      <tr><td>G9</td><td>MCP Server 化</td><td>P2 / 0.1.61</td><td>P2 / 观察</td><td><span class="tag down">降级</span></td><td>当前以桌面工程师直接使用为主；对外生态价值待验证，先保留客户端能力。</td></tr>
+      <tr><td>G10</td><td>多模态增强</td><td>P2</td><td>PDF 表格/图注 P1；语音 P3</td><td><span class="tag up">拆分</span></td><td>工程师要读规格书、试验报告与监控数据；语音输入收益低，降级。</td></tr>
+      <tr><td>—</td><td>生成式几何 / 概念设计</td><td>P3 / 生态</td><td>不做（仅外部对接）</td><td><span class="tag down">降级</span></td><td>工程师已有 CAD 流程与几何规范，不是当前痛点；也超出仓库边界。</td></tr>
+      <tr><td>—</td><td>云 / HPC 弹性算力</td><td>P3</td><td>条件 P2（若确认）</td><td><span class="tag cond">条件</span></td><td>工程师确有 HPC 需求，但仓库不做调度；只在确认后做薄适配。</td></tr>
+      <tr><td>—</td><td>代理模型 / AI 物理</td><td>P3</td><td>条件 P2（若确认）</td><td><span class="tag cond">条件</span></td><td>工程师对适用域与误差敏感；必须外部服务 + 可信度说明，不自研训练。</td></tr>
+      <tr><td>A4</td><td>运行清单 / 复现卡</td><td>—</td><td><b>P0 / 0.1.59</b></td><td><span class="tag new">新增</span></td><td>评审、交接、问题追溯的刚需；也是对比与审计的基础。</td></tr>
+      <tr><td>B6</td><td>运行差异视图</td><td>—</td><td>P1 / 0.1.60</td><td><span class="tag new">新增</span></td><td>工程师常问“改了哪个设置导致结果变化”；差异视图比再跑一次更省时。</td></tr>
+      <tr><td>A6</td><td>网格质量面板</td><td>—</td><td>P1 / 0.1.59</td><td><span class="tag new">新增</span></td><td>工程师看 SICN、y+、长宽比等指标，不接受“AI 说网格没问题”。</td></tr>
+      <tr><td>C6</td><td>CLI / headless 批处理</td><td>—</td><td>P1 / 0.1.61（条件）</td><td><span class="tag cond">新增</span></td><td>批量与自动化需求待验证；默认在 0.1.61 作为 P1 尽量交付，若无明确脚本化诉求则顺延 P2。</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <div class="callout info" style="margin-top:14px">
+    <b>一句话总结：</b>“让工程师少做重复劳动、少踩坑、能交代清楚” → 上升；“替工程师做判断、增加交互负担、炫技型能力” → 下降。
+  </div>
+</section>
+
+<section id="v0159">
+  <h2><span class="no">3</span>v0.1.59「可验证」</h2>
+  <div class="version">
+    <div class="vhead">
+      <span class="ver">v0.1.59</span>
+      <span class="theme">可验证 · Trustworthy</span>
+      <span class="goal"><b>目标：</b>让工程师在求解前知道“设置是否有底”，失败后知道“为什么、怎么修”，交付时拿得出“证据报告与复现清单”。</span>
+    </div>
+    <div class="vbody">
+      <h4>P0（版本必须，未达不发布）</h4>
+      <div class="scroll">
+      <table>
+        <thead><tr><th style="width:56px">ID</th><th style="min-width:140px">功能项</th><th style="min-width:250px">范围</th><th style="min-width:250px">验收标准</th><th style="min-width:200px">依赖</th></tr></thead>
+        <tbody>
+          <tr><td>A1</td><td><b>求解前预检规则包 v1</b></td><td>单位、边界条件、材料、初始场、网格-物理匹配（如 y+ 适用性）、质量/能量守恒、求解器选择；输出 blocker / warning / info；支持“豁免并记录理由”；存在 blocker 时阻断进入 Solve。</td><td>8 类问题规则齐全；20 个已知缺陷样本召回 ≥80%、误报 ≤10%；阻断逻辑可被测试桩复现；结论写入报告与案例审计。</td><td>QFLUX 字段回读、网格质量指标、规则库、UI/测试桩。</td></tr>
+          <tr><td>A2</td><td><b>失败诊断 v1</b></td><td>把失败归入语法/路径/许可/MPI/内存/发散/边界/网格/版本等类别；给出根因候选、证据片段、1–3 条最小修复建议；用户确认后可重跑一次；不自动改工程。</td><td>20 个历史失败样本 top-3 命中 ≥70%；建议可执行率 ≥60%；每条结论带证据；不得把退出码 0 当成功。</td><td>QFLUX 日志样本、错误码（条件）、<code>qflux_job</code> 状态、诊断规则库。</td></tr>
+          <tr><td>A3</td><td><b>证据报告 v1</b></td><td>离线 HTML：案例信息、设置摘要、网格质量、残差/监控曲线、验收证据（SHA/末场/步数）、环境与版本清单、结论与“非工程验收”声明；AI 摘要明确标注“辅助”。</td><td>20 个案例生成成功率 100%；报告数值与源文件一致；无网络可打开；生成不触发求解、不写求解目录。</td><td>案例元数据、SVG 绘图、报告模板、验收证据。</td></tr>
+          <tr><td>A4</td><td><b>运行清单 / 复现卡</b></td><td>记录并展示：求解器版本、配置文件哈希、输入文件哈希、网格指纹、环境变量/MPI/核数、操作者、时间、阶段状态；支持导出 JSON 并嵌入报告。</td><td>同一案例重复生成清单，确定性字段哈希一致率 100%；能从清单定位到具体输入与产物；不记录 API Key 等敏感信息。</td><td>现有指纹/快照、环境探测、案例状态。</td></tr>
+          <tr><td>A5</td><td><b>Bench v0 与质量门禁</b></td><td>24 个案例：12 个 mock/契约 + 12 个真实可选；指标：执行成功率、验收通过率、一次验收通过率、人工干预次数、token/耗时、失败分类；版本发布前跑门禁。</td><td>一条命令跑完 mock/契约层；输出 JSON + HTML；连续两个版本可对比；真实层记录基线、不伪造成功率；隐藏留出集不参与调参。</td><td><code>validation/</code> 脚本、Mock LLM、真实许可（条件）。</td></tr>
+        </tbody>
+      </table>
+      </div>
+
+      <h4>P1（版本内尽量，可顺延）</h4>
+      <div class="scroll">
+      <table>
+        <thead><tr><th style="width:56px">ID</th><th style="min-width:140px">功能项</th><th style="min-width:280px">范围</th><th style="min-width:250px">验收标准</th><th style="min-width:180px">依赖</th></tr></thead>
+        <tbody>
+          <tr><td>A6</td><td><b>网格质量面板</b></td><td>在预检/网格阶段展示最小 SICN、单元数、维度、命名、长宽比/质量分布（可得时）；与预检 warning 联动。</td><td>指标与网格独立回读一致；不加载三维场；大网格不阻塞 UI。</td><td>网格回读、UI。</td></tr>
+          <tr><td>A7</td><td><b>错误知识库 v0</b></td><td>从历史失败样本沉淀“现象—原因—修复”规则；支持用户导入/编辑；诊断时按版本与环境过滤。</td><td>至少 15 条可复用规则；每条有样本来源；规则冲突有优先级；不覆盖用户自定义。</td><td>历史失败样本、经验库。</td></tr>
+        </tbody>
+      </table>
+      </div>
+
+      <div class="gate"><b>版本出口闸门：</b>①A1–A5 全部验收；②Bench v0 可一键跑并产出基线；③既有 334 项测试不回归；④新增控件挂测试桩语义 ID；⑤README/CHANGELOG/版本号一致；⑥报告与诊断文案明确“辅助/非工程验收”。</div>
+    </div>
+  </div>
+</section>
+
+<section id="v0160">
+  <h2><span class="no">4</span>v0.1.60「可比较」</h2>
+  <div class="version">
+    <div class="vhead">
+      <span class="ver">v0.1.60</span>
+      <span class="theme">可比较 · Comparable</span>
+      <span class="goal"><b>目标：</b>把“单次成功”升级为“参数研究 + 方案对比 + 企业标准复用”，直接减少工程师手工建案、整理表格与评审材料的时间。</span>
+    </div>
+    <div class="vbody">
+      <h4>P0（版本必须）</h4>
+      <div class="scroll">
+      <table>
+        <thead><tr><th style="width:56px">ID</th><th style="min-width:140px">功能项</th><th style="min-width:260px">范围</th><th style="min-width:260px">验收标准</th><th style="min-width:200px">依赖</th></tr></thead>
+        <tbody>
+          <tr><td>B1</td><td><b>参数扫描 v1</b></td><td>2–5 个工况；变量来自 QFX 字段或脚本参数；支持 CSV/JSON 映射；串行默认、许可感知；单任务失败隔离；断点续跑；每个 run 独立运行清单与目录。</td><td>3 工况端到端可跑；中断后可续跑；单任务失败不污染其他方案；许可不足时明确“未启动”而非“失败”；每个 run 可独立复现。</td><td><code>qflux_job</code> 隔离、许可探测、参数注入契约、运行清单（A4）。</td></tr>
+          <tr><td>B2</td><td><b>多方案对比 v1</b></td><td>对比表 + 曲线；相对 baseline 的 delta；设置差异列；支持导出对比报告（HTML）与 CSV。</td><td>对比字段完整（工况、关键设置、残差、指标、验收状态）；数值与各 run 报告一致；能定位差异来源；报告可离线打开。</td><td>B1、A3 报告、A4 清单。</td></tr>
+          <tr><td>B3</td><td><b>模板库 / 标准检查 v1</b></td><td>求解器、边界、材料、网格、修复模板；版本化；预检引用模板；支持导入企业标准并标注来源。</td><td>至少 5 类模板；模板版本可追溯；预检可引用模板并给出偏差；模板变更不静默影响历史案例。</td><td>模板 curation、A1 预检、知识库。</td></tr>
+        </tbody>
+      </table>
+      </div>
+
+      <h4>P1（版本内尽量）</h4>
+      <div class="scroll">
+      <table>
+        <thead><tr><th style="width:56px">ID</th><th style="min-width:140px">功能项</th><th style="min-width:280px">范围</th><th style="min-width:250px">验收标准</th><th style="min-width:180px">依赖</th></tr></thead>
+        <tbody>
+          <tr><td>B4</td><td><b>审计与审批策略</b></td><td>审计 JSONL（谁、何时、对哪个案例、执行了什么、结果如何）；仅危险操作（删除/中止/覆盖/外部命令）审批；支持“本次会话信任”；导出审计包。</td><td>危险操作 100% 留痕；常规只读/求解不被频繁打断；审计可导出并与运行清单关联。</td><td>UI/测试桩、审计存储、权限策略。</td></tr>
+          <tr><td>B5</td><td><b>LLM 成本 / 预算</b></td><td>单任务 token/费用上限；接近上限告警、超限暂停；可选备用 provider 降级；记录每次请求成本。</td><td>超限不发起新请求；成本可按案例汇总；降级不改变验收结论；默认配置不显著增加成本。</td><td>telemetry、provider 配置。</td></tr>
+          <tr><td>B6</td><td><b>运行差异视图</b></td><td>两次运行的设置、输入哈希、网格、残差、关键结果并排 diff；标出“变化项”。</td><td>能识别配置/输入/结果三类差异；差异可导出；不误报未变化项。</td><td>A4 清单、B2 对比。</td></tr>
+        </tbody>
+      </table>
+      </div>
+
+      <div class="gate"><b>版本出口闸门：</b>①B1–B3 全部验收；②3 工况扫描 + 对比报告端到端演示；③许可不足/单任务失败有明确处置；④模板与审计有版本与来源；⑤Bench 对比 v0.1.59 不下降；⑥P1 未完成项记录顺延原因。</div>
+    </div>
+  </div>
+</section>
+
+<section id="v0161">
+  <h2><span class="no">5</span>v0.1.61「可复用」</h2>
+  <div class="version">
+    <div class="vhead">
+      <span class="ver">v0.1.61</span>
+      <span class="theme">可复用 · Reusable</span>
+      <span class="goal"><b>目标：</b>让相似项目从“重新提示”变成“复用已验证资产”；把评审交付物做成标准包，而不是临时整理。</span>
+    </div>
+    <div class="vbody">
+      <h4>P0（版本必须）</h4>
+      <div class="scroll">
+      <table>
+        <thead><tr><th style="width:56px">ID</th><th style="min-width:140px">功能项</th><th style="min-width:260px">范围</th><th style="min-width:260px">验收标准</th><th style="min-width:200px">依赖</th></tr></thead>
+        <tbody>
+          <tr><td>C1</td><td><b>经验库 2.0</b></td><td>自动捕获候选经验 + 人工确认；按软件版本、几何类型、物理类型、失败类型打标签；检索、去重、冲突处理；支持导入/导出。</td><td>相似任务经验命中率相对 v0.1.58 有提升（以 Bench/人工抽样计）；未确认候选不进入提示词；冲突有明确优先级；可关闭。</td><td>经验库、人工审阅、标签体系。</td></tr>
+          <tr><td>C2</td><td><b>知识库 2.0</b></td><td>结构化模板 + 分层检索（阶段/类型/关键词）+ 本地 BM25；来源与版本标注；离线可用；保留关键词兜底。</td><td>20 个典型问题 top-3 命中提升；断网可用；每条命中带来源与版本；不引入默认云端依赖。</td><td>模板库（B3）、检索实现、PDF 文本层。</td></tr>
+          <tr><td>C3</td><td><b>交付包 v2</b></td><td>批量/对比报告 + 审计包 + 复现清单打包（zip）；支持设计评审目录结构；报告内引用证据路径。</td><td>一键生成可评审包；包内文件齐全、可离线打开；敏感信息不打包；与案例目录不冲突。</td><td>A3/B2/A4/B4。</td></tr>
+        </tbody>
+      </table>
+      </div>
+
+      <h4>P1（版本内尽量）</h4>
+      <div class="scroll">
+      <table>
+        <thead><tr><th style="width:56px">ID</th><th style="min-width:140px">功能项</th><th style="min-width:280px">范围</th><th style="min-width:250px">验收标准</th><th style="min-width:180px">依赖</th></tr></thead>
+        <tbody>
+          <tr><td>C4</td><td><b>Reviewer（可选）</b></td><td>仅阶段闸门触发；确定性检查优先，LLM 只做“证据是否充分”的复核；默认关闭；可配置。</td><td>开启后不改变既有验收结论；成本增幅 ≤20%；可一键关闭；不替代工程师判断。</td><td>prompt/context、B5 预算。</td></tr>
+          <tr><td>C5</td><td><b>PDF 表格 / 图注与监控图</b></td><td>文本层 PDF 的表格/图注抽取；监控 CSV 自动绘图并复用进报告；不做 OCR、不做扫描件。</td><td>表格抽取可校对、带页码；图表与源数据一致；失败只给结论，不伪造内容。</td><td>PDF 解析、SVG 绘图。</td></tr>
+          <tr><td>C6</td><td><b>CLI / headless 批处理</b></td><td>无界面运行案例/扫描；退出码与 JSON 结果；复用现有配置与路径约束。</td><td>可被脚本调用；退出码语义明确；不绕过审批与路径校验；日志可追踪。</td><td>入口参数、任务模型、审计。</td></tr>
+        </tbody>
+      </table>
+      </div>
+
+      <h4>P2（观察，不占版本容量）</h4>
+      <div class="scroll">
+      <table>
+        <thead><tr><th style="width:56px">ID</th><th style="min-width:140px">功能项</th><th style="min-width:360px">触发条件</th><th style="width:90px">优先级</th></tr></thead>
+        <tbody>
+          <tr><td>C7</td><td>MCP Server（只读）</td><td>出现外部编排/团队平台需求，且安全评估通过；默认只读、白名单、审计。</td><td><span class="tag p2">P2</span></td></tr>
+        </tbody>
+      </table>
+      </div>
+
+      <div class="gate"><b>版本出口闸门：</b>①C1–C3 全部验收；②经验/知识库有可量化提升或明确基线；③交付包通过一次真实评审演练；④C4 可关闭且不影响验收；⑤Bench 不下降；⑥离线场景复验。</div>
+    </div>
+  </div>
+</section>
+
+<section id="v020">
+  <h2><span class="no">6</span>v0.2.0「可扩展」</h2>
+  <div class="version">
+    <div class="vhead">
+      <span class="ver">v0.2.0</span>
+      <span class="theme">可扩展 · Ecosystem</span>
+      <span class="goal"><b>目标：</b>只做“外部能力 + 薄适配层”，不把算法、调度、训练搬进仓库；每项先过用户价值与数据合规闸门。</span>
+    </div>
+    <div class="vbody">
+      <div class="scroll">
+      <table>
+        <thead><tr><th style="width:56px">ID</th><th style="min-width:150px">方向</th><th style="width:90px">优先级</th><th style="min-width:300px">范围与前置条件</th><th style="min-width:220px">验收标准</th></tr></thead>
+        <tbody>
+          <tr><td>D1</td><td><b>云 / HPC 适配</b></td><td><span class="tag cond">条件 P2</span></td><td>仅在用户确认云/超算需求后立项；通过 MCP/SSH 对接外部调度，不自研 SLURM/队列；需数据合规与许可评估。</td><td>提交/查询/回收状态可追踪；失败可诊断；不绕过本地权限；文档说明边界。</td></tr>
+          <tr><td>D2</td><td><b>代理模型对接</b></td><td><span class="tag cond">条件 P2</span></td><td>仅在允许外部服务且能提供适用域/误差说明时立项；对接 TF-AIDEA/SimAI 类服务，不自研训练。</td><td>预测结果标注模型版本、适用域、误差；不作为高保真验收替代；可回退到 CFD。</td></tr>
+          <tr><td>D3</td><td><b>生成式几何对接</b></td><td><span class="tag p3">P3 / 不做</span></td><td>工程师已有 CAD 流程；如未来出现明确需求，只对接外部 CAD 生成服务。</td><td>不影响现有几何/网格链路；不引入几何算法。</td></tr>
+          <tr><td>D4</td><td><b>团队协作 / 多用户</b></td><td><span class="tag p3">P3</span></td><td>需商业验证；涉及账号、共享案例、权限与审计。</td><td>权限边界清晰；审计完整；不影响单机模式。</td></tr>
+          <tr><td>D5</td><td><b>语音输入</b></td><td><span class="tag p3">P3</span></td><td>工程师场景收益低；仅作为可选输入，不进入主流程。</td><td>可关闭；识别错误不影响确定性操作；不默认上传音频。</td></tr>
+          <tr><td>D6</td><td><b>国际化</b></td><td><span class="tag p3">P3</span></td><td>视海外/合资客户需求；优先考虑术语一致性。</td><td>中英文术语表一致；不影响现有中文文案。</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <div class="gate"><b>立项闸门：</b>每项必须同时满足 ①明确用户/商业需求；②数据合规评估；③不违反仓库边界；④有可验收的外部接口；⑤失败可回退。不同时满足则不立项。</div>
+    </div>
+  </div>
+</section>
+
+<section id="schedule">
+  <h2><span class="no">7</span>排期视图与关键路径</h2>
+  <p class="lede">按版本组织，不绑定日历日期；用出口闸门控制节奏。</p>
+
+  <h3>7.1 版本 × 工作流</h3>
+  <div class="scroll">
+  <table>
+    <thead><tr><th style="width:150px">工作流</th><th>v0.1.59</th><th>v0.1.60</th><th>v0.1.61</th><th>v0.2.0</th></tr></thead>
+    <tbody>
+      <tr><td><b>验证与诊断</b></td><td>A1 预检、A2 诊断、A7 错误知识库</td><td>B3 模板标准检查</td><td>C4 Reviewer（可选）</td><td>—</td></tr>
+      <tr><td><b>报告与复现</b></td><td>A3 证据报告、A4 复现卡</td><td>B2 对比报告、B6 差异视图</td><td>C3 交付包</td><td>—</td></tr>
+      <tr><td><b>评测与质量</b></td><td>A5 Bench v0</td><td>Bench 回归对比</td><td>Bench 扩展</td><td>—</td></tr>
+      <tr><td><b>扫描与对比</b></td><td>—</td><td>B1 扫描、B2 对比</td><td>—</td><td>—</td></tr>
+      <tr><td><b>知识与模板</b></td><td>—</td><td>B3 模板库</td><td>C1 经验库、C2 知识库、C5 PDF/监控图</td><td>—</td></tr>
+      <tr><td><b>治理与审计</b></td><td>—</td><td>B4 审计/审批、B5 成本</td><td>C6 CLI</td><td>D4 协作</td></tr>
+      <tr><td><b>生态与多模态</b></td><td>—</td><td>—</td><td>C7 MCP（观察）</td><td>D1 云/HPC、D2 代理模型、D3 几何、D5 语音、D6 i18n</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3>7.2 关键路径</h3>
+  <div class="grid2">
+    <div class="card">
+      <h4>主线（决定版本能否发布）</h4>
+      <ol>
+        <li><b>QFLUX 回读/日志样本</b> → A1 预检、A2 诊断。</li>
+        <li><b>A4 复现卡</b> → A3 报告 → B2 对比 → C3 交付包。</li>
+        <li><b>A5 Bench</b> → B1 扫描 → B2 对比 → 版本回归。</li>
+        <li><b>B3 模板库</b> → A1 规则增强 → C2 知识库 → C1 经验库。</li>
+      </ol>
+    </div>
+    <div class="card">
+      <h4>决策点（需要你确认）</h4>
+      <ul>
+        <li><b>D-1（v0.1.59 开发前）：</b>能否提供 ≥10 份失败日志 + 3 个成功案例 + QFLUX 版本清单？<br><span class="small">若否 → A2 降级为“诊断助手（beta）”，A5 真实层改为人工抽样。</span></li>
+        <li><b>D-2（v0.1.60 设计前）：</b>是否允许云端模型/embedding/外部代理模型？<br><span class="small">若否 → C2 走本地 BM25/模板，D2 不立项。</span></li>
+        <li><b>D-3（v0.1.60 前）：</b>是否有可用于回归的 QFLUX 测试许可证？<br><span class="small">若否 → B1 仅做许可感知串行，真实 Bench 人工验收。</span></li>
+        <li><b>D-4（v0.2.0 前）：</b>云/HPC、协作、代理模型是否有明确用户/商业需求？<br><span class="small">若否 → 维持 P3 观察，不占研发容量。</span></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="branches">
+  <h2><span class="no">8</span>待确认输入的分支影响</h2>
+  <p class="lede">以下为“默认假设 + 分支影响”，不是已定结论；确认后我按分支更新版本范围与验收阈值。</p>
+
+  <h3>8.1 云端模型 / 外部代理模型</h3>
+  <div class="callout warn"><b>默认假设（用于本路线）：</b>不默认外发工程文件、网格与结果；LLM 仅发送对话上下文与用户显式附加的文本/图片；默认支持本地 Ollama；检索默认本地 BM25/模板；<b>不接入外部代理模型</b>。</div>
+  <div class="scroll">
+  <table>
+    <thead><tr><th style="width:180px">维度</th><th>分支 A：确认允许（且合规）</th><th>分支 B：不允许 / 仅本地</th></tr></thead>
+    <tbody>
+      <tr><td>知识库/检索（C2）</td><td>可引入 embedding 服务，提升语义召回；需数据分级、脱敏、租户隔离与审计。</td><td>本地 BM25 + 模板 + 关键词；召回依赖模板质量，需更多人工 curation。</td></tr>
+      <tr><td>报告 AI 解读（A3）</td><td>可用更强云端模型生成摘要，但仍标注“辅助”，不替代验收。</td><td>本地小模型/规则摘要，或默认关闭 AI 解读，只保留证据汇总。</td></tr>
+      <tr><td>代理模型（D2）</td><td>可升为 v0.2.0 P2，需适用域/误差/版本说明与回退路径。</td><td>不立项；只保留外部工具的手动调用说明。</td></tr>
+      <tr><td>成本与治理（B5）</td><td>必须增加预算、provider 降级、数据外发审计。</td><td>成本压力较小，但仍需 token 预算防止本地模型空转。</td></tr>
+      <tr><td>决策点</td><td colspan="2"><b>D-2：</b>在 v0.1.60 设计前确认；影响 B3/C2 选型、A3 文案与 D2 是否立项。</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3>8.2 QFLUX 日志字段与测试许可</h3>
+  <div class="callout warn"><b>默认假设（用于本路线）：</b>仅使用现有可见日志（stdout/stderr、残差 DAT、<code>state.json</code>、任务日志）；假定<b>没有正式错误码</b>；假定<b>CI 无 QFLUX 许可证</b>，真实链路以人工验收为主。</div>
+  <div class="scroll">
+  <table>
+    <thead><tr><th style="width:180px">维度</th><th>分支 A：字段/错误码/许可可获得</th><th>分支 B：不可获得（默认）</th></tr></thead>
+    <tbody>
+      <tr><td>失败诊断（A2）</td><td>可按错误码精确映射，top-3 目标可提高到 ≥80%；可做版本差异规则。</td><td>模式匹配 + 用户样本库，top-3 目标 ≥70%；结论必须带“置信度/待确认”。</td></tr>
+      <tr><td>Bench（A5）</td><td>真实层可自动化，发布门禁可包含真实成功率。</td><td>真实层人工抽样；门禁只用 mock/契约层，报告明确分层，不对外宣称真实成功率。</td></tr>
+      <tr><td>参数扫描（B1）</td><td>可在受控环境回归扫描；并发/许可策略可验证。</td><td>串行默认 + 许可探测；无许可时明确“未启动”；扫描回归靠契约层。</td></tr>
+      <tr><td>验收阈值</td><td>预检召回 ≥80%、误报 ≤10%；诊断 top-3 ≥80%。</td><td>预检召回 ≥80%、误报 ≤10%（可用合成样本）；诊断 top-3 ≥70%；真实结果只做基线记录。</td></tr>
+      <tr><td>决策点</td><td colspan="2"><b>D-1/D-3：</b>v0.1.59 开发前提供 ≥10 份失败日志 + 3 个成功案例；v0.1.60 前确认测试许可。否则按分支 B 执行。</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="metrics">
+  <h2><span class="no">9</span>度量与发布闸门</h2>
+  <p class="lede">工程师优先的版本，不能只用“功能上线”结项；要能用指标证明“少踩坑、少返工、可交代”。</p>
+
+  <div class="scroll">
+  <table>
+    <thead><tr><th style="min-width:170px">指标</th><th style="min-width:280px">定义</th><th style="min-width:220px">目标 / 用法</th><th style="min-width:160px">数据来源</th></tr></thead>
+    <tbody>
+      <tr><td><b>预检召回 / 误报</b></td><td>已知缺陷样本中被 blocker/warning 命中的比例；正常样本被误报的比例。</td><td>召回 ≥80%，误报 ≤10%（A1 闸门）。</td><td>标注样本集、Bench。</td></tr>
+      <tr><td><b>诊断 top-3 命中</b></td><td>人工标注根因出现在前 3 条候选中的比例。</td><td>≥70%（默认分支 B）/ ≥80%（分支 A）。</td><td>历史失败样本。</td></tr>
+      <tr><td><b>一次验收通过率</b></td><td>首次运行即通过阶段验收的案例 / 总案例。</td><td>先建基线；版本间不下降；v0.1.60 起作为对比指标。</td><td>Bench、案例状态。</td></tr>
+      <tr><td><b>人工干预次数</b></td><td>每个案例中用户手动纠正/补充/重跑的轮次。</td><td>记录并跟踪；不设硬阈值，避免为指标牺牲正确性。</td><td>会话/任务日志。</td></tr>
+      <tr><td><b>复现一致率</b></td><td>同一案例重复生成运行清单时，确定性字段哈希一致的比例。</td><td>100%（A4 闸门）。</td><td>运行清单。</td></tr>
+      <tr><td><b>报告可评审率</b></td><td>报告包含设置、网格质量、曲线、验收证据、版本清单且可离线打开的比例。</td><td>20 个案例 100%（A3 闸门）。</td><td>报告检查清单。</td></tr>
+      <tr><td><b>扫描成功率 / 隔离性</b></td><td>扫描中成功完成并验收的 run 比例；单 run 失败不影响其他 run。</td><td>记录基线；失败隔离 100%（B1 闸门）。</td><td>扫描任务状态。</td></tr>
+      <tr><td><b>模板复用率</b></td><td>使用模板/标准的案例 / 总案例。</td><td>记录并跟踪；用于判断 B3/C2 价值。</td><td>模板引用记录。</td></tr>
+      <tr><td><b>token / 案例成本</b></td><td>单案例 LLM token 与费用。</td><td>记录；B5 后设上限与告警。</td><td>telemetry。</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3>9.1 发布闸门清单</h3>
+  <div class="grid2">
+    <div class="card">
+      <h4>每个版本都要过</h4>
+      <ul>
+        <li><b>功能：</b>P0 全部验收；P1 未完成有记录与去向。</li>
+        <li><b>质量：</b>既有回归不下降；新增用例覆盖关键失败路径。</li>
+        <li><b>证据：</b>Bench 报告 + 版本对比。</li>
+        <li><b>兼容：</b>旧配置/旧案例可读；路径与权限不回退。</li>
+        <li><b>文档：</b>README/CHANGELOG/版本号/工具数一致。</li>
+        <li><b>安全：</b>不新增静默外发；危险操作留痕。</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h4>工程师体验专项</h4>
+      <ul>
+        <li>预检/诊断结论必须能一键跳到证据文件。</li>
+        <li>所有自动动作可撤销/可覆盖；不静默改工程。</li>
+        <li>报告与对比可离线打开，不依赖云服务。</li>
+        <li>大网格/长日志不阻塞 UI；有进度与取消。</li>
+        <li>错误文案给“现象—原因—下一步”，不写空话。</li>
+        <li>新增控件必须挂测试桩语义 ID。</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="risk">
+  <h2><span class="no">10</span>风险与应对</h2>
+  <div class="scroll">
+  <table>
+    <thead><tr><th style="width:44px">#</th><th style="min-width:160px">风险</th><th style="width:70px">概率</th><th style="width:70px">影响</th><th style="min-width:360px">应对</th></tr></thead>
+    <tbody>
+      <tr><td>R1</td><td><b>工程师不信任 AI 结论</b></td><td>高</td><td>高</td><td>确定性检查优先；每条结论带证据与置信度；AI 解读默认辅助、可关闭；不替代工程验收。</td></tr>
+      <tr><td>R2</td><td><b>预检误报导致被绕过</b></td><td>中</td><td>高</td><td>分级（blocker/warning/info）；豁免必须填理由；规则版本化；用标注样本回归误报率。</td></tr>
+      <tr><td>R3</td><td><b>日志/错误码不可得，诊断命中率低</b></td><td>高</td><td>中</td><td>按分支 B 执行：模式匹配 + 样本库 + 置信度；先交付“诊断助手”，不承诺全自动根因。</td></tr>
+      <tr><td>R4</td><td><b>许可证/并发不足，扫描不可用</b></td><td>中</td><td>高</td><td>串行默认；许可探测；无许可明确“未启动”；单 run 失败隔离；配额与排队。</td></tr>
+      <tr><td>R5</td><td><b>扫描放大时间与成本</b></td><td>中</td><td>中</td><td>限制 2–5 工况；提前停止；预算告警；复用网格/工程；结果增量归档。</td></tr>
+      <tr><td>R6</td><td><b>报告/模板维护成本高</b></td><td>中</td><td>中</td><td>模板版本化；内置最小集；用户可扩展；来源标注；定期复核。</td></tr>
+      <tr><td>R7</td><td><b>范围蔓延到算法/调度/训练</b></td><td>高</td><td>高</td><td>不做清单前置；每项需求先判定是否在编排层；生态能力只做薄适配。</td></tr>
+      <tr><td>R8</td><td><b>数据外发合规风险</b></td><td>中</td><td>高</td><td>默认不外发；明确数据分级与脱敏；云端调用审计；必要时仅本地模型。</td></tr>
+      <tr><td>R9</td><td><b>审批/审计增加操作摩擦</b></td><td>中</td><td>中</td><td>仅危险操作审批；会话信任；审计后台化；不打断只读与常规求解。</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="backlog">
+  <h2><span class="no">11</span>需求池总表</h2>
+  <p class="lede">用于拆任务与排期：一行一个可交付项，含优先级、版本、依赖与验收摘要。</p>
+  <div class="scroll">
+  <table>
+    <thead><tr><th style="width:48px">ID</th><th style="min-width:150px">功能项</th><th style="width:64px">优先级</th><th style="width:82px">版本</th><th style="min-width:200px">依赖</th><th style="min-width:280px">验收摘要</th></tr></thead>
+    <tbody>
+      <tr><td>A1</td><td>求解前预检规则包 v1</td><td><span class="tag p0">P0</span></td><td>0.1.59</td><td>QFLUX 回读、网格指标、规则库</td><td>8 类规则；召回 ≥80%、误报 ≤10%；blocker 阻断 Solve。</td></tr>
+      <tr><td>A2</td><td>失败诊断 v1</td><td><span class="tag p0">P0</span></td><td>0.1.59</td><td>日志样本、任务状态、规则库</td><td>top-3 ≥70%；建议可执行 ≥60%；结论带证据。</td></tr>
+      <tr><td>A3</td><td>证据报告 v1</td><td><span class="tag p0">P0</span></td><td>0.1.59</td><td>案例元数据、SVG、验收证据</td><td>20 案例 100% 生成；数值一致；离线可开。</td></tr>
+      <tr><td>A4</td><td>运行清单 / 复现卡</td><td><span class="tag p0">P0</span></td><td>0.1.59</td><td>指纹/快照、环境探测</td><td>确定性字段哈希一致率 100%；可导出、不含密钥。</td></tr>
+      <tr><td>A5</td><td>Bench v0 与门禁</td><td><span class="tag p0">P0</span></td><td>0.1.59</td><td>validation 脚本、Mock、许可（条件）</td><td>一键跑 mock/契约；JSON+HTML；可跨版本对比。</td></tr>
+      <tr><td>A6</td><td>网格质量面板</td><td><span class="tag p1">P1</span></td><td>0.1.59</td><td>网格回读、UI</td><td>指标与回读一致；大网格不阻塞。</td></tr>
+      <tr><td>A7</td><td>错误知识库 v0</td><td><span class="tag p1">P1</span></td><td>0.1.59</td><td>失败样本、经验库</td><td>≥15 条规则；有来源；冲突有优先级。</td></tr>
+      <tr><td>B1</td><td>参数扫描 v1</td><td><span class="tag p0">P0</span></td><td>0.1.60</td><td>qflux_job、许可探测、A4</td><td>3 工况端到端；断点续跑；失败隔离。</td></tr>
+      <tr><td>B2</td><td>多方案对比 v1</td><td><span class="tag p0">P0</span></td><td>0.1.60</td><td>B1、A3、A4</td><td>字段完整；可定位差异；对比报告可离线。</td></tr>
+      <tr><td>B3</td><td>模板库 / 标准检查 v1</td><td><span class="tag p0">P0</span></td><td>0.1.60</td><td>模板 curation、A1</td><td>≥5 类模板；版本可追溯；预检可引用。</td></tr>
+      <tr><td>B4</td><td>审计与审批策略</td><td><span class="tag p1">P1</span></td><td>0.1.60</td><td>UI/测试桩、审计存储</td><td>危险操作留痕；常规操作不打断；可导出。</td></tr>
+      <tr><td>B5</td><td>LLM 成本 / 预算</td><td><span class="tag p1">P1</span></td><td>0.1.60</td><td>telemetry、provider 配置</td><td>超限暂停；成本可汇总；降级不改验收。</td></tr>
+      <tr><td>B6</td><td>运行差异视图</td><td><span class="tag p1">P1</span></td><td>0.1.60</td><td>A4、B2</td><td>识别配置/输入/结果差异；可导出。</td></tr>
+      <tr><td>C1</td><td>经验库 2.0</td><td><span class="tag p0">P0</span></td><td>0.1.61</td><td>经验库、标签体系</td><td>命中率提升；未确认候选不入提示词；可关闭。</td></tr>
+      <tr><td>C2</td><td>知识库 2.0</td><td><span class="tag p0">P0</span></td><td>0.1.61</td><td>B3、检索、PDF</td><td>top-3 提升；断网可用；来源/版本可溯。</td></tr>
+      <tr><td>C3</td><td>交付包 v2</td><td><span class="tag p0">P0</span></td><td>0.1.61</td><td>A3/B2/A4/B4</td><td>一键生成评审包；离线可开；不含敏感信息。</td></tr>
+      <tr><td>C4</td><td>Reviewer（可选）</td><td><span class="tag p1">P1</span></td><td>0.1.61</td><td>prompt、B5</td><td>不改变验收结论；成本 ≤20%；可关闭。</td></tr>
+      <tr><td>C5</td><td>PDF 表格/图注 + 监控图</td><td><span class="tag p1">P1</span></td><td>0.1.61</td><td>PDF 解析、SVG</td><td>表格可校对；图表与源数据一致。</td></tr>
+      <tr><td>C6</td><td>CLI / headless</td><td><span class="tag p1">P1</span></td><td>0.1.61</td><td>入口参数、任务模型</td><td>可脚本调用；退出码明确；不绕过校验。</td></tr>
+      <tr><td>C7</td><td>MCP Server（只读）</td><td><span class="tag p2">P2</span></td><td>观察</td><td>MCP server、鉴权</td><td>只读巡检；白名单；审计完整。</td></tr>
+      <tr><td>D1</td><td>云 / HPC 适配</td><td><span class="tag cond">条件 P2</span></td><td>0.2.0</td><td>MCP/SSH、合规</td><td>状态可追踪；失败可诊断；不绕过权限。</td></tr>
+      <tr><td>D2</td><td>代理模型对接</td><td><span class="tag cond">条件 P2</span></td><td>0.2.0</td><td>外部服务、合规</td><td>标注适用域/误差；可回退 CFD。</td></tr>
+      <tr><td>D3</td><td>生成式几何对接</td><td><span class="tag p3">P3</span></td><td>不做 / 生态</td><td>CAD 服务</td><td>不影响现有几何链路。</td></tr>
+      <tr><td>D4</td><td>团队协作 / 多用户</td><td><span class="tag p3">P3</span></td><td>0.2.0</td><td>账号、权限、审计</td><td>权限清晰；审计完整；不影响单机。</td></tr>
+      <tr><td>D5</td><td>语音输入</td><td><span class="tag p3">P3</span></td><td>0.2.0</td><td>ASR</td><td>可关闭；不默认上传音频。</td></tr>
+      <tr><td>D6</td><td>国际化</td><td><span class="tag p3">P3</span></td><td>0.2.0</td><td>文案/术语表</td><td>术语一致；不影响中文。</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <div class="callout" style="margin-top:16px">
+    <b>版本容量建议：</b>每个版本 P0 不超过 5 项、P1 不超过 3 项；超出则拆到下一版。P0 是“必须发布”，P1 是“尽量发布”，P2/P3 不占当前版本研发容量。
+  </div>
+</section>
+
+<section>
+  <h2><span class="no">12</span>待确认与变更记录</h2>
+  <h3>12.1 仍需你确认</h3>
+  <table>
+    <thead><tr><th style="width:44px">#</th><th style="min-width:220px">问题</th><th>默认假设 / 分支</th><th style="width:110px">影响版本</th></tr></thead>
+    <tbody>
+      <tr><td>Q1</td><td>是否允许云端模型 / embedding / 外部代理模型？</td><td>默认不允许外发工程数据、不接代理模型；允许时 C2/D2 增强，需合规与审计。</td><td>0.1.60 / 0.2.0</td></tr>
+      <tr><td>Q2</td><td>能否提供 QFLUX 日志字段、错误码、测试许可证？</td><td>默认无错误码、CI 无许可证；诊断 top-3 ≥70%，真实 Bench 人工抽样。</td><td>0.1.59 / 0.1.60</td></tr>
+      <tr><td>Q3</td><td>报告交付格式是否只做 HTML？是否需要 PDF/PPT？</td><td>默认先 HTML（离线、可追溯），PDF 按需再加。</td><td>0.1.59</td></tr>
+      <tr><td>Q4</td><td>是否需要 CLI/headless 批处理？</td><td>默认 0.1.61 P1（条件：有脚本化需求）；无明确需求则顺延 P2。</td><td>0.1.61</td></tr>
+      <tr><td>Q5</td><td>团队协作/多用户的商业优先级？</td><td>默认 P3；有明确客户需求再评估 0.2.0。</td><td>0.2.0</td></tr>
+    </tbody>
+  </table>
+
+  <h3>12.2 变更记录</h3>
+  <ul>
+    <li><b>2026-12-16：</b>目标用户确认为“仿真工程师优先”；G5 扫描、G6 模板库提升为 P0；G7 拆分（审计/复现↑、常规审批↓）；G8/G9/语音/生成式几何降级；新增 A4 复现卡、B6 差异视图、A6 网格面板、C6 CLI；补充云端/代理模型与日志/许可的分支影响。</li>
+    <li><b>基线：</b>v0.1.58（review-v0158 / 771c36e）。本环境未找到 <code>b09d694</code>；若该提交另有增量，需要重新核对 A1/A2 的依赖与验收。</li>
+  </ul>
+</section>
+
+<footer>
+  <p>本路线用于产品排期与需求流转，不构成工期承诺；每个版本以出口闸门放行。<br>CFD-AGENT v0.1.58 基线｜编制：产品经理｜2026-12-16</p>
+</footer>
+</main>
+</div>
+</body>
+</html>
