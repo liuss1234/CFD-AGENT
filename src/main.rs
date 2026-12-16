@@ -7,6 +7,7 @@
 mod adapters;
 mod agent;
 mod atomic_file;
+mod bench;
 mod boundary_names;
 mod builtin_skill;
 mod case_history;
@@ -71,6 +72,17 @@ fn main() -> eframe::Result<()> {
     {
         println!("qflux-agent {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
+    }
+    // v0.1.59 A5：一条命令跑完 mock/契约层基准，不进入 GUI。
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--bench") {
+        let args = std::env::args().skip(2).collect::<Vec<_>>();
+        match bench::cli(&args) {
+            Ok(code) => std::process::exit(code),
+            Err(error) => {
+                eprintln!("Bench v0 失败：{error:#}");
+                std::process::exit(1);
+            }
+        }
     }
     // 假宿主：作为独立进程被 App 的 MCP 客户端拉起，不进入 GUI 启动路径。
     if std::env::args_os().any(|arg| arg == "--fake-mcp") {
