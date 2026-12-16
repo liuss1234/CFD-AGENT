@@ -235,9 +235,9 @@
 
 本版主题是「可比较」：在 v0.1.59 的可验证基础上，支持参数扫描、多方案对比与模板库，并收口 13 条遗留 S2。P1（B4 审计/审批、B5 LLM 预算、B6 运行差异）按范围顺延 v0.1.61；其中 S2-07 的重跑审批详情与审计导出已先行落地。
 
-- **B1 参数扫描 v1**：`qflux_sweep` 一次规划 2–5 个工况，支持 `params` 数组或 CSV；参数只接受白名单字段（核数、迭代上限、残差阈值、入口速度、转速、网格单元数、密度），非法映射在执行前拒绝。默认串行，单 run 独立目录/日志/状态/复现卡；已完成 run 续跑时跳过，单 run 失败不影响其他 run。缺少许可证时标记 `not_started`，不产生假失败；真实扫描仍需 D-1 许可证。
+- **B1 参数扫描 v1**：`qflux_sweep` 一次规划 2–5 个工况，支持 `params` 数组或 CSV；参数只接受白名单字段（核数、迭代上限、残差阈值、入口速度、转速、网格单元数、密度），非法映射在执行前拒绝。默认串行，单 run 独立目录/日志/状态/复现卡；已完成 run 续跑时跳过，单 run 失败不影响其他 run。真实模式尚未接入许可证/并发探测，统一标记 `not_started` 并提示人工确认，不产生假失败，也不暗示“有证就会自动跑”。
 - **B2 多方案对比 v1**：`qflux_compare` 汇总对比表，选择 baseline 后计算残差与监控指标 delta，并把差异定位到设置/输入/结果具体字段；`action=export` 导出离线 HTML + CSV 到 `04_results/reports/`，不联网、不启动求解，数值直接来自扫描状态文件。
-- **B3 模板库 / 标准检查 v1**：内置求解器、边界、材料、网格、修复 5 类模板（`assets/templates/`），均带版本、来源与适用范围；`qflux_template` 支持 list/show/apply/import/export/check。案例引用固定版本写入 `00_agent/templates/applied.json`，模板升级不会静默改写历史案例；预检新增 R9 偏差规则，输出 warning/blocker 与证据。
+- **B3 模板库 / 标准检查 v1**：内置求解器、边界、材料、网格、修复 5 类模板（`assets/templates/`），均带版本、来源与适用范围；`qflux_template` 支持 list/show/apply/import/export/check。案例引用固定版本写入应用控制目录的 `template-control/<案例键>/applied.json`（不在案例内，模型不能通过 `write_file` 伪造引用），模板升级不会静默改写历史案例；导出写到案例 `04_results/templates/export/`。预检新增 R9 偏差规则，输出 warning/blocker 与证据。
 - **S2 收口**：13 条逐项有状态，记录见 `validation/release/v0.1.60-status.json`。S2-05（真实链路 Bench/CI 许可证）与 S2-06（V-1 真机回读）因环境缺失记 `BLOCKED`，不得当作 `PASS`；其余 11 条 `PASS`。
 - **Bench 扩展集**：`cargo run --locked -- --bench extension --out validation/bench/out` 运行 B1/B2/B3 契约用例，单独写入 `bench-extension.json/html`，不替换发布门禁的 12 条 mock 基线。
 
@@ -258,7 +258,7 @@ cargo run --locked -- --bench mock --out validation/bench/out
 
   验收指标全部由本次运行计算并写入 `acceptance`（预检召回、误报、诊断 top-3、报告 20/20、复现 3/3），JSON 含 `cases[]` 明细；报告另含通过数、首次通过率、调用次数、人工干预次数、耗时、失败类别与上一版本对比；token 在契约层记为 0 并注明原因。真实层无 CI 许可证只记 `not_run`，需人工抽样，本版不宣称全链路自动验收。
 
-**自测口径（v0.1.60）**：`cargo test --locked` 为 **420 passed / 0 failed / 3 ignored**；Bench 契约层保持 12/12，扩展集（B1/B2/B3）全部通过；真实层 12 项仍为 `not_run`（S2-05 BLOCKED）。V-1 真机回读仍为 `BLOCKED`（S2-06），命名表唯一例外保持默认关闭。
+**自测口径（v0.1.60）**：`cargo test --locked` 为 **425 passed / 0 failed / 3 ignored**；Bench 契约层保持 12/12，扩展集（B1/B2/B3）全部通过；真实层 12 项仍为 `not_run`（S2-05 BLOCKED）。V-1 真机回读仍为 `BLOCKED`（S2-06），命名表唯一例外保持默认关闭。
 
 ## 7. 安全限制
 
@@ -343,7 +343,7 @@ cargo test --locked                  # 并发
 cargo test --locked -- --test-threads=1   # 串行
 ```
 
-v0.1.60 结果：**420 passed / 0 failed / 3 ignored**（v0.1.59 基线 395）。3 个 ignored 为既有显式用例（真实工具驱动、Markdown 离屏预览、历史页离屏预览），新增功能测试未被忽略。
+v0.1.60 结果：**425 passed / 0 failed / 3 ignored**（v0.1.59 基线 395）。3 个 ignored 为既有显式用例（真实工具驱动、Markdown 离屏预览、历史页离屏预览），新增功能测试未被忽略。
 
 覆盖：配置读写与兼容回退、参数模板解析（含 Windows 反斜杠路径）、QFLUX 命令组装、路径越界拦截、
 文件读写工具、日志截断、离线任务列表/中止/异常处置、PDF 抽取分级与缓存失效，以及内置 mock OpenAI 服务的端到端测试（流式解析 + 工具调用 + 文件落盘）。
