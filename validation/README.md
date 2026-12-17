@@ -2,6 +2,42 @@
 
 这些脚本用于区分 Agent 调度/解析缺陷、参数传递错误和外部 CFD 工具限制。Agent 不原生实现 CAD、网格或 CFD 算法。
 
+## v0.1.61
+
+Windows x64，2026-12-17。没有把测试入口返回成功或模型给出的文字当作 CFD 验收结论。
+
+| 验证范围 | 结果 | 判定依据 |
+|---|---|---|
+| Rust 串行回归 | 449 通过，0 失败，3 默认忽略 | 首轮开发时本机模拟模型出现一次 15 s 等待超时；单独复测两次通过，未放宽超时。默认忽略的真实工具入口单独执行，两个离屏快照未执行。 |
+| Python 场解析 | 6/6 | ASCII、跨块 zlib、大小端与 32/64 位头、无 pyexpat、损坏或非有限数组、非法偏移等 |
+| Bench | mock 12/12，extension 5/5 | 契约层。Bench 中 12 个真实场景仍为 not_run；下面是独立执行的一个真实算例。 |
+| 生产工具入口 | 14/14 | 测试驱动 → 建模、网格、设置、预检、真实求解、独立回读、统计与报告。无豁免，四阶段完成。 |
+| 应用入口 | 18/18 | 通过隐藏的 egui 测试窗口输入指令，经本地 Ollama 协议确定性回放选择工具。真实执行 MCP 文档读取、静态校验、方管工具链与复现卡；不是在线大模型自主规划。 |
+| 反例 | 正确拒绝 | 保留收敛残差与 QFX，单独复制案例并将末场换为无效内容，核验返回失败且 solve_done=false。 |
+| 管理员入口 | 预览、取消、禁止自动确认、重复授权保护通过 | 未自动同意 UAC，未验证真实管理员窗口。无授权记忆。 |
+
+### 方管输入与复核
+
+- 使用 `validation/full_chain/prepare.py` 的方管模板和隔离工作目录；按本机版本适配材料子属性、边界 JSON 及 CGNS 导出。TF-QFLUX 的场验证仅指定 `pyQFlux.exe`，未配置外部检查模板。先建 QFX、独立回读，再写入真实网格哈希及层流 setup。没有填写 k、ε，也未跳过求解预检。
+- 120 × 10 × 10 mm 方管，恒物性水，ρ = 997 kg/m³，μ = 0.00089 Pa·s；速度入口 0.01 m/s、出口表压 0 Pa、静止无滑移壁面。稳态层流，关闭能量方程，一阶迎风。4,321 个 TET4，双核。
+- 第 79 步收敛；四项残差最大值 6.8148×10⁻⁷（阈值 1×10⁻⁶）。末步压差 0.467171 Pa，末 30 步极差 / 均值 0.06034%（限值 1%）。质量不平衡率 3.84×10⁻⁶%（限值 0.1%）。压力、速度模各 4,321 个单元值有限，QFX/DAT 哈希与读回记录一致。
+- 复现卡三个输入分别绑定 STEP、MSH、源 QFX，均核对 SHA256。CGNS 另由 setup 的 mesh.sha256 记录。无边界层加密、无网格独立性研究，不将压降作为工程精度基准。
+- MCP 在本机握手后列出 18 项工具，读取了完整模块名下的声明。脚本正例与错误命令反例已核对。**未绑定厂商 GUI 宿主**，不将离线求解、CLI 出图或 MCP 静态验证计作实时 GUI 验收。参考 [MCP 与脚本说明书](windows/qflux-mcp.md)。
+
+### 复测命令
+
+在仓库根目录运行，Bench 输出放在新目录，不覆盖历史基线：
+
+```powershell
+cargo test --locked -- --test-threads=1
+python validation/full_chain/test_field_vtu.py
+$out = Join-Path $env:TEMP ("qfa-bench-" + [guid]::NewGuid().ToString('N'))
+cargo run --locked -- --bench mock --out $out
+cargo run --locked -- --bench extension --out $out
+```
+
+真实算例需额外安装 FreeCAD、Gmsh、TF-QFLUX 及匹配 Python，具备可用许可证，并为本次配置独立的 `QFLUX_AUDIT_PLAN`。用 `cargo test --locked tools::acceptance_tests::acceptance_full_chain -- --ignored --exact --nocapture --test-threads=1` 运行后，逐项核对计划输出的 JSONL、阶段状态、末场回读和工程监测，不能仅依据 cargo 的退出码。
+
 ## 常规回归
 
 需要 Rust/Cargo 和 PATH 中的 Python 3。在仓库根目录执行：

@@ -392,7 +392,7 @@ fn evidence_rule(facts: &Facts, findings: &mut Vec<Finding>) {
             "缺少求解设置",
             "案例只有网格/几何证据，没有 setup 配置；缺少边界、物性与求解器设置无法完成求解前判定。",
             "03_project",
-            "完成前处理并生成 setup 配置（如 03_project/*.setup.json）后再运行预检。",
+            "先按实际网格和工况写入 03_project/*.setup.json，包含网格来源与哈希、物性、边界、湍流模型及核数，再生成 QFX 并执行 qflux_precheck。明确层流用 physics.turbulence=Laminar，不填 k/ε；不要反复提交求解。",
         );
     }
 }
@@ -683,21 +683,37 @@ fn material_rule(facts: &Facts, findings: &mut Vec<Finding>) {
     }
 }
 
-/// ④ 初始场：湍流量与温度必须显式给出，避免自动初值掩盖配置错误。
+/// 仅显式声明为层流时免查 k/ε。模型缺失、未知或互相矛盾时沿用严格检查。
+fn declared_laminar(setup: &Value) -> bool {
+    let mut found = false;
+    for pointer in ["/physics/turbulence", "/physics/turbulence_model", "/solver/turbulence_model"] {
+        let Some(value) = setup.pointer(pointer) else { continue };
+        let name = value.as_str().or_else(|| value["model"].as_str()).or_else(|| value["type"].as_str());
+        if !name.is_some_and(|s| s.trim().eq_ignore_ascii_case("laminar") || s.trim() == "层流") {
+            return false;
+        }
+        found = true;
+    }
+    found
+}
+
+/// ④ 初始场：层流不求解湍流方程，但温度和材料规则仍然适用。
 fn initial_rule(facts: &Facts, findings: &mut Vec<Finding>) {
     let Some(setup) = facts.setup() else { return };
-    for (pointer, label) in [
-        ("/solver/initial_k_m2_s2", "初始湍动能 k"),
-        ("/solver/initial_epsilon_m2_s3", "初始耗散率 ε"),
-    ] {
-        if !positive(setup, pointer) {
-            push(
-                findings, "R4", "R4_INITIAL_INVALID", Severity::Blocker,
-                format!("{label}缺失或非正"),
-                format!("{pointer} 必须为正；自动初值会在工况写入后被重算，导致回读与设置不一致。"),
-                facts.setup_evidence(pointer),
-                "按入口湍流强度与特征长度估算 k、ε，并在设置后回读确认。",
-            );
+    if !declared_laminar(setup) {
+        for (pointer, label) in [
+            ("/solver/initial_k_m2_s2", "初始湍动能 k"),
+            ("/solver/initial_epsilon_m2_s3", "初始耗散率 ε"),
+        ] {
+            if !positive(setup, pointer) {
+                push(
+                    findings, "R4", "R4_INITIAL_INVALID", Severity::Blocker,
+                    format!("{label}缺失或非正"),
+                    format!("{pointer} 必须为正；自动初值会在工况写入后被重算，导致回读与设置不一致。"),
+                    facts.setup_evidence(pointer),
+                    "按入口湍流强度与特征长度估算 k、ε，并在设置后回读确认。",
+                );
+            }
         }
     }
     if !positive(setup, "/physics/temperature_K") {

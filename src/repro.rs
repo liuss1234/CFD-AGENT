@@ -92,16 +92,93 @@ fn file_entry(root: &Path, path: &Path) -> Value {
     }
 }
 
-/// 交付目录内按扩展名找唯一文件；多于一个时返回 None（不猜）。
-fn find_one(root: &Path, dir: &str, extensions: &[&str]) -> Option<PathBuf> {
-    let mut found = Vec::new();
-    collect(root.join(dir).as_path(), extensions, 0, &mut found);
-    found.sort();
-    if found.len() == 1 {
-        found.pop()
-    } else {
-        None
+/// 只在本案例指定目录下选用仍存在、非空、哈希匹配的输入。历史副本不能参与猜测。
+fn bound_input(root: &Path, dir: &str, path: &Path, extensions: &[&str], digest: &str) -> Option<Value> {
+    let base = root.join(dir).canonicalize().ok()?;
+    let resolved = path.canonicalize().ok()?;
+    if !base.starts_with(root.canonicalize().ok()?) || !resolved.starts_with(base) || !resolved.is_file()
+        || !extensions.iter().any(|ext| resolved.extension().is_some_and(|v| v.eq_ignore_ascii_case(ext)))
+    {
+        return None;
     }
+    let item = file_entry(root, path);
+    (item["bytes"].as_u64()? > 0 && item["sha256"] == digest && digest.len() == 64).then_some(item)
+}
+
+/// 对不同路径、内容相同的副本去重；有多种不同内容且无权威来源时拒绝猜测。
+fn unique_input(root: &Path, dir: &str, extensions: &[&str]) -> Option<Value> {
+    let base = root.join(dir);
+    if !base.canonicalize().ok()?.starts_with(root.canonicalize().ok()?) {
+        return None;
+    }
+    let mut paths = Vec::new();
+    collect(&base, extensions, 0, &mut paths);
+    if paths.is_empty() || paths.len() > 64 {
+        return None;
+    }
+    paths.sort();
+    let first = file_entry(root, &paths[0]);
+    let digest = first["sha256"].as_str()?;
+    if first["bytes"].as_u64()? == 0 || digest.len() != 64 {
+        return None;
+    }
+    for path in paths.iter().skip(1) {
+        if crate::validation::sha256(path).ok()? != digest {
+            return None;
+        }
+    }
+    Some(first)
+}
+
+/// STEP/FCStd 或 MSH/CGNS 共存时，以最后一次成功的验证记录为准，不按文件时间选取。
+fn stage_input(root: &Path, dir: &str, extensions: &[&str], stage: &Value, kind: &str) -> Option<Value> {
+    if stage.is_null() {
+        return unique_input(root, dir, extensions);
+    }
+    if stage["status"] != "Succeeded" {
+        return None;
+    }
+    let mut selected: Option<Value> = None;
+    for artifact in stage["artifacts"].as_array()? {
+        if artifact["verified"] != true || artifact["kind"] != kind {
+            continue;
+        }
+        let relative = Path::new(artifact["path"].as_str()?);
+        if !relative.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+            return None;
+        }
+        let input = bound_input(root, dir, &root.join(relative), extensions, artifact["sha256"].as_str()?)?;
+        if let Some(old) = &selected {
+            if old["sha256"] != input["sha256"] {
+                return None;
+            }
+        } else {
+            selected = Some(input);
+        }
+    }
+    selected
+}
+
+/// 活动记录存在时只认本轮源工程，记录损坏、前处理未完成或源文件变化时不回退到旧工程。
+fn qfx_input(root: &Path) -> Option<Value> {
+    let dir = crate::tools::DIR_PROJECT;
+    let project = root.join(dir);
+    let file = project.join("active_run.json");
+    if !file.exists() {
+        return unique_input(root, dir, &["qfx"]);
+    }
+    let state: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    let run = crate::run_store::active(&project).ok()?;
+    let digest = state["source_sha256"].as_str()?;
+    if Path::new(state["directory"].as_str()?) != run
+        || run.join("input.qfx") != Path::new(state["input"].as_str()?)
+    {
+        return None;
+    }
+    let source = Path::new(state["source"].as_str()?);
+    // 外部导入的源工程不披露外部路径，使用本次校验过的运行副本。
+    let path = if source.starts_with(&project) { source.to_owned() } else { run.join("input.qfx") };
+    bound_input(root, dir, &path, &["qfx"], digest)
 }
 
 fn collect(dir: &Path, extensions: &[&str], depth: usize, output: &mut Vec<PathBuf>) {
@@ -111,8 +188,10 @@ fn collect(dir: &Path, extensions: &[&str], depth: usize, output: &mut Vec<PathB
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
+        if output.len() > 64 { break; }
+        if !entry.file_type().is_ok_and(|kind| kind.is_file() || kind.is_dir()) { continue; }
         if path.is_dir() {
-            if path.file_name().is_some_and(|name| name == crate::store::DIR_AGENT) {
+            if path.file_name().is_some_and(|name| name == crate::store::DIR_AGENT || name == "qflux_runs") {
                 continue;
             }
             collect(&path, extensions, depth + 1, output);
@@ -199,15 +278,21 @@ pub fn build(root: &Path, cfg: &crate::config::Config) -> Result<Card> {
         anyhow::bail!("案例目录不存在：{}", root.display());
     }
     let mut missing = Vec::new();
-    let qfx = find_one(root, crate::tools::DIR_PROJECT, &["qfx"]);
+    let (stages, stage_missing) = stages(root);
+    missing.extend(stage_missing);
+    let geometry = stage_input(root, crate::tools::DIR_GEOMETRY,
+        &["step", "stp", "brep", "iges", "igs", "fcstd"], &stages["geometry"], "geometry");
+    let mesh = stage_input(root, crate::tools::DIR_MESH,
+        &["msh", "cgns"], &stages["mesh"], "mesh");
+    if geometry.is_none() { missing.push("输入 geometry：未记录（缺失、已变化或不唯一）".into()); }
+    if mesh.is_none() { missing.push("输入 mesh：未记录（缺失、已变化或不唯一）".into()); }
     let inputs = json!({
-        "qfx": qfx.as_ref().map(|path| file_entry(root, path)).unwrap_or_else(|| {
-            missing.push("输入 qfx：未记录".into());
-            json!({"path": "未记录", "bytes": null, "sha256": "未记录"})
+        "qfx": qfx_input(root).unwrap_or_else(|| {
+            missing.push("输入 qfx：未记录（来源缺失、已变化或不唯一）".into());
+            json!({"path":"未记录", "bytes":null, "sha256":"未记录"})
         }),
-        "geometry": find_one(root, crate::tools::DIR_GEOMETRY, &["step", "stp", "brep", "iges", "igs", "fcstd"])
-            .map(|path| file_entry(root, &path)),
-        "mesh": find_one(root, crate::tools::DIR_MESH, &["msh", "cgns"]).map(|path| file_entry(root, &path)),
+        "geometry": geometry,
+        "mesh": mesh,
     });
     let env_script = Path::new(cfg.qflux.env_script.trim());
     let environment = json!({
@@ -233,8 +318,6 @@ pub fn build(root: &Path, cfg: &crate::config::Config) -> Result<Card> {
         .as_ref()
         .and_then(|report| report["gmsh_version"].as_str())
         .unwrap_or("未记录"));
-    let (stages, stage_missing) = stages(root);
-    missing.extend(stage_missing);
     let checks = json!({
         "precheck": read_json(root, "precheck/latest.json").map(|record| json!({
             "passed": record["gate"]["passed"], "blockers": record["gate"]["blockers"],
@@ -334,6 +417,56 @@ mod tests {
         std::fs::create_dir_all(root.join("03_project")).unwrap();
         std::fs::write(root.join("03_project/fan.qfx"), b"qfx fixture").unwrap();
         root
+    }
+
+    #[test]
+    fn card_uses_active_source_and_hash_bound_stage_artifacts() {
+        let root = root("active-inputs");
+        let project = root.join(crate::tools::DIR_PROJECT);
+        let source = project.join("fan.qfx");
+        std::fs::write(project.join("other.qfx"), b"unrelated").unwrap();
+        let run = crate::run_store::prepare(&project, &source).unwrap();
+        let memory = run.join("model.memory");
+        std::fs::write(&memory, b"native").unwrap();
+        crate::run_store::ready(&project, &run, &memory).unwrap();
+        let attempts = root.join("00_agent/workflow/attempts");
+        std::fs::create_dir_all(&attempts).unwrap();
+        for (dir, kind, selected, other) in [
+            ("01_geometry", "geometry", "model.step", "model.FCStd"),
+            ("02_mesh", "mesh", "mesh.msh", "mesh.cgns"),
+        ] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            let path = root.join(dir).join(selected);
+            std::fs::write(&path, b"verified input").unwrap();
+            std::fs::write(root.join(dir).join(other), b"another representation").unwrap();
+            let artifact = json!({"kind":kind,"path":rel(&root,&path),"verified":true,
+                "sha256":crate::validation::sha256(&path).unwrap()});
+            crate::run_store::write_json(&attempts.join(format!("{kind}.json")), &json!({
+                "status":"Succeeded", "run":{"stage_name":kind,"attempt":1},"artifacts":[artifact]
+            })).unwrap();
+        }
+        let cfg = crate::config::Config::default();
+        let card = build(&root, &cfg).unwrap();
+        assert_eq!(card.inputs["qfx"]["path"], "03_project/fan.qfx");
+        assert_eq!(card.inputs["geometry"]["path"], "01_geometry/model.step");
+        assert_eq!(card.inputs["mesh"]["path"], "02_mesh/mesh.msh");
+        std::fs::write(&source, b"modified").unwrap();
+        std::fs::write(root.join("02_mesh/mesh.msh"), b"modified").unwrap();
+        let stale = build(&root, &cfg).unwrap();
+        assert_eq!(stale.inputs["qfx"]["path"], "未记录");
+        assert!(stale.inputs["mesh"].is_null());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn same_content_deduplicates_but_distinct_unbound_inputs_are_ambiguous() {
+        let root = root("copies");
+        let sibling = root.join("03_project/fan2.qfx");
+        std::fs::write(&sibling, b"qfx fixture").unwrap();
+        assert_eq!(qfx_input(&root).unwrap()["path"], "03_project/fan.qfx");
+        std::fs::write(&sibling, b"another project").unwrap();
+        assert!(qfx_input(&root).is_none());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// 同一案例重复生成，确定性字段哈希必须一致；时间与主机名不参与。

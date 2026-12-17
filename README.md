@@ -5,15 +5,17 @@
 
 测试入口、实际覆盖和未完成的验收项见[验证说明](validation/README.md)。
 
-## 1. 本地版本 v0.1.60
+## 1. 当前源码版本 v0.1.61
 
-本次本地 Windows x64 测试包为 `dist/QFluxAgent-0.1.60-win64.zip`，程序、版本说明和 SHA256 清单在同一目录。仓库只跟踪源码和说明，构建产物不入库。按第 8 节可自行构建 release 版本。
+本版修复了求解已收敛但场回读失败时可能误报完成的问题。离线建工程脚本先于 setup 执行；实际求解仍须通过预检。核验时会启动独立读场进程，不会重算。
 
-[v0.1.60 更新说明](CHANGELOG.md#v0160) · [全部版本](CHANGELOG.md)
+Windows 下可在 **设置 → 环境诊断 → 打开管理员 PowerShell** 查看固定启动信息，并按次向 Windows 申请。仅新窗口获得权限，关闭即结束。Agent 不接收授权、不自动执行脚本，不会改变 MCP 或模型工具的权限。
+
+[本版更新](CHANGELOG.md#v0161) · [历史版本](CHANGELOG.md) · [验证记录](validation/README.md#v0161) · [QFLUX MCP 与脚本说明书](validation/windows/qflux-mcp.md)
 
 ## 2. 快速开始（Windows）
 
-1. 双击 `dist/QFluxAgent-0.1.60-win64.exe`，窗口为无边框悬浮窗，默认置顶。
+1. 按第 8 节构建后，双击 `target/release/qflux-agent.exe`，窗口为无边框悬浮窗，默认置顶。
 2. 点标题栏右侧「设置」，填写：
    - **AI 引擎**：`DeepSeek / OpenAI 兼容` → Base URL `https://api.deepseek.com/v1`、自己的 API Key、该接口实际支持的模型名称；
      或选 `Ollama 本地` → 地址 `http://127.0.0.1:11434`、模型 `qwen2.5:7b`（需先 `ollama serve` 并 `ollama pull qwen2.5:7b`，模型须支持 tools）。
@@ -274,10 +276,10 @@ cargo run --locked -- --bench mock --out validation/bench/out
 
 ```powershell
 # ui profile：Mock LLM + 假宿主，毫秒级回放，不碰真实模型与 CFD；工作区自动落在临时目录
-.\QFluxAgent-0.1.60-win64.exe --test-harness --profile ui
+.\target\release\qflux-agent.exe --test-harness --profile ui
 
 # e2e profile：真实 LLM、真实 MCP 宿主与真实求解
-.\QFluxAgent-0.1.60-win64.exe --test-harness --profile e2e
+.\target\release\qflux-agent.exe --test-harness --profile e2e
 
 # 其他参数：--hidden 只做状态树巡检；--scenario text|tool 控制 Mock 回放；--allow-destructive 放行停止/删除类控件
 ```
@@ -288,7 +290,7 @@ MCP 客户端配置示例：
 {
   "mcpServers": {
     "qflux-harness": {
-      "command": "C:\\QAgent\\dist\\QFluxAgent-0.1.60-win64.exe",
+      "command": "C:\\QAgent\\target\\release\\qflux-agent.exe",
       "args": ["--test-harness", "--profile", "ui"]
     }
   }
@@ -343,7 +345,9 @@ cargo test --locked                  # 并发
 cargo test --locked -- --test-threads=1   # 串行
 ```
 
-v0.1.60 结果：**425 passed / 0 failed / 3 ignored**（v0.1.59 基线 395）。3 个 ignored 为既有显式用例（真实工具驱动、Markdown 离屏预览、历史页离屏预览），新增功能测试未被忽略。
+v0.1.61 Windows 回归及真实案例结果见[验证记录](validation/README.md#v0161)。
+
+历史 v0.1.60 结果：**425 passed / 0 failed / 3 ignored**（v0.1.59 基线 395）。3 个 ignored 为既有显式用例（真实工具驱动、Markdown 离屏预览、历史页离屏预览），新增功能测试未被忽略。
 
 覆盖：配置读写与兼容回退、参数模板解析（含 Windows 反斜杠路径）、QFLUX 命令组装、路径越界拦截、
 文件读写工具、日志截断、离线任务列表/中止/异常处置、PDF 抽取分级与缓存失效，以及内置 mock OpenAI 服务的端到端测试（流式解析 + 工具调用 + 文件落盘）。

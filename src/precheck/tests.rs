@@ -433,3 +433,31 @@ fn unknown_evidence_is_reported_and_pointer_matches_source() {
     assert!(codes(&report).contains(&"R6_CONSERVATION_EVIDENCE_UNKNOWN"), "{:?}", codes(&report));
 }
 
+/// 显式层流无需虚构湍流初值；相同的缺字段输入不能放行未知或冲突模型。
+#[test]
+fn laminar_skips_only_turbulence_initial_conditions() {
+    let mut setup = base_setup();
+    let solver = setup["solver"].as_object_mut().unwrap();
+    solver.remove("initial_k_m2_s2");
+    solver.remove("initial_epsilon_m2_s3");
+    for (name, model, required) in [
+        ("laminar", json!(" Laminar "), false),
+        ("laminar-cn", json!({"model":"层流"}), false),
+        ("ke", json!("k-epsilon"), true),
+        ("unknown", Value::Null, true),
+    ] {
+        setup["physics"]["turbulence"] = model;
+        let case = make(name, Some(base_mesh()), Some(setup.clone()), Some(4096));
+        let r = run_case(&case);
+        assert_eq!(codes(&r).contains(&"R4_INITIAL_INVALID"), required, "{name}");
+        assert_eq!(r.gate.passed, !required, "{name}");
+    }
+    setup["physics"]["turbulence"] = json!("Laminar");
+    setup["solver"]["turbulence_model"] = json!("KE");
+    let conflict = make("mixed", Some(base_mesh()), Some(setup.clone()), Some(4096));
+    assert!(codes(&run_case(&conflict)).contains(&"R4_INITIAL_INVALID"));
+    setup["solver"].as_object_mut().unwrap().remove("turbulence_model");
+    setup["physics"]["temperature_K"] = json!(0);
+    let invalid = make("invalid-temp", Some(base_mesh()), Some(setup), Some(4096));
+    assert!(codes(&run_case(&invalid)).contains(&"R4_INITIAL_TEMPERATURE"));
+}

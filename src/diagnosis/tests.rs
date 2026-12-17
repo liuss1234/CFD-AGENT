@@ -335,3 +335,16 @@ fn case_internal_rerun_files_and_manual_args_cannot_reset_quota() {
     clear(&case.root);
 }
 
+#[test]
+fn finite_timing_logs_are_not_divergence_evidence() {
+    let text = "EqnSolveInfo timer for 65 iterations on 2 nodes\nInfo: finite values\ninformation\nbanana\ninf_count=0";
+    let clean = diagnose(&sample("solve", text));
+    assert!(clean.candidates.iter().all(|c| c.rule != "D7_DIVERGENCE"));
+    for value in ["NaN", "-Inf", "+INFINITY", "1.#INF"] {
+        let msg = format!("{text}\ncontinuity = {value}");
+        let d = diagnose(&sample("solve", &msg));
+        let c = d.candidates.iter().find(|c| c.rule == "D7_DIVERGENCE").unwrap();
+        assert_eq!(c.evidence.len(), 1);
+        assert!(c.evidence[0].contains(value));
+    }
+}

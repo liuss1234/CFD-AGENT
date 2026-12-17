@@ -1,6 +1,6 @@
 [package]
 name = "qflux-agent"
-version = "0.1.60"
+version = "0.1.61"
 edition = "2021"
 description = "CFD 全流程 AI 智能体"
 authors = ["liuss"]
@@ -29,7 +29,11 @@ arboard = { version = "3.7", features = ["image-data"] }
 lopdf = { version = "0.48", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem", "Win32_Security_Credentials", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem",
+    "Win32_Security_Credentials", "Win32_System_Threading", "Win32_UI_Shell",
+    "Win32_System_Com", "Win32_System_Registry", "Win32_System_SystemInformation",
+] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

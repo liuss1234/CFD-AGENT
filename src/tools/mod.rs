@@ -272,7 +272,7 @@ pub fn defs() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "qflux_verify".into(),
-            description: "只读核验当前案例的求解结果：运行目录一致性、核心 CASE、残差收敛、数据产物与末场文件。不启动进程、不改变工作流阶段；求解结束后或怀疑结果不可用时调用，未通过会列出缺失项。".into(),
+            description: "核验当前运行的 CASE、残差和非初始化末场。启动独立回读进程验证 QFX、DAT 与场变量，不启动求解；只有通过才回填完成状态，失败则撤销求解与后处理完成标志。".into(),
             parameters: json!({"type": "object", "properties": {}}),
         },
         ToolDef {
@@ -480,7 +480,7 @@ fn dispatch(config: &crate::workflow_config::WorkflowConfig, name: &str, raw_arg
         "qflux_job" => crate::solver_job::tool(&args,ctx),
         "qflux_run" => tool_qflux_run(&args, ctx, outcome),
         "qflux_validate" => tool_qflux_validate(&args, ctx, outcome),
-        "qflux_verify" => tool_qflux_verify(ctx),
+        "qflux_verify" => tool_qflux_verify(ctx, outcome),
         "qflux_precheck" => crate::precheck::tool(&args, ctx),
         "qflux_diagnose" => crate::diagnosis::tool(&args, ctx),
         "qflux_report" => crate::report::tool(&args, ctx),

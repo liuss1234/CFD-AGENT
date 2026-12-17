@@ -1,6 +1,6 @@
 # qflux-agent 模块依赖与调用关系清单
 
-> 版本基准：v0.1.60（HEAD 实测，`wc -l` 过滤空行）　｜　统计口径：`src/**/*.rs`，行数为非空行
+> 版本基准：v0.1.61（HEAD 实测，`wc -l` 过滤空行）　｜　统计口径：`src/**/*.rs`，行数为非空行
 > 生成方式：扫描全部 `mod` 声明与 `use crate::` 依赖，并抽取关键函数调用点核对
 
 ---
@@ -9,14 +9,14 @@
 
 | 指标 | 数值 |
 |---|---|
-| Rust 源文件 | 102 个（含测试文件） |
-| 非空代码行 | 46,936 |
+| Rust 源文件 | 103 个（含测试文件） |
+| 非空代码行 | 47,536 |
 | 顶层模块 | 41 个（main.rs 声明） |
 | 对外工具 | 27 个（`tools::defs()`；`qflux_job` 7 个动作） |
 | 界面视图 | 4 个（Chat / History / Results / Settings） |
 | 工作流阶段 | 4 个（几何 → 网格 → 求解 → 后处理） |
 
-技术栈：Rust + eframe/egui 0.31（Glow 渲染）+ serde + anyhow + std::process，无异步运行时（线程 + 通道模型）。
+技术栈：Rust + eframe/egui 0.31（Glow 渲染）+ serde + anyhow + std::process。主界面与 Agent 通过线程、通道通信；模型网络传输使用 Tokio。
 
 ---
 
@@ -80,7 +80,7 @@
 |---|---:|---|
 | `agent.rs` | 384 | Agent 线程外壳：命令/事件通道、`run` 循环、字段定义、`spawn` 接线 |
 | `agent/turn.rs` | 848 | `turn` 主循环：LLM 调用编排、工具调度、历史裁剪、失败熔断 |
-| `agent/host.rs` | 990 | QFLUX 宿主预检、窗口绑定、重连、进程存活探测 |
+| `agent/host.rs` | 1,022 | QFLUX 宿主预检、窗口绑定、重连、进程存活探测 |
 | `agent/context.rs` | 379 | 消息组装：附件导入、PDF 预览、上下文摘要 |
 | `agent/tools_ui.rs` | 262 | 工具卡片摘要与默认目的（含 `read_pdf`） |
 | `agent/gui_job.rs` | 448 | 实时 GUI 单次执行任务与宿主会话 |
@@ -96,11 +96,11 @@
 | 文件 | 非空行 | 职责 |
 |---|---:|---|
 | `tools/mod.rs` | 525 | 工具注册表 `defs()`、`execute` / `execute_configured` 入口、`dispatch` 路由、结果持久化包装 |
-| `tools/commands.rs` | 524 | `run_command`、程序白名单、超时、策略拒绝判定 |
+| `tools/commands.rs` | 548 | `run_command`、程序白名单、超时、策略拒绝判定 |
 | `tools/files.rs` | 615 | `write_file` / `write_files` / `read_file` / `list_files` |
 | `tools/geometry.rs` | 152 | `run_geometry`（FreeCAD 驱动） |
 | `tools/mesh.rs` | 79 | `run_mesh`（Gmsh 驱动） |
-| `tools/solver.rs` | 628 | `qflux_validate` / `qflux_run` / `qflux_verify` |
+| `tools/solver.rs` | 637 | `qflux_validate` / `qflux_run` / `qflux_verify` |
 | `tools/solver/validation.rs` | 641 | 求解前置与收敛判据 |
 | `tools/knowledge.rs` | 73 | `search_kb` / `read_kb`（PDF 走抽取文本） |
 | `tools/common.rs` + `common/paths.rs` | 268 + 184 | `ToolCtx`、案例根目录与越界校验 |
@@ -131,18 +131,18 @@
 | `store.rs` | 619 | 案例目录约定、`state` / `session` / `summary` 读写、历史索引 |
 | `case_history.rs` | 317 | 历史案例浏览与删除 |
 | `reuse.rs` | 472 | 案例复用与时间前缀 |
-| `validation.rs` | 261 | SHA256、文件戳 `Stamp`、快照比对（判断产物是否变化） |
+| `validation.rs` | 263 | SHA256、文件戳 `Stamp`、快照比对（判断产物是否变化） |
 | `telemetry.rs` | 171 | Token 用量、耗时统计 |
 | `media.rs` | 178 | 应用图标、图片加载 |
 | `atomic_file.rs` | 49 | 原子写：同目录临时文件 + 替换；不保留 `.bak`（状态备份由运行目录自行管理） |
 | `diagnostics.rs` | 174 | 运行环境诊断汇总（工具探测、路径与版本） |
 | `boundary_names.rs` | 463 | v0.1.59 边界面命名表（编译期内嵌 JSON、旧名迁移与审计） |
-| `precheck.rs` | 1,427 | 求解前预检：8 类规则、三级结论、豁免留痕与阶段闸门 |
-| `precheck/samples.rs` | 236 | 预检与 Bench 共用的 20 个缺陷、10 个正常与 20 个诊断样本构造器 |
-| `precheck/tests.rs` | 410 | 预检召回/误报回归（20 缺陷 + 10 正常样本） |
-| `diagnosis.rs` | 891 | 失败诊断：模式库 + 残差趋势、top-3 候选与重跑额度 |
-| `diagnosis/tests.rs` | 316 | 诊断 top-3 命中率与重跑额度回归 |
-| `repro.rs` | 347 | 复现卡：确定性字段哈希、输入/环境/阶段快照 |
+| `precheck.rs` | 1,442 | 求解前预检：8 类规则、三级结论、豁免留痕与阶段闸门 |
+| `precheck/samples.rs` | 244 | 预检与 Bench 共用的 20 个缺陷、10 个正常与 20 个诊断样本构造器 |
+| `precheck/tests.rs` | 438 | 预检召回/误报回归（20 缺陷 + 10 正常样本） |
+| `diagnosis.rs` | 900 | 失败诊断：模式库 + 残差趋势、top-3 候选与重跑额度 |
+| `diagnosis/tests.rs` | 329 | 诊断 top-3 命中率与重跑额度回归 |
+| `repro.rs` | 475 | 复现卡：确定性字段哈希、输入/环境/阶段快照 |
 | `report.rs` | 361 | 证据报告：自包含离线 HTML、残差 SVG、预检/诊断章节 |
 | `report/tests.rs` | 124 | 20 案例生成与数值一致性、离线自包含回归 |
 | `bench.rs` | 776 | Bench v0：12 个 mock/契约任务、JSON + HTML 报告与版本对比 |
@@ -162,10 +162,11 @@
 
 | 文件 | 非空行 | 职责 |
 |---|---:|---|
-| `ui.rs` | 1,350 | `App` 状态字段（约 100 个）、`update` 主循环、`pump` 事件泵、`dispatch_text`、`raw_input_hook` |
-| `ui/chat.rs` | 2,136 | 对话页：气泡、工具卡片、工作流进度、输入区、结果页与任务面板入口 |
+| `ui.rs` | 1,358 | `App` 状态字段（约 100 个）、`update` 主循环、`pump` 事件泵、`dispatch_text`、`raw_input_hook` |
+| `ui/chat.rs` | 2,139 | 对话页：气泡、工具卡片、工作流进度、输入区、结果页与任务面板入口 |
 | `ui/jobs.rs` | 621 | 结果页「求解任务」面板：只读列表、自动刷新、中止与异常处置弹窗 |
-| `ui/settings.rs` | 1,391 | 设置页：基础 / 工作流 / 扩展（技能·MCP·知识库）/ 关于 |
+| `ui/admin_shell.rs` | 232 | Windows 用户手动确认的独立管理员终端，测试桩禁止发起系统授权 |
+| `ui/settings.rs` | 1,395 | 设置页：基础 / 工作流 / 扩展（技能·MCP·知识库）/ 关于 |
 | `ui/shell.rs` | 446 | 无边框标题栏、导航页签、折叠栏、窗口按钮 |
 | `ui/widgets.rs` | 946 | 通用控件：按钮、卡片、输入框、配色 |
 | `ui/theme.rs` | 210 | 亮/暗配色令牌 |

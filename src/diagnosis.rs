@@ -189,10 +189,20 @@ pub fn dir(root: &Path) -> PathBuf {
     root.join(crate::store::DIR_AGENT).join("diagnosis")
 }
 
+/// 模式匹配和证据行筛选必须使用同一规则。Inf/NaN 只匹配完整数值标记，
+/// 不能把 EqnSolveInfo、initialization 或文件名里的单词片段当成残差。
+fn matches_keyword(lower: &str, keyword: &str) -> bool {
+    if matches!(keyword, "inf" | "nan") {
+        return lower.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .any(|word| word == keyword || (keyword == "inf" && word == "infinity"));
+    }
+    lower.contains(keyword)
+}
+
 fn evidence_lines(log: &str, keyword: &str) -> Vec<String> {
     log.lines()
         .enumerate()
-        .filter(|(_, line)| line.to_lowercase().contains(keyword))
+        .filter(|(_, line)| matches_keyword(&line.to_lowercase(), &keyword.to_lowercase()))
         .take(MAX_EVIDENCE_LINES)
         .map(|(index, line)| {
             let text = truncate_chars(&redact(line.trim()), 240);
@@ -396,7 +406,7 @@ pub fn diagnose(input: &Input) -> Diagnosis {
         let matched = rule
             .keywords
             .iter()
-            .filter(|keyword| log.contains(&keyword.to_lowercase()))
+            .filter(|keyword| matches_keyword(&log, &keyword.to_lowercase()))
             .collect::<Vec<_>>();
         if matched.is_empty() {
             continue;

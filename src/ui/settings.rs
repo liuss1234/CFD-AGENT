@@ -829,6 +829,8 @@ impl App {
                         }
                     }
                     for line in &self.diagnostic_lines {ui.add(egui::Label::new(RichText::new(line).size(11.0)).wrap().selectable(true));}
+                    #[cfg(windows)]
+                    self.admin_shell_button(ui);
                 });
 
                 // ---------------- 技能 & MCP 扩展 ----------------
@@ -1337,6 +1339,9 @@ impl App {
                 self.config_recovery_confirm = false;
             }
         }
+
+        #[cfg(windows)]
+        self.admin_shell_confirmation(ctx);
 
         if install {
             let url = self.skill_install_input.trim().to_string();

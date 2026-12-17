@@ -283,10 +283,23 @@ fn exec_root(ctx: &ToolCtx) -> PathBuf {
     }
 }
 
-/// 求解器/求解脚本特征：解释器、shell 包裹、离线与全局目录都按同一组标记识别。
-const SOLVER_MARKERS: &[&str] = &[
-    "qfxpyapi", "icmdrun", "icmdopencase", "qsolver", "qcore", "tf-qflux", "qflux_solver",
-];
+/// 只识别实际启动求解的特征。建工程和读回也会导入 qfxPyApi，不能据此要求已有 setup。
+/// 这里是阶段路由；实时模式仍由 guard_live_qflux_command 独立限制后台 API。
+fn requests_solve(text: &str) -> bool {
+    const LAUNCH: &[&str] = &[
+        "icmdrun", "startsolver", "start_solver", "run_solver", "solve_case",
+        "qsolver", "qcore", "qflux_solver", "tf-qflux.exe",
+    ];
+    if LAUNCH.iter().any(|m| text.contains(m)) {
+        return true;
+    }
+    // 混合脚本以上面的启动动作为准；未表明用途的 API 脚本仍保守预检。
+    let prepare_or_read = [
+        "icmdimportmesh", "icmdopencase", "icmdsavecase", "icmdimportcasejson",
+        "icmdexportcasejson", "icmdopendata", "icmdexportfile", "icmdsetboundarycondition",
+    ].iter().any(|m| text.contains(m));
+    !prepare_or_read && (text.contains("qfxpyapi") || text.contains("tf-qflux"))
+}
 
 fn script_mentions_solver(path: &Path) -> bool {
     let Ok(meta) = path.metadata() else { return false };
@@ -294,9 +307,8 @@ fn script_mentions_solver(path: &Path) -> bool {
         return false;
     }
     let Ok(bytes) = std::fs::read(path) else { return false };
-    // S2-01：UTF-16LE/BE 脚本先按 BOM/零字节特征解码，否则 NUL 间隔会让关键词永不命中。
     let text = crate::textdecode::decode(&bytes).to_ascii_lowercase();
-    SOLVER_MARKERS.iter().any(|marker| text.contains(marker))
+    requests_solve(&text)
 }
 
 /// 该命令是否会启动求解器：程序名、参数 token、脚本正文或 shell 包裹命中即视为求解入口。
@@ -320,7 +332,7 @@ pub(super) fn looks_like_solver_in(program: &str, args: &[String], cfg: &Config,
     if matches!(base.as_str(), "powershell" | "pwsh") {
         if let Some(decoded) = powershell_encoded(args) {
             let lowered = decoded.to_ascii_lowercase();
-            if SOLVER_MARKERS.iter().any(|marker| lowered.contains(marker))
+            if requests_solve(&lowered)
                 || (lowered.contains("mpiexec")
                     && (lowered.contains("qcore") || lowered.contains("qsolver") || lowered.contains("qflux")))
             {
@@ -331,8 +343,20 @@ pub(super) fn looks_like_solver_in(program: &str, args: &[String], cfg: &Config,
     for argument in args {
         let argument = argument.trim().trim_matches('"');
         let lowered = argument.to_ascii_lowercase();
+        // 先按完整参数解析路径，含空格的脚本不能被下方 token 拆断。
+        if !argument.contains(['\n', '\r']) && argument.len() <= 4096 {
+            let script = cwd.unwrap_or(Path::new(".")).join(argument);
+            if script.is_file() {
+                if script_mentions_solver(&script) || matches_solver(&program_basename(argument)) {
+                    return true;
+                }
+                if !lowered.replace('\\', "/").contains("03_project/qflux_runs") {
+                    continue;
+                }
+            }
+        }
         // shell/python -c 等内联命令：直接看命令行文本。
-        if SOLVER_MARKERS.iter().any(|marker| lowered.contains(marker)) {
+        if requests_solve(&lowered) {
             return true;
         }
         if lowered.contains("mpiexec")

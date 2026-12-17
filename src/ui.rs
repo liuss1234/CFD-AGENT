@@ -29,6 +29,8 @@ mod picker;
 mod polish;
 use polish::PolishJob;
 mod settings;
+#[cfg(windows)]
+mod admin_shell;
 mod shell;
 #[cfg(test)]
 mod snapshot;
@@ -269,6 +271,8 @@ pub struct App {
     startup_notes: Vec<(String, bool)>,
     /// 损坏配置只有在用户阅读确认后才允许备份并替换。
     config_recovery_confirm: bool,
+    #[cfg(windows)]
+    admin_shell: admin_shell::Session,
     pal: Palette,
     /// 已手动展开工具记录组的轮次（键 = 该组首个工具气泡下标）
     tool_groups_open: Vec<usize>,
@@ -438,6 +442,8 @@ impl App {
             test_rx: None,
             startup_notes,
             config_recovery_confirm: false,
+            #[cfg(windows)]
+            admin_shell: Default::default(),
             pal,
             tool_groups_open: Vec::new(),
             process_closed: Vec::new(),
@@ -1291,6 +1297,8 @@ impl eframe::App for App {
         self.pump();
         self.poll_pick(ctx);
         self.poll_polish(ctx);
+        #[cfg(windows)]
+        self.poll_admin_shell(ctx);
 
         let pal = self.pal;
         let frame = egui::Frame::default()

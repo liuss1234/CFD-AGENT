@@ -30,6 +30,8 @@ pub(super) fn fixture() -> (App, Receiver<AgentCmd>, Sender<AgentEv>) {
         test_rx: None,
         startup_notes: Vec::new(),
         config_recovery_confirm: false,
+        #[cfg(windows)]
+        admin_shell: Default::default(),
         pal: Palette::QFLUX,
         tool_groups_open: Vec::new(),
         process_closed: Vec::new(),

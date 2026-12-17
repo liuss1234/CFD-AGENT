@@ -555,14 +555,21 @@ fn cancel_blocks_verify(state: &Value, field: Option<&std::path::Path>) -> bool 
     }
 }
 
-/// 核验当前案例的求解产物，并在通过时回填求解完成状态。
-///
-/// 依次检查：案例目录、03_project、已验收的运行目录、核心 CASE、残差收敛、
-/// 数据目录与末场文件。不启动进程、不改变阶段顺序；唯一副作用是核验通过后
-/// 调用 `apply_solve_check` 把 `solve_done` 置为真并推进到后处理阶段，
-/// 使 GUI 内求解（不经过 `qflux_run`）也能得到原生状态回填。
-/// 未通过时以 `Err` 返回完整报告，把缺失项直接交给模型定位修复。
-pub(super) fn tool_qflux_verify(ctx: &mut ToolCtx) -> Result<String> {
+/// 和 qflux_run 共用独立场校验器。只启动回读，不启动求解或改写工程。
+pub(super) fn tool_qflux_verify(ctx: &mut ToolCtx, outcome: &mut super::outcome::ToolOutcome) -> Result<String> {
+    let result = verify_current_run(ctx, outcome);
+    if result.is_err() {
+        // 即使提前退出（旧指针、中止、损坏文件），也不能沿用上次完成状态。
+        if ctx.wf.solve_done || ctx.wf.post_done {
+            crate::workflow_config::solve_result(ctx.wf, false)?;
+        }
+        ctx.wf.solve_done = false;
+        ctx.wf.post_done = false;
+    }
+    result
+}
+
+fn verify_current_run(ctx: &mut ToolCtx, outcome: &mut super::outcome::ToolOutcome) -> Result<String> {
     let root = case_root(ctx);
     if !root.is_dir() {
         bail!("案例目录不存在：{}", root.display());
@@ -576,7 +583,7 @@ pub(super) fn tool_qflux_verify(ctx: &mut ToolCtx) -> Result<String> {
     let memory = adapters::resolve_core_memory(&dir.join(adapters::CORE_SUBDIR).join("case"))
         .context("运行目录内缺少核心 CASE 文件，请重新执行前处理")?;
     let tolerance = ctx.cfg.qflux.residual_tolerance;
-    let check = solve_check(ctx, &dir);
+    let mut check = solve_check(ctx, &dir);
     let data = result_data_dir(&dir);
     // 数据产物统计：只数文件，不解析内容，保持只读语义
     let dat_count = std::fs::read_dir(&data)
@@ -610,8 +617,15 @@ pub(super) fn tool_qflux_verify(ctx: &mut ToolCtx) -> Result<String> {
             );
         }
     }
+    validate_final_field(ctx, &dir, &mut check, outcome);
+    if check.ok {
+        // 回读期间可能刚好切换了活动运行，或出现了更新的末场。
+        if crate::run_store::active(&project)? != dir || final_field(&dir)? != final_field_result? {
+            bail!("校验期间活动运行或末场已变化，请重新执行 qflux_verify");
+        }
+    }
     let report = format!(
-        "求解核验（只读检查，不启动进程；通过后回填求解完成状态）\n\
+        "求解核验（独立读场，不启动求解；通过后回填求解完成状态）\n\
          运行目录：{}\n\
          核心 CASE：{}\n\
          数据目录：{}（.dat 文件 {dat_count} 个）\n\
@@ -624,17 +638,13 @@ pub(super) fn tool_qflux_verify(ctx: &mut ToolCtx) -> Result<String> {
         check.detail
     );
     if check.ok {
-        // 通过残差与末场核验后回填求解状态：GUI 求解不走 qflux_run，只有这里能更新工作流
-        let backfilled = apply_solve_check(ctx.wf, &check);
-        let state = if backfilled {
-            "已回填求解完成状态（solve_done=true），可进入后处理阶段"
-        } else {
-            "警告：求解已完成，但内置阶段映射未成功回填，请检查任务配置"
-        };
-        Ok(format!("{report}\n{state}"))
+        if !apply_solve_check(ctx.wf, &check) {
+            bail!("求解核验后工作流状态回填失败");
+        }
+        Ok(format!("{report}\n已回填求解完成状态（solve_done=true），可进入后处理阶段"))
     } else {
         Err(anyhow::anyhow!(
-            "{report}\n处理建议：用 qflux_execute 在 GUI 内完成求解（实时模式禁止 qflux_run）后再次调用 qflux_verify，并核对残差是否达标、末场迭代是否与残差一致；不要自写 verify 脚本替代本工具。"
+            "{report}\n处理建议：核对运行目录、末场迭代与残差，检查结果校验运行时；修复后重新调用 qflux_verify，不要用自写脚本替代。"
         ))
     }
 }

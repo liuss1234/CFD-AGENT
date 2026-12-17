@@ -194,6 +194,8 @@ pub(crate) fn run_observed(
     // 与求解器共用许可证/运行时环境；但指向求解器启动器的脚本会被跳过，
     // 否则 `call run_emag_solver.bat` 会因缺参直接退出，Python 校验根本不执行。
     if kind == "field" {
+        // 嵌入式 pyQFlux file 不保证设置 __file__，请求路径由本次独立目录决定。
+        spec.env.push(("QFLUX_FIELD_REQUEST".into(), script.with_extension("json").to_string_lossy().into_owned()));
         if let Some(env) = adapters::usable_env_script(cfg.qflux.env_script.trim()) {
             spec = adapters::wrap_env_script(spec, env);
         }

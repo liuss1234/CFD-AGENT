@@ -310,10 +310,69 @@ fn setup_verify_case(tag: &str) -> (std::path::PathBuf, Config, Workflow, Arc<At
     (root, cfg, wf, Arc::new(AtomicBool::new(false)))
 }
 
+/// 用隔离的外部校验器测试 Rust 入口与哈希绑定；原生 DAT 由真实案例单独覆盖。
+fn test_field_reader(root: &Path, cfg: &mut Config) {
+    std::fs::write(root.join(DIR_PROJECT).join("model.qfx"), b"fixture qfx").unwrap();
+    let reader = root.join("read_fixture.py");
+    std::fs::write(&reader, r#"import os, json, hashlib
+from pathlib import Path
+req = json.loads(Path(os.environ["QFLUX_FIELD_REQUEST"]).read_text(encoding="utf8"))
+def digest(k): return hashlib.sha256(Path(req[k]).read_bytes()).hexdigest()
+ok = Path(req["input"]).read_bytes() == b"field"
+result = dict(valid=ok, kind="field", input_sha256=digest("input"), qfx_sha256=digest("qfx"),
+              zones=[dict(name="test", cells=1, fields={"p":{"count":1,"min":0,"max":0}})],
+              error=None if ok else "corrupt field")
+Path(req["report"]).write_text(json.dumps(result), encoding="utf8")
+"#).unwrap();
+    cfg.qflux.check_exe = crate::test_python();
+    cfg.qflux.check_args_template = format!("\"{{exe}}\" \"{}\"", reader.display());
+}
+
+#[test]
+fn verify_invalidates_previous_success_for_corrupt_or_missing_field() {
+    let (root, mut cfg, mut wf, cancel) = setup_verify_case("damaged");
+    test_field_reader(&root, &mut cfg);
+    let data = root.join(DIR_PROJECT).join(adapters::CORE_SUBDIR).join("data");
+    std::fs::write(data.join("fluid-Residual.dat"),
+        "#iter continuity U.x\n1 1.0 1.0\n2 3.0e-6 2.0e-6\n").unwrap();
+    let dat = data.join("case-00002.dat");
+    std::fs::write(&dat, b"field").unwrap();
+    let mut emit = |_: ToolEv| {};
+    let mut ctx = ToolCtx { cfg: &mut cfg, wf: &mut wf, cancel: &cancel, emit: &mut emit };
+    assert!(execute("qflux_verify", "{}", &mut ctx).ok);
+    ctx.wf.post_done = true;
+    std::fs::write(&dat, b"wrong").unwrap();
+    let failed = execute("qflux_verify", "{}", &mut ctx);
+    assert!(!failed.ok && failed.content.contains("末场独立回读未通过"), "{}", failed.content);
+    assert!(!ctx.wf.solve_done && !ctx.wf.post_done);
+    std::fs::remove_file(dat).unwrap();
+    assert!(!execute("qflux_verify", "{}", &mut ctx).ok);
+    assert!(!ctx.wf.solve_done);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn verify_rejects_converged_residuals_without_field_runtime() {
+    let (root, mut cfg, mut wf, cancel) = setup_verify_case("no-reader");
+    let data = root.join(DIR_PROJECT).join(adapters::CORE_SUBDIR).join("data");
+    cfg.qflux.check_exe.clear();
+    std::fs::write(data.join("fluid-Residual.dat"),
+        "#iter continuity U.x\n1 1.0 1.0\n2 3.0e-6 2.0e-6\n").unwrap();
+    std::fs::write(data.join("case-00002.dat"), b"field").unwrap();
+    wf.solve_done = true;
+    let mut emit = |_: ToolEv| {};
+    let mut ctx = ToolCtx { cfg: &mut cfg, wf: &mut wf, cancel: &cancel, emit: &mut emit };
+    let result = execute("qflux_verify", "{}", &mut ctx);
+    assert!(!result.ok && result.content.contains("校验运行时"), "{}", result.content);
+    assert!(!ctx.wf.solve_done);
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// 核验通过时必须回填 solve_done，使 GUI 内求解也能更新工作流状态
 #[test]
 fn qflux_verify_backfills_solve_done_when_converged() {
     let (root, mut cfg, mut wf, cancel) = setup_verify_case("pass");
+    test_field_reader(&root, &mut cfg);
     let data = root
         .join(DIR_PROJECT)
         .join(adapters::CORE_SUBDIR)
@@ -451,6 +510,7 @@ fn qflux_verify_refuses_after_cancelled_job() {
 #[test]
 fn qflux_verify_allows_guiless_resolve_after_cancelled_job() {
     let (root, mut cfg, mut wf, cancel) = setup_verify_case("cancelled-resolved");
+    test_field_reader(&root, &mut cfg);
     let data = root
         .join(DIR_PROJECT)
         .join(adapters::CORE_SUBDIR)

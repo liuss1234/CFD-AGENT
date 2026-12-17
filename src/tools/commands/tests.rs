@@ -436,3 +436,25 @@ fn solver_detection_resolves_relative_cwd_and_encoded_powershell() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// 按真实设置脚本的特征检查路由：准备和回读不启动计算；混合脚本不能借准备步骤漏检。
+#[test]
+fn offline_setup_is_not_solve_but_launch_still_requires_precheck() {
+    let (mut cfg, _wf, _cancel) = ctx_setup();
+    let dir = std::env::temp_dir().join(format!("qfa setup {}", crate::run_store::unique_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("duct setup.py");
+    let prep = "from qfxPyApi import qxcmd\nqxcmd.ICmdOpenCase(op)\nqxcmd.ICmdSaveCase(save)\n";
+    std::fs::write(&script, prep).unwrap();
+    let args = ["duct setup.py".to_owned()];
+    assert!(!looks_like_solver_in("python", &args, &cfg, Some(&dir)));
+    assert!(!looks_like_solver("python", &["-c".into(), prep.into()], &cfg));
+    cfg.qflux.live_gui = true;
+    assert!(guard_live_qflux_command("python", &args, Some(&dir), &cfg).is_err());
+    for api in ["ICmdRun", "ICmdStartQSolver", "ICmdStartSolver"] {
+        let mixed = format!("{prep}qxcmd.{api}()\n");
+        std::fs::write(&script, &mixed).unwrap();
+        assert!(looks_like_solver_in("python", &args, &cfg, Some(&dir)), "{api}");
+        assert!(looks_like_solver("python", &["-c".into(), mixed], &cfg), "{api}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
