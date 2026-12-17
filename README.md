@@ -9,7 +9,7 @@
 
 本次本地 Windows x64 测试包为 `dist/QFluxAgent-0.1.60-win64.zip`，程序、版本说明和 SHA256 清单在同一目录。仓库只跟踪源码和说明，构建产物不入库。按第 8 节可自行构建 release 版本。
 
-详见 [0.1.60 更新说明](CHANGELOG-0.1.60.md)。
+[v0.1.60 更新说明](CHANGELOG.md#v0160) · [全部版本](CHANGELOG.md)
 
 ## 2. 快速开始（Windows）
 
