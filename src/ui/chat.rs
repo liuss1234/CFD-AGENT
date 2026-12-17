@@ -472,9 +472,12 @@ impl App {
                         let shown = text.clone();
                         // 助手回答按 Markdown 排版，不套重卡片（贴近 Codex / Trae 的对话区）
                         ui.horizontal_top(|ui| {
+                            let row_right = ui.max_rect().right();
                             draw_avatar_logo(ui, &logo, pal);
                             ui.add_space(8.0);
-                            let body_w = (ui.available_width() - 4.0).max(80.0);
+                            // horizontal_top 是换行横向布局，available_width() 返回整行宽度而非剩余宽度；
+                            // 用行右边界减当前光标位置，否则正文按整行宽排版会越出窗口右缘被裁切。
+                            let body_w = (row_right - ui.cursor().min.x - 4.0).max(80.0);
                             egui::Frame::default()
                                 .inner_margin(Margin::symmetric(2, 3))
                                 .show(ui, |ui| {

@@ -237,13 +237,21 @@ impl Agent {
         let mut hosts = match self.qflux_host_list_wait(gui_only, probe) {
             Ok(hosts) => hosts,
             Err(first_error) => {
-                if !missing_tool {
+                // os error 232（管道正在被关闭）说明 qflux-mcp 侧车进程已退出。
+                // 此时工具清单可能仍是缓存，不能按「宿主忙」处理，必须重建连接。
+                let pipe_closed = pipe_closed_error(&first_error);
+                if pipe_closed {
+                    let _ = self.ev.send(AgentEv::ToolLog(
+                        "qflux-mcp 管道已断开（侧车进程可能已退出），正在重连".into(),
+                    ));
+                }
+                if !missing_tool && !pipe_closed {
                     anyhow::bail!("{first_error:#}；宿主可能正忙（如计算中），未重启宿主或拉起新窗口，请等待当前操作空闲后重试。");
                 }
                 if !self.cfg.qflux.auto_host {
                     anyhow::bail!("{first_error:#}；自动启动宿主已关闭，请在设置页开启后重试，或先手动启动 QFLUX 监听。");
                 }
-                if self.host_tried {
+                if self.host_tried && !pipe_closed {
                     anyhow::bail!("本轮已尝试自动恢复 QFLUX MCP 与宿主，仍不可用：{first_error:#}；请检查安装根目录、许可证与监听设置。");
                 }
                 self.host_tried = true;
@@ -534,6 +542,33 @@ impl Agent {
 
 /// 仅实际控制宿主的工具需要就绪检查；查阅 API 文档不启动 GUI。
 /// 复用 workflow_config 的宿主白名单，避免两套清单在 MCP 服务改名后漂移。
+/// 判断错误是否为「侧车进程已退出」导致的管道断开。
+///
+/// qflux-mcp 进程退出后向其 stdin 写入会得到 EPIPE；Windows 中文文案表现为
+/// 「管道正在被关闭。(os error 232)」。这类错误不能按「宿主忙」处理，否则
+/// 工具清单缓存会让程序一直卡在同一个失败上，只能靠重启整个助手恢复。
+fn pipe_closed_error(error: &anyhow::Error) -> bool {
+    let text = format!("{error:#}").to_lowercase();
+    text.contains("os error 232")
+        || text.contains("管道正在被关闭")
+        || text.contains("broken pipe")
+        || text.contains("epipe")
+}
+
+#[cfg(test)]
+mod pipe_tests {
+    use super::*;
+
+    #[test]
+    fn pipe_closed_error_detects_sidecar_exit() {
+        assert!(pipe_closed_error(&anyhow::anyhow!(
+            "向 MCP 服务器 qflux-mcp 写入失败：管道正在被关闭。(os error 232)"
+        )));
+        assert!(pipe_closed_error(&anyhow::anyhow!("write failed: Broken pipe")));
+        assert!(!pipe_closed_error(&anyhow::anyhow!("等待宿主响应超过 20 秒")));
+    }
+}
+
 pub(super) fn qflux_requires_host(name: &str) -> bool {
     crate::workflow_config::is_host_control_tool(name)
 }

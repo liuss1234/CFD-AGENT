@@ -1,5 +1,10 @@
 # 米制转换、QFlux 命名与原生工程交付
 
+> **官方技能优先**：QFLUX 安装目录自带 `qflux-skill`（`SKILL.md` + 7 份 references），可用 MCP 工具
+> `get_qflux_skill("references/02-post-recipes.md")` 直接读取。切片、云图变量、色带值域、离屏/UI 导图、
+> 求解控制、边界与材料设置**一律以官方配方为准**；本文件只保留官方未覆盖的实测补充
+> （CGNS 转换、MSH 丢物理组、命名表、单位写入、axis 写法、case JSON 回灌）。
+
 ## 名称与单位
 
 名称使用无空格的稳定英文标识符。边界命名按 `references/boundary-names.json`（命名策略 v0.1.59）：只保留入口、出口、进出口交界面和统一壁面 `Wall`。`inlet` / `outlet` 被 QFlux 自动识别为进出口属于预期行为；用户关心的是每个边界独立可见、可选且名称完整。保存工程时显式设定 `Wall` 的壁面类别；旋转参考系按网格区（`reference_frames[].zone`）声明。
@@ -116,6 +121,17 @@ $handoffScript = 'skills/freecad-gmsh-qflux/scripts/qflux_handoff.py'
 9. **对象创建后回读身份**：切片等对象创建返回 `ok` 后，回读 `names` 与范围元数据，以回读值作为创建证据。
 
 ## 宿主内设置与后处理实测经验（2026-12，AxialFan-4 / 1800 RPM / 60 CFM）
+
+本节只记录**官方 `qflux-skill` 未覆盖**的经验。以下官方已覆盖，请改用 `get_qflux_skill` 读取，不要按本节推断：
+
+| 主题 | 官方出处 |
+|---|---|
+| 切片创建与位置语义（`n·x = position`）、显式命名 | `02-post-recipes.md` R2、`05-pitfalls.md` 2/3 |
+| 云图变量设置后必须 `buildField()` | `02-post-recipes.md` R3、`05-pitfalls.md` 6.2 |
+| 色带值域是变量级、`ICmdSetPostScalarLegendRange` | `02-post-recipes.md` R5 |
+| 离屏导图（场景 JSON 是输入）、UI 导图 | `02-post-recipes.md` R9/R12 |
+| 求解启动、网格导入、结果文件打开 | `00-quickstart.md`、`03-solver-recipes.md` R7/R8 |
+| 失败弹模态框、`ShadowDialog` 恢复 | `05-pitfalls.md` 6 |
 
 以下结论来自本机 TF-QFLUX 上完整跑通的记录，优先于对 `qfxPyApi/*.pyi` 的静态推断；`.pyi` 只声明部分反射成员，查不到不等于运行期没有。
 

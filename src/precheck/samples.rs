@@ -70,8 +70,16 @@ pub(crate) fn base_setup() -> Value {
 }
 
 pub(crate) fn make(name: &str, mesh: Option<Value>, setup: Option<Value>, qfx_bytes: Option<usize>) -> Case {
-    let root = std::env::temp_dir().join(format!("qfa-sample-{}-{name}", crate::run_store::unique_id()));
-    std::fs::create_dir_all(&root).unwrap();
+    // 样本名会拼进目录名：Windows 不接受 : * ? " < > | 等字符，统一替换为下划线，
+    // 避免个别样本名导致 create_dir_all 报 Os error 267（目录名称无效）。
+    let raw = format!("qfa-sample-{}-{name}", crate::run_store::unique_id());
+    let safe: String = raw
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let root = std::env::temp_dir().join(&safe);
+    std::fs::create_dir_all(&root)
+        .unwrap_or_else(|error| panic!("无法创建样本目录 {}: {error}", root.display()));
     if let Some(mesh) = mesh {
         let directory = root.join("00_agent/runs/run-1/stages/mesh");
         std::fs::create_dir_all(&directory).unwrap();

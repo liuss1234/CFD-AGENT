@@ -511,8 +511,12 @@ fn qflux_run_dispatch_records_stage_and_blocks_retry() {
     } else {
         let path = root.join("failing_partition.sh");
         std::fs::write(&path, b"#!/bin/sh\necho 'License checkout failed: license server not responding' >&2\nexit 3\n").unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // `cfg!(windows)` 是运行时判断，这里的 Unix 专有 API 必须按平台排除，否则 Windows 下无法编译。
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         path
     };
     let mut cfg = Config::default();
