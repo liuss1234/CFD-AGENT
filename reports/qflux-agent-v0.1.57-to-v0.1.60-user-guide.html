@@ -1,0 +1,777 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QFLUX Agent v0.1.57 → v0.1.60 更新说明书</title>
+<style>
+:root{--ink:#142230;--muted:#5b6b7a;--line:#dbe3ea;--bg:#f3f6f8;--card:#fff;--navy:#0d2b45;--teal:#0f766e;--blue:#1d4ed8;--amber:#b45309;--red:#b91c1c}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font-size:15px;line-height:1.75;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif}
+a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}
+code{background:#eef3f7;border:1px solid #e1e9ef;border-radius:4px;padding:0 4px;font-size:.88em;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;word-break:break-word}
+pre{background:#0f1e2b;color:#e8f0f6;border-radius:10px;padding:14px 16px;overflow:auto;line-height:1.55}
+pre code{background:transparent;border:none;color:inherit;padding:0;font-size:12.8px}
+.layout{display:grid;grid-template-columns:250px minmax(0,1fr);gap:30px;max-width:1440px;margin:0 auto;padding:24px}
+.toc{position:sticky;top:16px;align-self:start;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:15px 13px;max-height:calc(100vh - 32px);overflow:auto;font-size:12.7px}
+.toc h4{margin:0 0 8px;font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.toc a{display:block;padding:4px 8px;border-radius:6px;color:#33475b;line-height:1.45}
+.toc a:hover{background:#eef6f6;color:var(--teal);text-decoration:none}
+.toc .toc-h3{padding-left:20px;color:#5b6b7a;font-size:12px}
+main{min-width:0;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:34px 38px}
+h1{margin:0 0 10px;font-size:31px;line-height:1.25;color:var(--navy);letter-spacing:-.01em}
+h2{margin:34px 0 10px;font-size:22px;color:var(--navy);padding-bottom:7px;border-bottom:1px solid var(--line)}
+h3{margin:24px 0 8px;font-size:16.8px;color:#173a52}
+h4{margin:18px 0 7px;font-size:14.6px;color:#1f3b52}
+p{margin:9px 0}
+ul,ol{margin:8px 0 10px 22px;padding:0}li{margin:4px 0}
+blockquote{margin:14px 0;padding:11px 15px;border-left:4px solid var(--teal);background:#f1f8f7;border-radius:0 9px 9px 0;color:#274b52}
+blockquote p{margin:4px 0}
+.table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:10px;margin:12px 0}
+table{width:100%;border-collapse:collapse;font-size:13.2px;background:#fff}
+th,td{border-bottom:1px solid var(--line);padding:8px 10px;vertical-align:top;text-align:left}
+th{background:#f1f6f9;color:#20384d;font-weight:700;white-space:nowrap;font-size:12.5px}
+tr:last-child td{border-bottom:none}
+tbody tr:nth-child(even){background:#fbfcfd}
+hr{border:none;border-top:1px solid var(--line);margin:24px 0}
+strong{color:#102a3c}
+.doc-meta{color:var(--muted);font-size:12.8px;margin:0 0 18px}
+@media(max-width:1100px){.layout{grid-template-columns:1fr;padding:14px}.toc{display:none}main{padding:24px 20px}h1{font-size:25px}}
+@media(max-width:680px){h1{font-size:22px}h2{font-size:20px}main{padding:18px 14px}}
+@media print{body{background:#fff}main{border:none;padding:0}.layout{display:block;padding:0}.toc{display:none}a{color:inherit}pre{white-space:pre-wrap}}
+</style>
+</head>
+<body>
+<div class="layout">
+<aside class="toc">
+<h4>目录</h4>
+<a class="toc-h2" href="#h-2">1. 版本总览</a>
+<a class="toc-h3" href="#h-3">1.1 四个版本的主题与变化</a>
+<a class="toc-h3" href="#h-4">1.2 如何确认版本</a>
+<a class="toc-h3" href="#h-5">1.3 升级路径</a>
+<a class="toc-h2" href="#h-6">2. 功能使用说明</a>
+<a class="toc-h3" href="#h-7">2.1 求解任务面板</a>
+<a class="toc-h3" href="#h-8">2.2 任务中止</a>
+<a class="toc-h3" href="#h-9">2.3 异常状态处置（状态不明 / 未跟踪）</a>
+<a class="toc-h3" href="#h-10">2.4 PDF 读取（工具 / 附件 / 知识库）</a>
+<a class="toc-h3" href="#h-11">2.5 求解前预检与豁免</a>
+<a class="toc-h3" href="#h-12">2.6 失败诊断与确认重跑</a>
+<a class="toc-h3" href="#h-13">2.7 证据报告</a>
+<a class="toc-h3" href="#h-14">2.8 复现卡</a>
+<a class="toc-h3" href="#h-15">2.9 Bench</a>
+<a class="toc-h3" href="#h-16">2.10 参数扫描</a>
+<a class="toc-h3" href="#h-17">2.11 多方案对比</a>
+<a class="toc-h3" href="#h-18">2.12 模板库</a>
+<a class="toc-h3" href="#h-19">2.13 审计与审批</a>
+<a class="toc-h2" href="#h-20">3. 行为变化与迁移</a>
+<a class="toc-h3" href="#h-21">3.1 边界命名：旧名只读兼容</a>
+<a class="toc-h3" href="#h-22">3.2 模板状态移出案例目录</a>
+<a class="toc-h3" href="#h-23">3.3 source_cgns 相对路径语义</a>
+<a class="toc-h3" href="#h-24">3.4 live_gui 与离线任务</a>
+<a class="toc-h3" href="#h-25">3.5 mock 结论口径</a>
+<a class="toc-h3" href="#h-26">3.6 真实模式 not_started</a>
+<a class="toc-h3" href="#h-27">3.7 其他兼容与稳定性修复（S2 收口）</a>
+<a class="toc-h2" href="#h-28">4. 已知限制与待真机验证</a>
+<a class="toc-h2" href="#h-29">5. 常见问题</a>
+</aside>
+<main>
+<h1 id="h-1">QFLUX Agent v0.1.57 → v0.1.60 更新说明书</h1>
+<blockquote><strong>面向读者：</strong> 仿真工程师<br><strong>覆盖范围：</strong> v0.1.57 到 v0.1.60 的用户可见变化<br><strong>版本口径：</strong> 工具数、测试数、上限均按各版 CHANGELOG；Windows 14 条平台用例仍为 BLOCKED</blockquote>
+<p>本说明书按“怎么用”组织，不展开代码实现。涉及版本号、工具数、测试数和操作上限时，以 CHANGELOG 为准。</p>
+<h2 id="h-2">1. 版本总览</h2>
+<h3 id="h-3">1.1 四个版本的主题与变化</h3>
+<div class="table-wrap"><table><thead><tr>
+<th>版本</th>
+<th>主题</th>
+<th>工具数</th>
+<th>回归自测</th>
+<th>主要变化</th>
+</tr></thead><tbody>
+<tr>
+<td><strong>v0.1.57</strong></td>
+<td>基线：离线求解任务 + 三维后处理</td>
+<td>20</td>
+<td>—</td>
+<td><code>qflux_job</code> 离线任务、<code>qflux_execute</code> 三维后处理</td>
+</tr>
+<tr>
+<td><strong>v0.1.58</strong></td>
+<td>离线任务可用化 + PDF 文本读取 + 版本一致性清理</td>
+<td>21</td>
+<td>348 passed / 0 failed / 3 ignored</td>
+<td>求解任务面板、任务中止、异常状态处置、PDF 工具/附件/知识库</td>
+</tr>
+<tr>
+<td><strong>v0.1.59</strong></td>
+<td>可验证</td>
+<td>24</td>
+<td>395 passed / 0 failed / 3 ignored</td>
+<td>边界命名单一来源、预检、诊断、证据报告、复现卡、Bench v0</td>
+</tr>
+<tr>
+<td><strong>v0.1.60</strong></td>
+<td>可比较</td>
+<td>27</td>
+<td>425 passed / 0 failed / 3 ignored</td>
+<td>参数扫描、多方案对比、模板库、13 条 S2 状态收口</td>
+</tr>
+</tbody></table></div>
+<p>工具数量演进：<strong>20 → 21 → 24 → 27</strong>。</p>
+<blockquote>口径说明：v0.1.57 的 20 个工具按 v0.1.58 CHANGELOG 的“20 → 21”记录；v0.1.59 最终自测为 395 passed；每版的 3 条 ignored 均为既有显式用例，不是失败。<br>Windows 14 条平台专属用例在本手册覆盖的验收中仍为 <strong>BLOCKED</strong>，尚未在 Windows 真机执行。</blockquote>
+<p>B4 审计/审批、B5 LLM 预算、B6 运行差异按范围顺延 v0.1.61；本手册只在 2.13 说明 v0.1.60 已先行落地的重跑审批与审计导出。</p>
+<h3 id="h-4">1.2 如何确认版本</h3>
+<p>有两种方式：</p>
+<ol>
+<li><strong>界面确认：</strong> 标题栏会显示版本号，例如 <code>仿真助手-v0.1.60</code>；点击版本号可打开「关于」窗口，查看当前版本与项目说明。</li>
+<li><strong>命令行确认：</strong> 运行 <code>qflux-agent --version</code>，会输出 <code>qflux-agent 0.1.60</code> 形式的版本信息。</li>
+</ol>
+<p>建议以程序内显示的版本为准，不要只看安装包或压缩包文件名。</p>
+<h3 id="h-5">1.3 升级路径</h3>
+<p>从 v0.1.57 升级到 v0.1.60，请按顺序应用补丁，<strong>不要跳步</strong>：</p>
+<ol>
+<li>基线：<code>5eacff1</code>（v0.1.57）。</li>
+<li>应用 <strong>v0.1.58 r6 的 14 个补丁</strong>。</li>
+<li>应用 <strong>v0.1.59 r8 的 22 个补丁</strong>。</li>
+<li>应用 <strong>v0.1.60 的 14 个补丁</strong>。</li>
+</ol>
+<p>升级前建议备份工作区、模板控制目录与自定义示例；升级后先跑回归与 Bench，再检查自定义模板和边界命名。v0.1.60 可以直接覆盖 v0.1.59 程序，旧案例目录与配置保持可读。</p>
+<h2 id="h-6">2. 功能使用说明</h2>
+<h3 id="h-7">2.1 求解任务面板</h3>
+<p><strong>入口在哪</strong></p>
+<p>打开「结果文件」页，页面顶部、结果文件列表之前有「求解任务」区块。它不是新的顶级导航页。</p>
+<p><strong>怎么操作</strong></p>
+<ul>
+<li>面板显示当前案例最近的任务，最多 <strong>20 条</strong>，按提交时间倒序，最新任务默认展开。</li>
+<li>每条任务显示：任务编号、状态、进程号、提交时间、耗时、当前迭代、最新残差，以及是否出现残差收敛提示。</li>
+<li>状态用中文显示：排队中、求解中、已完成、失败、超时、已中止、状态不明、未跟踪；工具输出仍保留英文协议值。</li>
+<li>手动点「刷新」；当结果页可见且存在排队/求解中任务时，每 <strong>2 秒</strong>自动刷新一次，切页或切换案例后停止。</li>
+<li>面板<strong>不提供「提交任务」按钮</strong>。任务仍由对话或 <code>qflux_job</code> 发起。</li>
+<li>「打开任务目录」会校验路径仍在当前案例内。</li>
+</ul>
+<p><strong>输入与输出</strong></p>
+<p>面板只读取当前案例的 <code>03_project/qflux_runs/job-*/state.json</code> 和残差文件尾部；不写文件、不启动进程、不加载三维场。因此，刷新面板不会触发求解。</p>
+<p><strong>异常时怎么办</strong></p>
+<ul>
+<li>没有案例或没有任务：面板显示空态，先创建/打开案例。</li>
+<li>记录损坏或状态不明：先刷新，再使用「核查」查看详情；不要直接重新提交。</li>
+<li>提示「当前为实时 GUI 模式，不能提交离线任务」：到设置关闭「实时操作 QFLUX 窗口」，再提交后台任务。</li>
+</ul>
+<h3 id="h-8">2.2 任务中止</h3>
+<p><strong>入口在哪</strong></p>
+<p>在「求解任务」面板中，仅「排队中」或「求解中」的任务显示「中止」按钮。也可以让 Agent 调用 <code>qflux_job action=stop</code>。</p>
+<p><strong>怎么操作</strong></p>
+<ul>
+<li>点击「中止」后，会二次确认，展示任务编号与任务目录，并说明「不删除结果、不会自动重算」。</li>
+<li>确认后按钮禁用，完成时提示结果；中止会写入终态 <code>已中止</code>。</li>
+<li>省略任务编号时，作用于最近一次任务。</li>
+</ul>
+<p><strong>输入与输出</strong></p>
+<p>中止只结束任务记录中的进程；任务目录、日志、末场与工程副本都会保留。任务编号在同一案例内仍不可复用，也不会自动重投。中止后 <code>qflux_verify</code> 会失败并说明任务已中止；如果之后用 GUI 重新计算并产生更新的末场，可以再核验。</p>
+<p><strong>异常时怎么办</strong></p>
+<ul>
+<li>任务已是终态：操作幂等，返回当前状态，不会改写记录。</li>
+<li>进程号被其他程序复用：拒绝中止，避免错误结束无关进程；此时用「标记为失败（保留产物）」收口。</li>
+<li>记录显示非终态但进程已不存在：收敛为「已中止」，并提示「进程已不存在，按用户中止处理」。</li>
+</ul>
+<h3 id="h-9">2.3 异常状态处置（状态不明 / 未跟踪）</h3>
+<p><strong>入口在哪</strong></p>
+<p>「求解任务」面板会对「状态不明」或「未跟踪」的任务显示警示与「核查」入口。</p>
+<p><strong>怎么操作</strong></p>
+<ul>
+<li>「核查」是只读详情：查看监督/求解进程是否存活，日志与末场是否存在及大小，最近残差、提交/结束时间、告警与错误。</li>
+<li>确认任务无法继续时，点「标记为失败（保留产物）」，原因必填，长度 <strong>1–200 字</strong>。</li>
+<li>也可以让 Agent 调用 <code>qflux_job action=resolve_failed</code>，但必须由你明确要求，Agent 不应自动调用。</li>
+</ul>
+<p><strong>输入与输出</strong></p>
+<p>标记失败会写入失败状态、解决人、解决原因与时间，并在事件记录中追加一条；事件保留最近 <strong>20 条</strong>。不会删除、移动任何文件，也不会启动或结束进程，不改变工作流阶段。之后可以用新的任务编号继续提交。</p>
+<p><strong>异常时怎么办</strong></p>
+<ul>
+<li>写回前发现任务记录被外部修改：操作会被拒绝，请重新「核查」后再决定。</li>
+<li>不要因为状态不明就盲目重投；先确认 PID、日志、末场和 <code>state.json</code>。</li>
+<li>「标记为失败」不是求解成功，也不是故障诊断结论，只是把无法继续的任务收口。</li>
+</ul>
+<h3 id="h-10">2.4 PDF 读取（工具 / 附件 / 知识库）</h3>
+<p>PDF 读取有三条链路，共用同一套文本抽取器。仅支持<strong>有文本层</strong>的 PDF：不做 OCR、不解密、不还原版面/表格、不抽取图片，也不执行 PDF 内的脚本、动作或外链。</p>
+<p><strong>入口一：<code>read_pdf</code> 工具</strong></p>
+<p>在对话中让 Agent 读取案例内 PDF，或直接调用 <code>read_pdf</code>。</p>
+<div class="table-wrap"><table><thead><tr>
+<th>参数</th>
+<th>说明</th>
+</tr></thead><tbody>
+<tr>
+<td><code>path</code></td>
+<td>必填，PDF 路径</td>
+</tr>
+<tr>
+<td><code>page_start</code></td>
+<td>起始页，从 1 开始</td>
+</tr>
+<tr>
+<td><code>page_count</code></td>
+<td>读取页数，默认 <strong>5</strong>，最多 <strong>20</strong></td>
+</tr>
+<tr>
+<td><code>offset_bytes</code></td>
+<td>续读偏移；优先级高于 <code>page_start</code></td>
+</tr>
+<tr>
+<td><code>max_bytes</code></td>
+<td>单次读取字节数，默认与最大均为 <strong>7168</strong></td>
+</tr>
+</tbody></table></div>
+<p>返回内容包括：文件与页范围、总页数、抽取状态、缓存是否命中、带 <code>[[page:N]]</code> 页标记的正文、告警，以及下一次续读游标。单次输出不超过 <strong>8 KiB</strong>，只在完整字符或行边界截断。游标是抽取文本的全文绝对偏移，按页读取后可以直接用它续读。</p>
+<p><strong>入口二：附件</strong></p>
+<ul>
+<li>PDF 先按既有流程导入案例，再从导入副本抽取；无案例时从原文件只读抽取，并写入 <code>_previews/pdf_text/</code>。</li>
+<li>消息中显示「内容预览（截断）」、总页数、抽取状态；预览取前 <strong>3 页</strong>与 <strong>2000 字节</strong>的先到者，并提示用 <code>read_pdf</code> 读取完整内容。</li>
+<li>失败时只给结论，不阻断发送，其他附件不受影响；同一文件重复发送会命中缓存。</li>
+</ul>
+<p><strong>入口三：知识库</strong></p>
+<ul>
+<li>知识库支持 PDF；单文件上限 <strong>64 MiB</strong>，参与索引的抽取文本上限 <strong>2 MiB</strong>。</li>
+<li>标题优先取 PDF 元数据标题，其次取抽取文本首个非空行，最后回退文件名。</li>
+<li><code>search_kb</code> 命中 PDF 时标注行号与可判定的页码；<code>read_kb</code> 返回带页码的行号视图。</li>
+<li>加密、扫描件、字体缺失、损坏或超限的 PDF 会在设置页显示状态与原因，但不参与检索；单篇失败不影响其他文档。</li>
+</ul>
+<p><strong>输入与输出</strong></p>
+<p>输入是 PDF 路径、附件或知识库文件；输出是抽取文本、页码/页范围、抽取状态、缓存信息、告警与续读游标。附件链路还会输出预览与失败结论。</p>
+<p><strong>上限汇总</strong></p>
+<div class="table-wrap"><table><thead><tr>
+<th>项目</th>
+<th>上限</th>
+</tr></thead><tbody>
+<tr>
+<td>单文件大小</td>
+<td>64 MiB</td>
+</tr>
+<tr>
+<td>页数</td>
+<td>2000 页</td>
+</tr>
+<tr>
+<td>单篇抽取文本</td>
+<td>32 MiB</td>
+</tr>
+<tr>
+<td>知识库参与索引文本</td>
+<td>2 MiB</td>
+</tr>
+<tr>
+<td><code>read_pdf</code> 单次输出</td>
+<td>8 KiB</td>
+</tr>
+<tr>
+<td><code>page_count</code></td>
+<td>默认 5，最多 20</td>
+</tr>
+<tr>
+<td><code>max_bytes</code></td>
+<td>默认与最大 7168</td>
+</tr>
+</tbody></table></div>
+<p><strong>失败时怎么办</strong></p>
+<div class="table-wrap"><table><thead><tr>
+<th>状态</th>
+<th>含义</th>
+<th>建议</th>
+</tr></thead><tbody>
+<tr>
+<td><code>encrypted</code></td>
+<td>文件加密</td>
+<td>提供无密码版本</td>
+</tr>
+<tr>
+<td><code>no_text_layer</code></td>
+<td>疑似扫描件/无文本层</td>
+<td>先 OCR 生成文本层 PDF</td>
+</tr>
+<tr>
+<td><code>font_missing</code></td>
+<td>字体缺少映射，可能乱码</td>
+<td>提供可复制文本的 PDF</td>
+</tr>
+<tr>
+<td><code>corrupt</code></td>
+<td>文件损坏</td>
+<td>重新导出 PDF</td>
+</tr>
+<tr>
+<td><code>empty</code></td>
+<td>没有可读文本</td>
+<td>检查是否为空文件或纯图片</td>
+</tr>
+<tr>
+<td><code>too_large</code></td>
+<td>超过大小/页数/文本上限</td>
+<td>拆分或压缩后再读取</td>
+</tr>
+<tr>
+<td><code>unsupported</code></td>
+<td>不支持的 PDF 结构</td>
+<td>重新导出为标准 PDF</td>
+</tr>
+</tbody></table></div>
+<p>任何失败都不会返回空字符串冒充成功；如果附件读取失败，仍可正常发送消息，只是不带 PDF 正文。</p>
+<h3 id="h-11">2.5 求解前预检与豁免</h3>
+<p><strong>入口在哪</strong></p>
+<ul>
+<li><strong>自动入口：</strong> 进入求解阶段时自动预检；存在未豁免的 blocker 时，<code>qflux_run</code> 的求解阶段会拒绝启动，并附报告路径。</li>
+<li><strong>离线任务入口：</strong> <code>qflux_job start</code> 也经过同一预检闸门，避免后台任务绕过检查。</li>
+<li><strong>手动入口：</strong> 结果页「预检与证据」卡片中的「运行预检」，或让 Agent 调用 <code>qflux_precheck</code>。</li>
+</ul>
+<p><strong>怎么操作</strong></p>
+<p>预检覆盖 8 类规则：</p>
+<ol>
+<li>单位 / 量纲</li>
+<li>边界类型与命名</li>
+<li>材料 / 物性</li>
+<li>初始场</li>
+<li>网格-物理匹配</li>
+<li>质量 / 能量守恒与流量一致性</li>
+<li>求解器 / 模型选择</li>
+<li>文件 / 路径 / 版本</li>
+</ol>
+<p>结论分三级：</p>
+<ul>
+<li><strong>Blocker：</strong> 必须修复或豁免，否则不能求解。</li>
+<li><strong>Warning：</strong> 可以继续，但建议核对。</li>
+<li><strong>Info：</strong> 提示信息。</li>
+</ul>
+<p>每条结论都带证据路径与可执行建议；报告保存在 <code>00_agent/precheck/latest.json</code>，并保留带时间戳的历史。</p>
+<p><strong>豁免怎么填</strong></p>
+<ul>
+<li>豁免必须填写<strong>理由</strong>，并绑定<strong>预检报告编号</strong>与具体 finding 的证据；不能只按规则代码放行。</li>
+<li>豁免写入 <code>00_agent/precheck/waivers.json</code>，包含登记人与时间，可以撤销。</li>
+<li>如果豁免缺少绑定信息或已被撤销，下次预检会重新拦截。</li>
+</ul>
+<p><strong>输入与输出</strong></p>
+<p>输入是当前案例的设置、网格、边界命名、材料、求解器配置与文件路径；输出是三级结论、证据路径、建议、预检报告编号与豁免记录。预检不自动修改工程。</p>
+<p><strong>异常时怎么办</strong></p>
+<ul>
+<li>有 blocker：先按建议修复；确实无法修复时，填写理由与证据后豁免。</li>
+<li>只有 warning：可以继续，但请在报告里确认影响。</li>
+<li>证据文件打不开：检查案例是否被移动，或证据路径是否仍在案例内。</li>
+<li>R9 模板偏差：先看模板版本是否缺失，再决定 <code>apply</code> 固定版本或按模板修正。</li>
+<li>预检报告与豁免对不上：重新运行预检，使用新的报告编号绑定。</li>
+</ul>
+<blockquote>自测口径：20 个缺陷样本召回 20/20（要求 ≥80%），10 个正常样本误报 0/10（要求 ≤10%）。</blockquote>
+<h3 id="h-12">2.6 失败诊断与确认重跑</h3>
+<p><strong>入口在哪</strong></p>
+<ul>
+<li><strong>自动入口：</strong> <code>qflux_run</code> / <code>qflux_validate</code> 运行期失败后自动诊断，摘要附在工具消息中，并写入 <code>00_agent/diagnosis/latest.json</code>。</li>
+<li><strong>手动入口：</strong> 让 Agent 调用 <code>qflux_diagnose</code>，可指定失败阶段、日志路径或诊断编号。</li>
+</ul>
+<p><strong>怎么操作</strong></p>
+<p>诊断输出最多 <strong>3 条根因候选</strong>，每条包含：</p>
+<ul>
+<li>类别：输入/路径、许可/环境、MPI/并行、内存/资源、网格/区域、边界/命名、数值发散、求解器/版本、GUI/宿主、未知。</li>
+<li>规则与置信度。</li>
+<li>证据行号或文件位置。</li>
+<li>1–3 条最小修复建议。</li>
+</ul>
+<p><strong>关于置信度：</strong> 它是规则权重的相对可信度，不是概率。请把 top-3 当作排查顺序，而不是自动结论。</p>
+<p><strong>确认重跑</strong></p>
+<ul>
+<li>同一失败签名连续出现时，程序会停止自动重跑。</li>
+<li>你确认后，用 <code>confirm_rerun=true</code> 授权<strong>一次</strong>重跑；如果仍然失败，会停下来，不会无限重试。</li>
+<li>重跑审批会记录理由、证据、预检编号、操作者与时间（见 2.13）。</li>
+</ul>
+<p><strong>输入与输出</strong></p>
+<p>输入是失败阶段、日志、诊断编号与是否确认重跑；输出是 top-3 候选、证据、建议、诊断编号与重跑额度状态。诊断不会自动修改工程。</p>
+<p><strong>异常时怎么办</strong></p>
+<ul>
+<li>纯契约拒绝不会进入诊断，避免误占重跑额度；先看工具返回的拒绝原因。</li>
+<li>没有日志或日志路径不对：指定案例内失败日志路径，或使用最近的输出。</li>
+<li>诊断候选都不符合：不要强行重跑，补充日志/截图后重新诊断。</li>
+<li>重跑后仍失败：保留诊断与日志，按候选逐项排查，不要连续确认重跑。</li>
+</ul>
+<blockquote>自测口径：20 个历史失败样本 top-3 命中 20/20（要求 ≥70%）。</blockquote>
+<h3 id="h-13">2.7 证据报告</h3>
+<p><strong>入口在哪</strong></p>
+<p>结果页「预检与证据」卡片中的「生成证据报告」，或让 Agent 调用 <code>qflux_report</code>。报告输出到 <code>04_results/reports/evidence-*.html</code>。</p>
+<p><strong>怎么操作</strong></p>
+<p>生成报告后，用浏览器直接打开 HTML 即可。报告包含：</p>
+<ul>
+<li>概览、工况与设置</li>
+<li>网格质量</li>
+<li>残差/监控曲线（内联 SVG）</li>
+<li>验收证据与哈希</li>
+<li>复现卡</li>
+<li>预检与诊断结论</li>
+<li>命名口径</li>
+<li>限制声明</li>
+</ul>
+<p><strong>输入与输出</strong></p>
+<p>数值全部来自案例已落盘文件；缺证据会标「未记录」，不会猜。报告自包含、离线可开，不联网、不启动求解、不写求解目录。AI 摘要默认关闭。</p>
+<p><strong>异常时怎么办</strong></p>
+<ul>
+<li>报告打不开：确认文件仍在 <code>04_results/reports/</code>，且有读取权限。</li>
+<li>关键数值显示「未记录」：回查对应阶段产物；不要手填数字。</li>
+<li>报告内容与结果页不一致：以案例落盘文件和报告中的证据链接为准，重新生成报告。</li>
+</ul>
+<h3 id="h-14">2.8 复现卡</h3>
+<p><strong>入口在哪</strong></p>
+<p>结果页「预检与证据」卡片中的「导出复现卡」，或让 Agent 调用 <code>qflux_report</code> 并选择只导出复现卡。复现卡保存在 <code>00_agent/repro/card.json</code>。</p>
+<p><strong>怎么操作</strong></p>
+<p>复现卡记录：</p>
+<ul>
+<li>Agent 版本与命名口径</li>
+<li>输入哈希（QFX、几何、网格）</li>
+<li>环境（核数、MPI、可执行文件、环境脚本哈希）</li>
+<li>各阶段最近一次状态与产物哈希</li>
+<li>最近一次预检闸门结论与诊断编号</li>
+</ul>
+<p><strong>输入与输出</strong></p>
+<p>输出是 JSON 复现卡。易变字段（生成时间、操作者、主机名）不参与确定性哈希；缺字段写「未记录」，不猜测，也不含密钥。相同案例重复生成时，确定性哈希应一致；输入变化时哈希随之变化。</p>
+<p><strong>异常时怎么办</strong></p>
+<ul>
+<li>两次复现卡哈希不一致：先比较输入、网格、环境脚本和版本，通常是这些字段变了。</li>
+<li>字段显示「未记录」：说明该阶段没有留下证据，补跑或补记录后再生成。</li>
+<li>跨版本比较：先确认命名口径与版本字段，不要直接比较不同版本的哈希。</li>
+</ul>
+<h3 id="h-15">2.9 Bench</h3>
+<p><strong>入口在哪</strong></p>
+<p>Bench 是命令行验收工具，不是日常求解入口：</p>
+<pre><code class="language-bash"># 发布门禁：契约层 12 条
+cargo run --locked -- --bench mock --out validation/bench/out
+
+# 扩展集：B1/B2/B3 的契约用例
+cargo run --locked -- --bench extension --out validation/bench/out</code></pre>
+<p><strong>怎么操作</strong></p>
+<ul>
+<li>契约层运行后输出 <code>bench-latest.json</code> 与 <code>bench-latest.html</code>。</li>
+<li>扩展集输出 <code>bench-extension.json</code> 与 <code>bench-extension.html</code>，不覆盖基线产物。</li>
+<li>报告包含通过数、首次通过率、调用次数、人工干预次数、耗时、失败类别、验收指标与上一版本对比。</li>
+<li>契约层 token 记为 0，并注明原因。</li>
+</ul>
+<p><strong>当前结果</strong></p>
+<ul>
+<li>契约层：<strong>12/12</strong>。</li>
+<li>扩展集：<strong>5/5</strong>。</li>
+<li>真实层：<strong>12 项 <code>not_run</code></strong>（S2-05 BLOCKED，缺 QFLUX 测试许可证）。</li>
+</ul>
+<p><strong>输入与输出</strong></p>
+<p>输入是 bench 模式（<code>mock</code> / <code>extension</code>）与输出目录；输出是 JSON 与 HTML 报告，包含通过数、指标、失败类别与版本对比。</p>
+<p><strong>异常时怎么办</strong></p>
+<ul>
+<li>契约层失败：先看失败类别与案例明细，不要用真实环境结果掩盖。</li>
+<li>扩展集失败：检查 B1/B2/B3 的契约数据与模板版本。</li>
+<li>真实层 <code>not_run</code>：这是环境限制，不是产品失败；有许可证后再补跑，不能写成 PASS。</li>
+</ul>
+<h3 id="h-16">2.10 参数扫描</h3>
+<p><strong>入口在哪</strong></p>
+<p>在对话中让 Agent 调用 <code>qflux_sweep</code>。支持四个动作：</p>
+<div class="table-wrap"><table><thead><tr>
+<th>动作</th>
+<th>用途</th>
+</tr></thead><tbody>
+<tr>
+<td><code>plan</code></td>
+<td>创建扫描计划</td>
+</tr>
+<tr>
+<td><code>run</code></td>
+<td>执行扫描</td>
+</tr>
+<tr>
+<td><code>resume</code></td>
+<td>断点续跑</td>
+</tr>
+<tr>
+<td><code>status</code></td>
+<td>查看状态</td>
+</tr>
+</tbody></table></div>
+<p><strong>怎么操作</strong></p>
+<ul>
+<li>一次规划 <strong>2–5 个工况</strong>。</li>
+<li>参数可以用 <code>params</code> 数组，或用 CSV 文本；CSV 首行为 <code>case,参数1,参数2</code>，随后 2–5 行数据。</li>
+<li>参数只接受白名单字段：<code>solver.cores</code>、<code>solver.max_iterations</code>、<code>solver.max_residual</code> / <code>solver.residual_tolerance</code>、<code>physics.inlet_velocity</code>、<code>physics.rpm</code>、<code>mesh.cells</code>、<code>material.density_kg_m3</code>。</li>
+<li>未知字段、非数值、越界、重复工况名会在执行前拒绝并说明原因。</li>
+<li>默认串行执行；每个 run 有独立目录：<code>00_agent/sweep/&lt;id&gt;/runs/&lt;case&gt;/</code>，包含 <code>setup.json</code>、<code>log.txt</code>、状态文件与 <code>repro.json</code> 复现卡。</li>
+</ul>
+<p><strong>输入与输出</strong></p>
+<p>输入是工况参数与基准 setup；输出是每个 run 的设置、日志、状态、复现卡，以及可供对比使用的汇总状态。基准设置必须留在案例内，扫描编号只允许安全字符。</p>
+<p><strong>异常时怎么办</strong></p>
+<ul>
+<li>映射被拒绝：按提示修正字段名、数值范围或工况名。</li>
+<li>单个 run 失败：其他 run 继续，失败不会污染其他 run；查看该 run 的日志与诊断。</li>
+<li>中断：用 <code>resume</code> 续跑，已完成的 run 会跳过。</li>
+<li>许可不足或真实模式：状态标记 <code>not_started</code>，不是 <code>failed</code>；真实模式当前不会自动开跑，需人工确认许可证后再规划后续执行。</li>
+<li>路径越界：<code>base_setup</code> 与 <code>sweep_id</code> 会做路径校验；不要指向案例外。</li>
+</ul>
+<h3 id="h-17">2.11 多方案对比</h3>
+<p><strong>入口在哪</strong></p>
+<p>在对话中让 Agent 调用 <code>qflux_compare</code>：</p>
+<div class="table-wrap"><table><thead><tr>
+<th>动作</th>
+<th>用途</th>
+</tr></thead><tbody>
+<tr>
+<td><code>table</code></td>
+<td>返回对比摘要</td>
+</tr>
+<tr>
+<td><code>export</code></td>
+<td>导出离线 HTML + CSV 到 <code>04_results/reports/</code></td>
+</tr>
+</tbody></table></div>
+<p><strong>怎么操作</strong></p>
+<ul>
+<li>对比表包含工况、状态、验收、关键设置、残差与监控指标。</li>
+<li>选择 baseline 后，计算 <code>delta = 当前值 - baseline</code>；没有 baseline 时明确提示，不计算 delta。</li>
+<li>差异定位到 <code>setting</code> / <code>input</code> / <code>result</code> 三类字段。</li>
+<li>输入差异使用 <code>input_sha</code>，避免把结果文件变化误判为输入变化；浮点差异使用相对容差。</li>
+<li>导出为离线 HTML + CSV，不联网、不启动求解，数值直接来自扫描状态文件。</li>
+</ul>
+<p><strong>输入与输出</strong></p>
+<p>输入是扫描编号、baseline 工况名与导出动作；输出是对比表、残差 SVG、delta、差异字段与离线报告。</p>
+<p><strong>异常时怎么办</strong></p>
+<ul>
+<li>没有 baseline：只展示数值，不计算 delta；先指定 baseline。</li>
+<li>某个 run 缺失或状态损坏：先修复/重跑该 run，再做对比。</li>
+<li>导出的 CSV 在表格软件中错列：使用完整引号转义后的 CSV，不要手工改分隔符。</li>
+<li>mock 结论显示 <code>mock_only</code>：这是契约层结果，不是真实 CFD；不要用于工程验收。</li>
+</ul>
+<h3 id="h-18">2.12 模板库</h3>
+<p><strong>入口在哪</strong></p>
+<p>在对话中让 Agent 调用 <code>qflux_template</code>，支持：</p>
+<div class="table-wrap"><table><thead><tr>
+<th>动作</th>
+<th>用途</th>
+</tr></thead><tbody>
+<tr>
+<td><code>list</code></td>
+<td>列出模板</td>
+</tr>
+<tr>
+<td><code>show</code></td>
+<td>查看模板详情</td>
+</tr>
+<tr>
+<td><code>apply</code></td>
+<td>将模板版本固定到当前案例</td>
+</tr>
+<tr>
+<td><code>import</code></td>
+<td>导入企业模板</td>
+</tr>
+<tr>
+<td><code>export</code></td>
+<td>导出模板到案例结果目录</td>
+</tr>
+<tr>
+<td><code>check</code></td>
+<td>检查当前案例与模板的偏差</td>
+</tr>
+</tbody></table></div>
+<p><strong>怎么操作</strong></p>
+<ul>
+<li>内置 <strong>5 类</strong>模板：求解器、边界、材料、网格、修复；每类带版本、来源、适用范围、摘要与检查项。</li>
+<li>案例通过应用控制目录的 <code>template-control/&lt;案例键&gt;/applied.json</code> 固定引用具体版本；该文件不在案例目录内，模型不能通过写文件绕过 <code>apply</code> / <code>import</code> 伪造引用。</li>
+<li>模板升级不会静默改写历史引用；导入同名同版本会拒绝覆盖。</li>
+<li>导出写到案例 <code>04_results/templates/export/</code>，保留来源与版本。</li>
+<li>预检新增 R9 规则：按 5 类模板检查偏差，并检查模板版本是否缺失；输出 warning/blocker 与证据路径。</li>
+</ul>
+<p><strong>输入与输出</strong></p>
+<p>输入是模板 ID/版本、案例与导入/导出文件；输出是模板列表、固定引用、偏差结论、导入/导出结果与 R9 证据。</p>
+<p><strong>异常时怎么办</strong></p>
+<ul>
+<li>R9 提示版本缺失：先 <code>apply</code> 固定版本，或按模板补齐检查项。</li>
+<li>R9 提示偏差：查看证据，决定修正案例或调整模板；不要忽略 blocker。</li>
+<li>导入同名同版本被拒绝：提升版本号，或先确认是否要覆盖。</li>
+<li>跨机器拷贝后模板引用丢失：应用控制目录不在案例内，直接拷贝案例不会带走引用；请同时迁移控制目录，或用 <code>export</code> / <code>import</code> 迁移。</li>
+<li>模板文件损坏：重新导入或恢复控制目录备份。</li>
+</ul>
+<h3 id="h-19">2.13 审计与审批</h3>
+<blockquote><strong>本版范围：</strong> v0.1.60 只先行落地「重跑审批详情 + 审计导出」。完整的 B4 审计/审批（危险操作审批、审计浏览等）仍是 v0.1.61 候选，本章不把它写成已完成能力。</blockquote>
+<p><strong>入口在哪</strong></p>
+<ul>
+<li>失败诊断后，确认重跑时进入审批记录。</li>
+<li>审计导出：让 Agent 调用 <code>qflux_diagnose</code> 并设置 <code>audit_export=true</code>，或直接说「导出重跑审计」。</li>
+</ul>
+<p><strong>怎么操作</strong></p>
+<ul>
+<li>重跑审批记录包含：理由、证据、预检编号、操作者、时间。</li>
+<li>只有审批记录与诊断匹配时，才允许授权一次重跑；模型不能自动确认。</li>
+<li>审计导出为 JSONL，写到 <code>00_agent/audit/rerun-audit-*.jsonl</code>。</li>
+<li>审计内容只写重跑申请与授权，字段先脱敏。</li>
+</ul>
+<p><strong>输入与输出</strong></p>
+<p>输入是诊断编号、重跑理由/证据/预检编号与操作者；输出是审批记录、授权状态与 JSONL 审计文件。</p>
+<p><strong>异常时怎么办</strong></p>
+<ul>
+<li>没有审批记录：重跑会被阻止；先完成确认流程。</li>
+<li>缺理由/证据/预检编号：补齐后再授权。</li>
+<li>审计文件解析失败：重新导出；不要手工拼接 JSONL。</li>
+<li>审计中出现敏感信息：立即停止外发，按脱敏规则处理并重新导出。</li>
+<li>需要危险操作审批（删除、中止、覆盖、外部命令等）：本版尚未提供完整 B4 能力，按现有确认流程谨慎操作，等待 v0.1.61。</li>
+</ul>
+<h2 id="h-20">3. 行为变化与迁移</h2>
+<h3 id="h-21">3.1 边界命名：旧名只读兼容</h3>
+<p>v0.1.59 起，边界面使用单一命名表：</p>
+<div class="table-wrap"><table><thead><tr>
+<th>类别</th>
+<th>名称</th>
+</tr></thead><tbody>
+<tr>
+<td>入口</td>
+<td><code>inlet</code></td>
+</tr>
+<tr>
+<td>出口</td>
+<td><code>outlet</code></td>
+</tr>
+<tr>
+<td>多区进出口交界面</td>
+<td><code>interface_inlet_stationary</code> / <code>interface_inlet_rotating</code>、<code>interface_outlet_stationary</code> / <code>interface_outlet_rotating</code></td>
+</tr>
+<tr>
+<td>壁面</td>
+<td><code>Wall</code></td>
+</tr>
+<tr>
+<td>旋转参考系壁面例外</td>
+<td><code>Wall_rotating</code>（因 QFLUX 按名称设置参考系）</td>
+</tr>
+<tr>
+<td>内部旋转/静止交界面例外</td>
+<td><code>interface_rotor_stator_stationary</code> / <code>interface_rotor_stator_rotating</code>（默认不启用，待 V-1 回读）</td>
+</tr>
+</tbody></table></div>
+<p><strong>旧行为：</strong> 每个部件/每个面使用 <code>wall_blades</code>、<code>wall_hub</code>、<code>if_rotor_*</code> 等名称。</p>
+<p><strong>新行为：</strong> 旧名<strong>只读兼容</strong>并提示迁移；新示例、模板、脚本与报告不再生成逐面壁面名。</p>
+<p><strong>你需要做什么：</strong> 自定义示例、模板或脚本如果仍写旧名，升级后按新表核对；旧案例可以打开，但请关注迁移提示与预检结论。</p>
+<h3 id="h-22">3.2 模板状态移出案例目录</h3>
+<p><strong>旧行为：</strong> 模板版本引用与导入库放在案例目录内。</p>
+<p><strong>新行为：</strong> <code>applied.json</code> 与导入库移到应用控制目录 <code>template-control/&lt;案例键&gt;/</code>；导出改到案例 <code>04_results/templates/export/</code>。</p>
+<p><strong>影响：</strong> 跨机器直接拷贝案例目录时，模板的版本固定引用不会跟着走，可能丢失。</p>
+<p><strong>你需要做什么：</strong> 迁移机器时同时迁移应用控制目录，或使用模板 <code>export</code> / <code>import</code> 完成迁移；不要手工复制 <code>applied.json</code> 伪造引用。</p>
+<h3 id="h-23">3.3 <code>source_cgns</code> 相对路径语义</h3>
+<p><strong>旧行为：</strong> 相对路径按设置文件所在目录解析。</p>
+<p><strong>新行为：</strong> 相对路径按<strong>案例根目录</strong>解析，不再依赖进程当前工作目录。</p>
+<p><strong>影响：</strong> 旧设置如果写的是“相对设置文件”的路径，升级后可能解析到错误位置，预检报 <code>R8_SOURCE_MESH_MISSING</code>。</p>
+<p><strong>你需要做什么：</strong> 把 <code>mesh.source_cgns</code> 改成相对案例根目录的路径，或改用绝对路径；改完后重新运行预检。</p>
+<h3 id="h-24">3.4 <code>live_gui</code> 与离线任务</h3>
+<p><strong>行为：</strong> 开启「实时操作 QFLUX 窗口」时，不能提交离线任务；面板会提示当前为实时 GUI 模式。</p>
+<p><strong>你需要做什么：</strong> 如需后台求解，到设置关闭「实时操作 QFLUX 窗口」，再提交离线任务。实时 GUI 模式仍可用于交互操作。</p>
+<h3 id="h-25">3.5 mock 结论口径</h3>
+<p><strong>行为：</strong> v0.1.60 起，mock 层生成的对比结论统一标记为 <code>mock_only</code>。</p>
+<p><strong>影响：</strong> <code>mock_only</code> 只代表契约层结果，不代表真实 CFD。</p>
+<p><strong>你需要做什么：</strong> 工程评审、验收或对外报告不要引用 <code>mock_only</code> 结论；需要真实结论时，在具备许可证与真机环境后执行真实模式。</p>
+<h3 id="h-26">3.6 真实模式 <code>not_started</code></h3>
+<p><strong>行为：</strong> 参数扫描的 <code>mode=real</code> 当前尚未接入许可证/并发探测，统一标记 <code>not_started</code>，并提示人工确认；不会标记 <code>failed</code>，也不会“有证就自动跑”。</p>
+<p><strong>你需要做什么：</strong> 把 <code>not_started</code> 当作“尚未开始”，不是失败；先确认 QFLUX 许可证与并发能力，再规划后续真实执行。</p>
+<h3 id="h-27">3.7 其他兼容与稳定性修复（S2 收口）</h3>
+<p>v0.1.60 完成 11 条 S2 收口，用户可见影响如下：</p>
+<div class="table-wrap"><table><thead><tr>
+<th>修复</th>
+<th>用户可见影响</th>
+</tr></thead><tbody>
+<tr>
+<td><code>-en</code> / <code>-enco</code> 与 UTF-16 脚本识别</td>
+<td>外部程序参数和 UTF-16 脚本不再漏检；UTF-8 不误报</td>
+</tr>
+<tr>
+<td>legacy <code>if_rotor_*</code></td>
+<td>旧名只读兼容并告警，不再被新规则阻断</td>
+</tr>
+<tr>
+<td><code>Request.root</code> 默认值</td>
+<td>旧请求/配置缺少 <code>root</code> 仍可读取，非法类型仍拒绝</td>
+</tr>
+<tr>
+<td><code>R2_INTERFACE_MISSING</code> 样本</td>
+<td>缺失交界面能被稳定识别，正常交界面不误报</td>
+</tr>
+<tr>
+<td>重跑审批与审计导出</td>
+<td>重跑记录理由/证据/预检编号/操作者/时间；审计可导出 JSONL</td>
+</tr>
+<tr>
+<td><code>minSICN</code> 大小写</td>
+<td><code>minSICN</code> / <code>minsicn</code> / <code>MinSICN</code> / <code>MINSICN</code> 都能匹配，输出规范键</td>
+</tr>
+<tr>
+<td>脱敏覆盖</td>
+<td>12 类敏感样本被覆盖；正常日志不被误伤</td>
+</tr>
+<tr>
+<td>豁免绑定</td>
+<td>豁免必须绑定预检报告编号与 finding 证据，可撤销</td>
+</tr>
+<tr>
+<td><code>missing_setup_degrades_to_mesh_only</code></td>
+<td>缺 setup 以 <code>R0_SETUP_MISSING</code> 阻断，不再降级为 mesh-only 通过</td>
+</tr>
+<tr>
+<td>UTF-16LE 日志</td>
+<td>含/不含 BOM 的日志可解码，不出现乱码</td>
+</tr>
+<tr>
+<td>日志轮转 seek</td>
+<td>轮转/截断后不 panic、不丢尾行</td>
+</tr>
+</tbody></table></div>
+<p>S2-05（真实链路 Bench / CI 许可证）与 S2-06（V-1 真机回读）为 <strong>BLOCKED</strong>，详见第 4 节。</p>
+<h2 id="h-28">4. 已知限制与待真机验证</h2>
+<div class="table-wrap"><table><thead><tr>
+<th>项目</th>
+<th>状态</th>
+<th>影响</th>
+<th>建议</th>
+</tr></thead><tbody>
+<tr>
+<td>V-1：统一 <code>Wall</code> 的按区参考系、内部交界面例外</td>
+<td><strong>BLOCKED</strong></td>
+<td><code>Wall_rotating</code> 与 <code>interface_rotor_stator_*</code> 尚未真机回读；例外默认关闭</td>
+<td>多区旋转/静止案例不要直接作为生产验收依据；等真机回读后再启用例外</td>
+</tr>
+<tr>
+<td>真实 QFLUX 求解与许可证</td>
+<td><strong>BLOCKED</strong></td>
+<td>真实求解链路、许可证行为与真实 Bench 12 条未验证（<code>not_run</code>）</td>
+<td>先准备 QFLUX、MPI 与许可证；真实结论不要用 mock 替代</td>
+</tr>
+<tr>
+<td>Windows 真机</td>
+<td><strong>BLOCKED</strong></td>
+<td>14 条平台专属用例未在 Windows x64 真机执行</td>
+<td>在 Windows 真机补跑后再对外承诺平台一致性</td>
+</tr>
+</tbody></table></div>
+<p><strong>关于 V-1：</strong> 统一 <code>Wall</code> 能否在不同区域正确表达旋转/静止参考系、内部交界面是否需要独立配对，仍需 QFLUX 真机回读。命名表已预留 <code>Wall_rotating</code> 与 <code>interface_rotor_stator_*</code>，但在验证前保持默认关闭，不恢复逐面壁面名。</p>
+<p><strong>关于真实求解：</strong> 本手册覆盖的 425 passed、Bench 12/12 与扩展 5/5 均为 Linux 契约/回归口径；没有把真实 QFLUX 结果写成已验收。</p>
+<p><strong>关于 Windows：</strong> 当前回归结果来自 Linux；Windows 14 条平台用例为 BLOCKED，不代表失败，也不代表已通过。</p>
+<h2 id="h-29">5. 常见问题</h2>
+<p><strong>Q1：怎么确认自己用的是哪个版本？</strong></p>
+<p>点击标题栏版本号打开「关于」，或运行 <code>qflux-agent --version</code>。以程序内显示为准。</p>
+<p><strong>Q2：为什么参数扫描真实模式一直是 <code>not_started</code>？</strong></p>
+<p>因为真实模式尚未接入许可证/并发探测，统一标记 <code>not_started</code> 并等待人工确认；它不是失败，也不会自动开跑。先确认许可证与并发能力。</p>
+<p><strong>Q3：为什么对比结论写着 <code>mock_only</code>？</strong></p>
+<p>这是 mock/契约层结果，只用于验证流程与字段，不代表真实 CFD。工程验收请用真实模式结果。</p>
+<p><strong>Q4：升级后模板版本引用丢了怎么办？</strong></p>
+<p>模板引用在应用控制目录，不在案例目录内。请迁移应用控制目录，或用 <code>qflux_template export</code> / <code>import</code> 迁移；不要手工复制 <code>applied.json</code>。</p>
+<p><strong>Q5：旧案例里的 <code>wall_blades</code>、<code>if_rotor_*</code> 还能用吗？</strong></p>
+<p>可以读取，但会有迁移提示；新示例、模板和报告只使用新命名表。建议逐步改为 <code>inlet</code> / <code>outlet</code> / <code>interface_*</code> / <code>Wall</code>。</p>
+<p><strong>Q6：预检出现 blocker，但我确认没问题，怎么继续？</strong></p>
+<p>填写豁免理由，并绑定预检报告编号与具体 finding 的证据；豁免可撤销。没有绑定信息的豁免不会被接受。</p>
+<p><strong>Q7：中止任务会删除结果吗？</strong></p>
+<p>不会。任务目录、日志、末场与工程副本都会保留；也不会自动重算。中止后 <code>qflux_verify</code> 会失败并说明原因。</p>
+<p><strong>Q8：任务显示「状态不明」或「未跟踪」，能直接重投吗？</strong></p>
+<p>不要直接重投。先点「核查」查看 PID、日志、末场与状态；确认无法继续后，用「标记为失败（保留产物）」收口，再用新任务编号提交。</p>
+<p><strong>Q9：PDF 是扫描件/加密文件，为什么读不了？</strong></p>
+<p>本版只支持有文本层的 PDF，不做 OCR、不解密。扫描件先 OCR 生成文本层；加密文件请提供无密码版本。</p>
+<p><strong>Q10：<code>source_cgns</code> 报缺失，但文件明明存在？</strong></p>
+<p>相对路径现在按案例根目录解析，不再按设置文件目录。把路径改成相对案例根目录，或使用绝对路径，然后重新预检。</p>
+<p><strong>Q11：R9 模板偏差一定要改吗？</strong></p>
+<p>看结论级别：warning 可以核对后继续；blocker 必须修正或走豁免。先确认模板版本是否固定，再看证据字段。</p>
+<p><strong>Q12：Bench 真实层为什么是 <code>not_run</code>？</strong></p>
+<p>缺少 QFLUX 测试许可证/真机环境，S2-05 为 BLOCKED；契约层 12/12 仍是发布门禁，真实层不能写成 PASS。</p>
+<hr>
+<p><strong>QFLUX Agent v0.1.60「可比较」</strong> 基线：<code>5eacff1</code>（v0.1.57）｜说明书日期：2026-12-17</p>
+</main>
+</div>
+</body>
+</html>
