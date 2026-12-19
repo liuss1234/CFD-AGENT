@@ -421,7 +421,7 @@ pub fn quickref(cfg: &Config) -> String {
             continue;
         }
         out.push_str(&format!("\n## 技能速查：{}\n", meta.title));
-        out.push_str("以下为命令与约束摘要，细节以 references 原文为准，需要时用 read_file 读取。\n");
+        out.push_str(&format!("本地技能目录：{}。下列路径仅用 read_file 拼接该目录，不交给厂商 MCP 的 get_qflux_skill。\n", meta.path.display()));
         for f in files {
             let stem = f
                 .file_stem()

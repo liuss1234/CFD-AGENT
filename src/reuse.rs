@@ -65,6 +65,15 @@ const PROJECT_EXTS: &[&str] = &[
 
 // 每个目录只走一遍，输入和产物共享同一次流式 SHA256。普通对话不触发读取。
 fn scan(root: &Path, stage: usize, include_outputs: bool) -> anyhow::Result<(String, String)> {
+    Ok(scan_with_base(root, stage, include_outputs, &[])?.0)
+}
+
+type Fingerprints = (String, String);
+
+/// 同一次流式读取，同时计算完整目录和剔除新导出文件后的旧基线。
+fn scan_with_base(
+    root: &Path, stage: usize, include_outputs: bool, omit: &[&Path],
+) -> anyhow::Result<(Fingerprints, Fingerprints)> {
     let base = root.join(DIRS[stage]);
     let exts = [GEOMETRY_EXTS, MESH_EXTS, PROJECT_EXTS, &[]][stage];
     let mut dirs = vec![base.clone()];
@@ -105,23 +114,32 @@ fn scan(root: &Path, stage: usize, include_outputs: bool) -> anyhow::Result<(Str
                 before.len() == after.len() && before.modified()? == after.modified()?,
                 "验收期间文件变化"
             );
-            entries.push((rel, digest));
+            entries.push((rel, digest, omit.contains(&path.as_path())));
         }
     }
     entries.sort_unstable();
     let mut inputs = Sha256::new();
     let mut all = Sha256::new();
-    for (name, hash) in entries {
+    let mut base_inputs = Sha256::new();
+    let mut base_outputs = Sha256::new();
+    for (name, hash, added) in entries {
         let row = format!("{name}\0{hash}\n");
         all.update(row.as_bytes());
         let lower = name.to_ascii_lowercase();
-        if exts.iter().any(|ext| lower.ends_with(ext)) {
+        let is_input = exts.iter().any(|ext| lower.ends_with(ext));
+        if is_input {
             inputs.update(row.as_bytes());
+        }
+        if !omit.is_empty() && !added {
+            base_outputs.update(row.as_bytes());
+            if is_input {
+                base_inputs.update(row.as_bytes());
+            }
         }
     }
     Ok((
-        format!("{:x}", inputs.finalize()),
-        format!("{:x}", all.finalize()),
+        (format!("{:x}", inputs.finalize()), format!("{:x}", all.finalize())),
+        (format!("{:x}", base_inputs.finalize()), format!("{:x}", base_outputs.finalize())),
     ))
 }
 
@@ -316,6 +334,65 @@ pub fn written(wf: &mut Workflow, path: &Path) {
     }
 }
 
+/// 已验收 MSH 后再导出 CGNS 时 mesh_done 原本就为真，不能仅凭 false → true 判断。
+/// 只扩展既有基线：移除两个新文件后原目录必须逐字节匹配，不能顺带认可外部改写。
+pub(crate) fn extend_export(
+    cfg: &Config,
+    wf: &mut Workflow,
+    mesh: &Path,
+    manifest: &Path,
+    digest: &str,
+) -> anyhow::Result<()> {
+    if !wf.geometry_done || !wf.mesh_done || wf.solve_done || wf.post_done {
+        return Ok(());
+    }
+    let Acceptance::Verified {
+        inputs,
+        artifacts,
+        tools,
+    } = &wf.acceptance[1]
+    else {
+        return Ok(());
+    };
+    let root = Path::new(&wf.case_dir);
+    let folder = root.join(DIRS[1]);
+    let source = mesh;
+    let mesh = folder.join(
+        mesh.file_name()
+            .ok_or_else(|| anyhow::anyhow!("缺少网格名"))?,
+    );
+    let expected = mesh.with_extension("expected.json");
+    if mesh
+        .extension()
+        .is_none_or(|s| !s.eq_ignore_ascii_case("cgns"))
+        || !mesh.is_file()
+        || mesh.canonicalize()? != source.canonicalize()?
+        || !expected.is_file()
+        || expected.canonicalize()? != manifest.canonicalize()?
+        || !mesh.with_extension("msh").is_file()
+        || tools != &tool_fingerprint(cfg)
+        || inputs.len() != 2
+        || inputs[0] != scan(root, 0, false)?.0
+    {
+        return Ok(());
+    }
+    let ((updated, outputs), (previous, old_outputs)) =
+        scan_with_base(root, 1, true, &[&mesh, &expected])?;
+    if inputs[1] != previous || *artifacts != old_outputs {
+        return Ok(());
+    }
+    if crate::validation::sha256(&mesh)? != digest {
+        return Ok(());
+    }
+    wf.acceptance[1] = Acceptance::Verified {
+        inputs: vec![inputs[0].clone(), updated],
+        artifacts: outputs,
+        tools: tools.clone(),
+    };
+    note(wf);
+    Ok(())
+}
+
 /// 只在实际产生阶段完成证据时提交该环节的基线，不给其它环节补签。
 pub fn checkpoint(
     cfg: &Config,
@@ -399,6 +476,71 @@ mod tests {
         )
         .unwrap();
         root
+    }
+
+    #[test]
+    fn verified_export_survives_reopen_but_unrelated_mesh_edits_do_not() {
+        let cfg = Config::default();
+        for changed in [false, true] {
+            let root = fixture(if changed { "export-change" } else { "export" });
+            let mut wf = Workflow::default();
+            wf.reset(root.display().to_string());
+            let mesh = root.join("02_mesh/pipe.cgns");
+            let expected = mesh.with_extension("expected.json");
+            let msh = mesh.with_extension("msh");
+            std::fs::write(&msh, b"original").unwrap();
+            wf.geometry_done = true;
+            checkpoint(&cfg, &mut wf, "run_geometry", true, [false; 4], false).unwrap();
+            wf.mesh_done = true;
+            checkpoint(
+                &cfg,
+                &mut wf,
+                "run_mesh",
+                true,
+                [true, false, false, false],
+                false,
+            )
+            .unwrap();
+            if changed {
+                std::fs::write(&msh, b"replaced").unwrap();
+            }
+            std::fs::write(&mesh, b"grid").unwrap();
+            std::fs::write(&expected, b"manifest").unwrap();
+            extend_export(
+                &cfg,
+                &mut wf,
+                &mesh,
+                &expected,
+                &crate::validation::sha256(&mesh).unwrap(),
+            )
+            .unwrap();
+            wf.solve_done = true;
+            checkpoint(
+                &cfg,
+                &mut wf,
+                "qflux_verify",
+                true,
+                [true, true, false, false],
+                false,
+            )
+            .unwrap();
+            wf.post_done = true;
+            checkpoint(
+                &cfg,
+                &mut wf,
+                "qflux_execute",
+                true,
+                [true, true, true, false],
+                true,
+            )
+            .unwrap();
+            restore(&cfg, &root, &mut wf);
+            assert_eq!(flags(&wf), [true, !changed, !changed, !changed]);
+            std::fs::write(&expected, b"altered").unwrap();
+            restore(&cfg, &root, &mut wf);
+            assert_eq!(flags(&wf), [true, false, false, false]);
+            std::fs::remove_dir_all(root).unwrap();
+        }
     }
 
     #[test]

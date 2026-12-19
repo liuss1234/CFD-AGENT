@@ -1117,6 +1117,8 @@ fn only_compact_verified_clean_process_logs() {
             let noisy = raw.replacen("progress", marker, 1);
             assert_eq!(context::model_receipt(name, true, &noisy), noisy);
         }
+        let warning = format!("进程诊断：Warning : early problem\n{raw}");
+        assert_eq!(context::model_receipt(name, true, &warning), warning);
         let no_check = raw.replace("独立回读", "文件生成");
         assert_eq!(context::model_receipt(name, true, &no_check), no_check);
     }

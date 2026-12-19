@@ -407,6 +407,9 @@ pub(super) fn model_receipt<'a>(name: &str, ok: bool, text: &'a str) -> std::bor
     let Some((header, tail)) = text.split_once("\n--- 输出末尾 ---\n") else {
         return Cow::Borrowed(text);
     };
+    if header.contains("进程诊断：") {
+        return Cow::Borrowed(text);
+    }
     let required = if name == "run_mesh" {
         "\n网格独立回读："
     } else {

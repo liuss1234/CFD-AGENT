@@ -268,6 +268,26 @@ pub(crate) fn prechecked(wf: &Workflow, passed: bool) -> Option<String> {
     })
 }
 
+/// QFX 可能因求解器写回发生变化。检查原签收的路径、setup 和网格仍相同；
+/// 不更新签收记录，不把一个成功码当成末场验收，也不因此允许再次提交。
+fn completed_project(root: &Path, event: &Value) -> Option<bool> {
+    let project = file(root, event["project"].as_str()?)?;
+    let (qfx, stamp) = bundle(root, None)?;
+    let original = record(root, VERIFIED)?;
+    if project != qfx
+        || ["qfx", "setup", "mesh"]
+            .iter()
+            .any(|k| original[*k] != stamp[*k])
+    {
+        return None;
+    }
+    if original == stamp {
+        return Some(true);
+    }
+    let result = file(root, event["current_result"].as_str()?)?;
+    Some(crate::tools::solver::completed_gui_field(&project, &result))
+}
+
 pub(super) fn solver_state(root: &Path, event: &Value) -> String {
     match event["state"].as_str() {
         Some("submitted" | "running") => {
@@ -275,8 +295,7 @@ pub(super) fn solver_state(root: &Path, event: &Value) -> String {
         }
         Some("failed") => diagnose(),
         Some("succeeded") => {
-            let project = event["project"].as_str().and_then(|s| file(root, s));
-            if project.is_some() && project == accepted(root) && event["exit_code"] == 0 {
+            if event["exit_code"] == 0 && completed_project(root, event) == Some(true) {
                 verify()
             } else {
                 hold("成功码未绑定当前已验收工程，先核对末场来源，禁止重投")

@@ -29,6 +29,9 @@ Select-String -LiteralPath "$root\qfxPyApi\qxcmd.pyi" -Pattern 'def ICmdOpenCase
 
 ### 阶段衔接
 
+- Agent 自带 `freecad-gmsh-qflux/references/qflux-handoff.md` 用 `read_file` 加本地技能实际路径读取；MCP 的 `get_qflux_skill` 查的是 TF-QFLUX 安装目录的另一套文档。
+- GUI 求解后可能更新原 QFX。只有原工程路径、网格、setup、成功日志和当前末场相符时，才依据写回证据引导核验，不重复提交。单区固定动作的四个边界监测量和四个残差齐备、步号与末场一致时，`qflux_verify` 附带摘要；缺证据不补零。切片图已导出时，按需求调用 `qflux_report`，独立复现卡用 `card_only=true`。
+
 实时 GUI 模式下，优先读取工具回执末尾由 Agent 生成的 **下一步**，无需先查目录、读手册或重复调用 `get_state`。示例：
 
 ```json

@@ -9,8 +9,8 @@
 
 | 指标 | 数值 |
 |---|---|
-| Rust 源文件 | 109 个（含测试文件） |
-| 非空代码行 | 50,566 |
+| Rust 源文件 | 110 个（含测试文件） |
+| 非空代码行 | 50,979 |
 | 顶层模块 | 42 个（main.rs 声明） |
 | 对外工具 | 27 个（`tools::defs()`；`qflux_job` 7 个、`qflux_execute` 11 个固定动作） |
 | 界面视图 | 4 个（Chat / History / Results / Settings） |
@@ -81,7 +81,7 @@
 | `agent.rs` | 447 | Agent 线程外壳：命令/事件通道、`run` 循环、字段定义、`spawn` 接线 |
 | `agent/turn.rs` | 922 | `turn` 主循环：LLM 调用编排、工具调度、历史裁剪、失败熔断 |
 | `agent/host.rs` | 1,043 | QFLUX 宿主预检、窗口绑定、重连、进程存活探测 |
-| `agent/context.rs` | 434 | 消息组装：附件导入、PDF 预览、上下文摘要、模型成功日志折叠 |
+| `agent/context.rs` | 437 | 消息组装：附件导入、PDF 预览、上下文摘要、模型成功日志折叠 |
 | `agent/tools_ui.rs` | 275 | 工具卡片摘要与默认目的（含 `read_pdf`） |
 | `agent/gui_job.rs` | 461 | 实时 GUI 单次执行任务与宿主会话 |
 | `agent/recovery.rs` | 71 | 宿主恢复状态机 |
@@ -96,19 +96,20 @@
 | 文件 | 非空行 | 职责 |
 |---|---:|---|
 | `handoff.rs` | 340 | 生成单步建议；GEO、MSH、CGNS 与复验路径、动作回执分派 |
-| `handoff/project.rs` | 277 | 工程与清单绑定、草稿参数、已有任务和首次求解判定 |
-| `handoff/tests.rs` | 325 | 验收失效、工况、窗口、提交与恢复回归 |
+| `handoff/project.rs` | 295 | 工程与清单绑定、草稿参数、已有任务和首次求解判定 |
+| `handoff/tests.rs` | 348 | 验收失效、工况、窗口、提交与恢复回归 |
 | `tools/mod.rs` | 546 | 工具注册表 `defs()`、`execute` / `execute_configured` 入口、`dispatch` 路由、结果持久化包装 |
 | `tools/commands.rs` | 580 | `run_command`、程序白名单、超时、策略拒绝判定 |
 | `tools/files.rs` | 618 | `write_file` / `write_files` / `read_file` / `list_files` |
 | `tools/geometry.rs` | 153 | `run_geometry`（FreeCAD 驱动） |
 | `tools/mesh.rs` | 159 | `run_mesh`（Gmsh 驱动、HEX8 交接提示） |
-| `tools/solver.rs` | 688 | `qflux_validate` / `qflux_run` / `qflux_verify` |
+| `tools/solver.rs` | 717 | `qflux_validate` / `qflux_run` / `qflux_verify` |
 | `tools/solver/project.rs` | 284 | 验收绑定与新建工程动作；内嵌 `tools/solver/gui_project.py` |
 | `tools/solver/recipe.rs` | 262 | GUI 固定动作参数、工程和末场绑定；内嵌 `tools/solver/gui_actions.py`（Python 不计入 Rust 行数） |
+| `tools/solver/monitors.rs` | 137 | 绑定当前单区、监测定义和末步，汇总质量流量、静压与残差 |
 | `tools/solver/validation.rs` | 691 | 求解前置与收敛判据 |
 | `tools/knowledge.rs` | 73 | `search_kb` / `read_kb`（PDF 走抽取文本） |
-| `tools/common.rs` + `common/paths.rs` | 268 + 184 | `ToolCtx`、案例根目录与越界校验 |
+| `tools/common.rs` + `common/paths.rs` | 331 + 184 | `ToolCtx`、案例根目录与越界校验 |
 | `tools/outcome.rs` | 181 | `ToolOutcome` 结构化结果与 JSON 落盘 |
 | `workflow.rs` | 226 | 四阶段状态机 `Workflow`、步骤记录、失败记录 |
 | `workflow_config.rs` + `post.rs` | 579 + 184 | 声明式阶段配置、前置条件、glob 越界校验、阶段推进与回退 |
@@ -136,7 +137,7 @@
 |---|---:|---|
 | `store.rs` | 619 | 案例目录约定、`state` / `session` / `summary` 读写、历史索引 |
 | `case_history.rs` | 317 | 历史案例浏览与删除 |
-| `reuse.rs` | 506 | 案例复用与时间前缀 |
+| `reuse.rs` | 644 | 案例复用与时间前缀 |
 | `validation.rs` | 263 | SHA256、文件戳 `Stamp`、快照比对（判断产物是否变化） |
 | `telemetry.rs` | 254 | 每轮用量、耗时、固定动作与失败计数 |
 | `media.rs` | 178 | 应用图标、图片加载 |
@@ -212,7 +213,8 @@
 | `agent/turn` | handoff, tools, prompt, reuse |
 | `tools/files` | handoff, workflow |
 | `tools/commands` | config, process, handoff |
-| `tools/solver` | adapters, workflow, handoff |
+| `tools/solver` | adapters, workflow, handoff, reuse |
+| `tools/solver/monitors` | run_store, case_history, tools/solver/validation |
 | `tools/solver/validation` | adapters, workflow |
 | `tools/geometry` | workflow |
 | `tools/mesh` | workflow, precheck, handoff |

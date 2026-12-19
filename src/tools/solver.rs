@@ -14,6 +14,22 @@ use crate::tools::solver::validation::{apply_solve_check, read_residuals, verify
 pub(super) mod validation;
 pub(super) mod recipe;
 pub(crate) mod project;
+pub(crate) mod monitors;
+
+/// GUI 正常求解也会重写 QFX。只读确认末场路径与日志/核心工程一致，不能据此宣称已收敛。
+pub(crate) fn completed_gui_field(project: &Path, result: &Path) -> bool {
+    let Some(dir) = project.parent() else {
+        return false;
+    };
+    let (Ok(qfx), Ok(dat)) = (project.canonicalize(), result.canonicalize()) else {
+        return false;
+    };
+    crate::run_store::input_for_run(dir)
+        .is_ok_and(|p| p.canonicalize().is_ok_and(|path| path == qfx))
+        && validation::verification_memory(dir).is_ok()
+        && final_field(dir)
+            .is_ok_and(|(i, p)| i > 0 && p.canonicalize().is_ok_and(|path| path == dat))
+}
 
 /// 求解核验统一入口。
 ///
@@ -395,6 +411,11 @@ fn accept_checked_cgns(
     // 写入网格检查脚本会撤销旧验收；独立回读后重建当前网格基线。
     // 新工程的 setup 由 save_project 生成，不能要求 init_project 之前已存在。
     if ctx.wf.geometry_done && (fresh || validated_setup_mesh(&root, input, digest)) {
+        if can_init && ctx.wf.mesh_done {
+            if let Some(manifest) = report["expected"].as_str() {
+                crate::reuse::extend_export(ctx.cfg, ctx.wf, input, Path::new(manifest), digest)?;
+            }
+        }
         ctx.wf.mesh_done = true;
         let metric = if fresh { "validated_init_mesh" } else { "validated_setup_mesh" };
         outcome.metrics.insert(metric.into(), json!(true));
@@ -439,6 +460,7 @@ pub(super) fn tool_qflux_validate(args: &Value, ctx: &mut ToolCtx, outcome: &mut
     }
     // 先校验清单结构，避免空壳 JSON 直接进入厂商验收脚本。
     validate_expected_manifest(&expected)?;
+    let manifest_before = crate::validation::sha256(&expected)?;
     if !Path::new(ctx.cfg.qflux.root.trim()).is_dir() { bail!("请先配置有效的 QFLUX 安装根目录"); }
     if ctx.cancel.load(Ordering::SeqCst) {
         outcome.status = super::outcome::ToolStatus::Cancelled;
@@ -480,6 +502,9 @@ pub(super) fn tool_qflux_validate(args: &Value, ctx: &mut ToolCtx, outcome: &mut
     })?;
     outcome.process("qflux_validation", &process);
     if crate::validation::sha256(&input)? != before { bail!("独立验收后源文件发生变化，拒绝判定通过，请检查输入文件及外部工具"); }
+    if crate::validation::sha256(&expected)? != manifest_before {
+        bail!("验收期间配套清单发生变化，请核对后重验");
+    }
     let report_path = output.join("check.json");
     if !process.success { bail!("独立验收失败；这是后台回读结果，当前 GUI 未更新。诊断目录：{}",output.display()); }
     if std::fs::metadata(&report_path)?.len()>8*1024*1024 { bail!("验收报告异常过大"); }
@@ -648,6 +673,7 @@ fn verify_current_run(ctx: &mut ToolCtx, outcome: &mut super::outcome::ToolOutco
         })
         .unwrap_or(0);
     let final_field_result = final_field(&dir);
+    let field_iteration = final_field_result.as_ref().ok().map(|(n, _)| *n);
     let final_path = final_field_result
         .as_ref()
         .ok()
@@ -694,7 +720,11 @@ fn verify_current_run(ctx: &mut ToolCtx, outcome: &mut super::outcome::ToolOutco
         if !apply_solve_check(ctx.wf, &check) {
             bail!("求解核验后工作流状态回填失败");
         }
-        Ok(format!("{report}\n已回填求解完成状态（solve_done=true），可进入后处理阶段"))
+        let summary = field_iteration
+            .filter(|_| dir == project && ctx.cfg.qflux.live_gui)
+            .and_then(|n| monitors::summary(&dir, &memory, n))
+            .map(|s| format!("\n{s}")).unwrap_or_default();
+        Ok(format!("{report}{summary}\n已回填求解完成状态（solve_done=true），可进入后处理阶段"))
     } else {
         Err(anyhow::anyhow!(
             "{report}\n处理建议：核对运行目录、末场迭代与残差，检查结果校验运行时；修复后重新调用 qflux_verify，不要用自写脚本替代。"

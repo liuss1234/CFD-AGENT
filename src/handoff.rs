@@ -67,13 +67,13 @@ fn report() -> String {
         "qflux_report",
         json!({}),
         &[],
-        "用户要求报告或复现卡且证据齐备",
+        "仅用户要求且尚缺报告或复现卡时；已有图不重复导出；仅缺独立复现卡则传 card_only=true",
     )
 }
 
 fn post(wf: &Workflow) -> String {
     if wf.post_done {
-        return hold("后处理已完成，引用已有产物，不重复导出");
+        return report();
     }
     gui(
         "export_slice",

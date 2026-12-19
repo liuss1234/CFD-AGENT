@@ -206,7 +206,7 @@ pub(super) fn read_log_residuals(log_dirs: &[&Path]) -> Option<ResidualSeries> {
 ///
 /// `collect_series` 只保留「最后一次出现的表头」与其后的数据行，
 /// 因此截掉更早的部分不影响结果。
-fn read_log_tail(path: &Path, limit: u64) -> Result<String> {
+pub(super) fn read_log_tail(path: &Path, limit: u64) -> Result<String> {
     use std::io::{Read, Seek, SeekFrom};
     let mut file = std::fs::File::open(path)?;
     let len = file.metadata()?.len();

@@ -231,6 +231,27 @@ fn qfx_digest_precheck_and_submission_are_separate() {
     std::fs::write(&qfx, b"changed").unwrap();
     assert_eq!(packet(prechecked(&c.wf, true))["tool"], "qflux_validate");
     assert!(packet(Some(project::solver_state(&c.root, &ok)))["hold"].is_string());
+    // 求解器写回原 QFX 时，额外要求匹配末场、当前工程、完整求解日志与核心文件。
+    let output = c.root.join("03_project/example_data");
+    std::fs::create_dir_all(output.join("tmp")).unwrap();
+    std::fs::create_dir_all(output.join("monitor")).unwrap();
+    std::fs::write(output.join("tmp/example.memory"), b"core").unwrap();
+    let dat = c.root.join("03_project/example-00089.dat");
+    std::fs::write(&dat, b"saved").unwrap();
+    let mut finished = ok.clone();
+    finished["current_result"] = json!(dat);
+    assert!(packet(Some(project::solver_state(&c.root, &finished)))["hold"].is_string());
+    std::fs::write(
+        output.join("solver.log"),
+        "Save data to: example-00089.dat\nsolver finished, code = 0\n",
+    )
+    .unwrap();
+    assert_eq!(
+        packet(Some(project::solver_state(&c.root, &finished)))["tool"],
+        "qflux_verify"
+    );
+    std::fs::write(qfx.with_extension("setup.json"), b"{}").unwrap();
+    assert!(packet(Some(project::solver_state(&c.root, &finished)))["hold"].is_string());
 }
 
 #[test]
@@ -262,6 +283,8 @@ fn pending_or_finished_jobs_never_prompt_repeat_submission() {
         r#"{"images":[{}]}"#,
     ));
     assert_eq!(done["tool"], "qflux_report");
+    c.wf.post_done = true;
+    assert_eq!(packet(resume(&c.wf))["tool"], "qflux_report");
 }
 
 #[test]

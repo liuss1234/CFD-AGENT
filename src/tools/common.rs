@@ -131,6 +131,47 @@ pub(super) fn run_and_report(
     run_and_report_with_outcome(ctx, spec, title, stage, timeout_mins, None)
 }
 
+/// 保留进程开头的根因。Gmsh 会在选项错误后继续打印数百行进度甚至写出网格。
+/// 不把所有 stderr 当错误；只摘取明确的诊断，限制条数和字符数，完整日志仍落盘。
+#[derive(Default)]
+struct Diagnostics {
+    errors: Vec<String>,
+    warning: Option<String>,
+}
+
+impl Diagnostics {
+    fn observe(&mut self, line: &str) {
+        let s = line.trim_start();
+        let head: String = s.chars().take(32).collect::<String>().to_ascii_lowercase();
+        if ["error", "fatal", "traceback", "exception", "错误", "异常"]
+            .iter()
+            .any(|k| head.starts_with(k))
+        {
+            if self.errors.len() < 2 {
+                let item = cap(s.chars().take(241).collect(), 240);
+                if !self.errors.contains(&item) {
+                    self.errors.push(item);
+                }
+            }
+        } else if self.warning.is_none()
+            && (head.starts_with("warning") || head.starts_with("警告"))
+        {
+            self.warning = Some(cap(s.chars().take(241).collect(), 240));
+        }
+    }
+
+    fn summary(&self, tail: &str) -> String {
+        let mut out = String::new();
+        for item in self.errors.iter().chain(self.warning.iter()) {
+            if !tail.contains(item.as_str()) {
+                out.push_str("\n进程诊断：");
+                out.push_str(item);
+            }
+        }
+        out
+    }
+}
+
 pub(super) fn run_and_report_with_outcome(
     ctx: &mut ToolCtx,
     spec: &CmdSpec,
@@ -181,11 +222,13 @@ pub(super) fn run_and_report_with_outcome(
     let wf = &mut *ctx.wf;
     let emit = &mut *ctx.emit;
     let recorded_outcome = outcome;
+    let mut diagnostics = Diagnostics::default();
     let outcome = crate::process::run(
         spec,
         &cancel,
         crate::process::Limits::with_timeout(timeout_mins),
         |is_err, line| {
+            diagnostics.observe(line);
             wf.push_log(line);
             emit(ToolEv::Log(line.to_string()));
             if let Some(f) = &mut log_file {
@@ -229,17 +272,18 @@ pub(super) fn run_and_report_with_outcome(
     let tail_start = outcome.tail.len().saturating_sub(40);
     let tail = outcome.tail[tail_start..].join("\n");
     let mut content = format!(
-        "命令：{}\n结果：{}\n输出行数：{}\n--- 输出末尾 ---\n{}",
+        "命令：{}\n结果：{}\n输出行数：{}{}\n--- 输出末尾 ---\n{}",
         spec.display(),
         code_text,
         outcome.total_lines,
+        diagnostics.summary(&tail),
         if tail.trim().is_empty() {
             "（无输出）".to_string()
         } else {
             tail
         }
     );
-    if !ok && !outcome.cancelled {
+    if !ok && !outcome.cancelled && diagnostics.errors.is_empty() {
         content.push_str("\n提示：请检查路径、许可证/环境脚本，或改用配置项修正后重试。");
     }
     content = cap(content, 5000);
@@ -281,4 +325,28 @@ pub(super) fn cap(mut s: String, max: usize) -> String {
     s = s.chars().take(max).collect();
     s.push_str("\n…（已截断）");
     s
+}
+
+#[cfg(test)]
+mod diagnostic_tests {
+    use super::*;
+
+    #[test]
+    fn gmsh_early_option_error_is_not_lost_or_repeated() {
+        let mut d = Diagnostics::default();
+        let error = "Error   : Unknown number option 'Mesh.GenerateBoundaryLayer'";
+        d.observe(error);
+        d.observe(error);
+        for _ in 0..600 {
+            d.observe("Info   : Meshing volume 5");
+        }
+        assert_eq!(d.summary("Done writing mesh").matches(error).count(), 1);
+        assert!(d.summary(error).is_empty());
+        d.observe("Warning : bad element");
+        assert!(d.summary(error).contains("bad element"));
+        for i in 0..50 {
+            d.observe(&format!("错误 {i}：{}", "字".repeat(500)));
+        }
+        assert!(d.summary("").chars().count() < 780);
+    }
 }
