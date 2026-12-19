@@ -26,6 +26,15 @@ try:
     dimension=max((dim for dim in range(4) if sum(len(tags) for tags in gmsh.model.mesh.getElements(dim)[1])>0),default=-1)
     types,tags,_=gmsh.model.mesh.getElements(int(request['dimension']))
     cells=sum(len(values) for values in tags)
+    # 只统计目标维度。边界 QUAD4 不应被混入体网格，也不从文件名或期望值推断单元类型。
+    elements = {}
+    for code, group in zip(types, tags):
+        if len(group):
+            name = gmsh.model.mesh.getElementProperties(int(code))[0]
+            elements[name] = elements.get(name, 0) + len(group)
+    if sum(elements.values()) != cells:
+        raise ValueError('Gmsh 类型统计与目标维度单元数不一致')
+    result['element_types'] = elements
     node_ids,coords,_=gmsh.model.mesh.getNodes()
     if dimension!=int(request['dimension']) or cells==0 or len(node_ids)==0:
         raise ValueError('网格没有期望维度的体/面单元，不能标记完成')

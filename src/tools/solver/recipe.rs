@@ -5,7 +5,7 @@ use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 
 const RECIPES: &str = include_str!("gui_actions.py");
-const ACTIONS: &[&str] = &[
+pub(crate) const ACTIONS: &[&str] = &[
     "inspect",
     "import_mesh",
     "open_project",

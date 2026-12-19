@@ -18,6 +18,7 @@ pub use context::{ToolCtx, ToolEv, ToolOut, CASE_SUBDIRS, DIR_GEOMETRY, DIR_MESH
 pub use files::dir_for_ext;
 pub use files::import_attachment;
 pub(crate) use solver::{qflux_script_source, validate_qflux_gui_code};
+pub(crate) use solver::recipe::ACTIONS as GUI_ACTIONS;
 
 use crate::adapters::{self, QStage};
 use crate::llm::ToolDef;
@@ -154,7 +155,7 @@ pub fn defs() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "run_geometry".into(),
-            description: "运行几何建模脚本（FreeCAD 用 .py/.fcmacro，SolidWorks 用宏，自定义工具按其参数模板）。脚本需先用 write_file 写入案例目录。脚本应一次完成建模、几何清理、流体域抽取，并用 FreeCAD 的 isValid()/checkGeometry 做简单闭合检查并打印结果；运行后必须导出非空的 STEP/BREP/IGES/STL 到 01_geometry，否则视为失败。".into(),
+            description: "运行几何建模脚本（FreeCAD 用 .py/.fcmacro，SolidWorks 用宏，自定义工具按其参数模板）。仅用于建模，不用于网格检查或探测 Python 环境。脚本需先写入 01_geometry。脚本应一次完成建模、几何清理、流体域抽取，并用 FreeCAD 的 isValid()/checkGeometry 做简单闭合检查并打印结果；运行后必须导出非空的 STEP/BREP/IGES/STL 到 01_geometry，否则视为失败。".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {"script": {"type": "string", "description": "脚本相对路径；留空则自动查找案例目录中的 .py/.fcmacro/.bas 文件"}}
@@ -177,7 +178,7 @@ pub fn defs() -> Vec<ToolDef> {
             description: "独立后台回读 QFX/CGNS/MSH，按期望清单核验区域、边界、单元数和尺寸。只运行随程序内嵌的验收脚本，不改当前 GUI、不保存输入工程。实时模式也可使用此独立验收；需预先配置匹配 qfxPyApi 的 qflux_check_exe。".into(),
             parameters: json!({"type":"object","properties":{
                 "input":{"type":"string","description":"要独立回读的 .qfx/.cgns/.msh 路径"},
-                "expected":{"type":"string","description":"期望区域/边界/尺寸 JSON 清单路径，参见技能 qflux-handoff.md"}
+                "expected":{"type":"string","description":"期望清单路径：顶层 units=m；regions 对象按实际区名索引，值含 nodes、cells、bbox_m=[[xmin,ymin,zmin],[xmax,ymax,zmax]]、boundaries={边界名:面数}。"}
             },"required":["input","expected"]}),
         },
         ToolDef {
@@ -298,7 +299,7 @@ pub fn defs() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "run_command".into(),
-            description: "执行外部命令（仅在专用工具不适用时使用，如检查许可证、调用其他前后处理工具）。实时模式禁止直接运行独立 QFLUX API，请用 qflux_execute。外部进程输出不表示当前 GUI 已更新。".into(),
+            description: "执行外部命令（专用工具不适用时，如检查网格的 Python 脚本）。受限模式先把脚本写到案例目录，再传 Python 解释器和脚本文件路径，不传 -c 或 -m。实时模式禁止直接运行独立 QFLUX API，请用 qflux_execute。外部进程输出不表示当前 GUI 已更新。".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -378,8 +379,33 @@ pub fn execute(name: &str, raw_args: &str, ctx: &mut ToolCtx) -> ToolOut {
     }
 }
 
+/// 只拦截明确位于当前案例网格目录内的非建模脚本。不能先把 CAD 标成运行中
+/// 再拒绝，否则误用一次 run_geometry 会清除先前已验证的 STEP 和下游状态。
+pub(crate) fn mesh_script_as_geometry(name: &str, raw_args: &str, wf: &crate::workflow::Workflow) -> bool {
+    if name != "run_geometry" || wf.case_dir.trim().is_empty() {
+        return false;
+    }
+    let Ok(args) = serde_json::from_str::<Value>(raw_args) else { return false; };
+    let Some(script) = args["script"].as_str() else { return false; };
+    let case = std::path::Path::new(&wf.case_dir);
+    let path = case.join(script.replace('\\', "/"));
+    if !path.extension().is_some_and(|s| s.eq_ignore_ascii_case("py")) {
+        return false;
+    }
+    let (Ok(mesh), Ok(file)) = (case.join(DIR_MESH).canonicalize(), path.canonicalize()) else {
+        return false;
+    };
+    file.starts_with(mesh)
+}
+
 /// 内部声明式阶段入口，不增加模型工具或异步执行路径。
 pub(crate) fn execute_configured(config: &crate::workflow_config::WorkflowConfig, name: &str, raw_args: &str, ctx: &mut ToolCtx) -> ToolOut {
+    if mesh_script_as_geometry(name, raw_args, ctx.wf) {
+        return ToolOut {
+            ok: false,
+            content: "未执行：02_mesh 的 Python 检查脚本不应交给 FreeCAD。用 run_command 调用已配置的 Python 和脚本文件；生成网格用 run_mesh。已保留原几何验收。".into(),
+        };
+    }
     let stage = match name {
         "run_geometry" => Some(Stage::Geometry),
         "run_mesh" => Some(Stage::Mesh),

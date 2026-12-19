@@ -71,9 +71,11 @@ def validate(report, expected):
         zone = next(zone for zone in zones.values() if zone["id"] == boundary["zone_id"])
         if boundary["name"] not in reference[zone["name"]]["boundaries"]:
             raise RuntimeError("边界归属错误：" + boundary["name"])
+    # qxZone.cellCount 是体单元总数，不包含拓扑信息。六面体和混合网格均不能称为四面体；
+    # 具体单元类型由原始 Gmsh 网格独立回读，不用 expected 的用户声明冒充实测。
     report["validation"] = {"passed": True, "units": "m", "zone_count": len(zones),
                              "boundary_count": len(actual_names),
-                             "tetrahedra": sum(zone["cells"] for zone in zones.values())}
+                             "cells": sum(zone["cells"] for zone in zones.values())}
 
 
 def main():

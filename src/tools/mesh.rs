@@ -57,10 +57,12 @@ pub(super) fn tool_run_mesh(args: &Value, ctx: &mut ToolCtx, outcome: &mut super
         }
         match check_artifact(ctx, &root, &output, "mesh", dimension, outcome) {
             Ok(report) => rep.content.push_str(&format!(
-                "\n网格独立回读：{} 维，节点={}，单元={}，最小 SICN={}，尺寸={}，命名={}",
+                "\n网格独立回读：{} 维，节点={}，单元={}，类型={}，最小 SICN={}，尺寸={}，命名={}",
                 report["dimension"],
                 report["nodes"],
                 report["cells"],
+                report.get("element_types").map(Value::to_string)
+                    .unwrap_or_else(|| "校验器未提供".into()),
                 report["min_sicn"],
                 report["bbox"],
                 report["physical_groups"]

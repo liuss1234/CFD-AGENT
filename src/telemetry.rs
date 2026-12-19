@@ -34,6 +34,12 @@ pub struct TurnTimer {
     /// LLM 往返轮数
     rounds: usize,
     tools: BTreeMap<String, ToolStat>,
+    /// 输入分开累计：命中缓存的 token 仍属于输入，但不能重复相加。
+    usage: crate::llm::Usage,
+    reported_rounds: usize,
+    failed_attempts: usize,
+    /// 仅统计白名单动作名，值为 [成功次数, 失败次数]，不保存模型传入的字段值。
+    gui_actions: BTreeMap<&'static str, [usize; 2]>,
 }
 
 impl TurnTimer {
@@ -48,6 +54,10 @@ impl TurnTimer {
             tool_calls: 0,
             rounds: 0,
             tools: BTreeMap::new(),
+            usage: Default::default(),
+            reported_rounds: 0,
+            failed_attempts: 0,
+            gui_actions: BTreeMap::new(),
         }
     }
 
@@ -57,6 +67,29 @@ impl TurnTimer {
         self.model_wait_ms += wait.as_millis() as u64;
         if let Some(offset) = first_token {
             self.model_gen_ms += wait.saturating_sub(offset).as_millis() as u64;
+        }
+    }
+
+    /// 仅累计这一轮响应的服务端用量；缺失时保留覆盖轮数，不能拿字符数估算。
+    pub fn usage(&mut self, u: &crate::llm::Usage) {
+        self.usage.input += u.input;
+        self.usage.output += u.output;
+        self.usage.cached += u.cached;
+        if u.input != 0 || u.output != 0 || u.cached != 0 {
+            self.reported_rounds += 1;
+        }
+    }
+
+    /// 只统计已返回结果的调用（含门禁拒绝）；没有执行的取消项不算试错。
+    pub fn outcome(&mut self, tool: &str, args: &str, ok: bool) {
+        self.failed_attempts += usize::from(!ok);
+        if tool != "qflux_execute" {
+            return;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(args) else { return };
+        let Some(action) = value["action"].as_str() else { return };
+        if let Some(&known) = crate::tools::GUI_ACTIONS.iter().find(|&&k| action == k) {
+            self.gui_actions.entry(known).or_default()[usize::from(!ok)] += 1;
         }
     }
 
@@ -136,6 +169,15 @@ impl TurnTimer {
             "tool_calls": self.tool_calls,
             "rounds": self.rounds,
             "tools": tools,
+            "failed_attempts": self.failed_attempts,
+            "gui_actions": self.gui_actions,
+            "tokens": {
+                "reported_rounds": self.reported_rounds,
+                "uncached_input": self.usage.input,
+                "cached_input": self.usage.cached,
+                "output": self.usage.output,
+                "total": self.usage.input + self.usage.cached + self.usage.output,
+            },
         });
         use std::io::Write;
         let mut file = std::fs::OpenOptions::new()
@@ -149,6 +191,29 @@ impl TurnTimer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn action_counts_do_not_leak_arguments_or_double_count_cache() {
+        let root = std::env::temp_dir().join(crate::run_store::unique_id());
+        let mut t = TurnTimer::new();
+        t.round();
+        t.usage(&crate::llm::Usage { input: 22, cached: 9, output: 4 });
+        t.round();
+        t.usage(&Default::default());
+        t.outcome("qflux_execute", r#"{"action":"inspect","purpose":"PRIVATE"}"#, true);
+        t.outcome("qflux_execute", r#"{"action":"inspect"}"#, false);
+        t.outcome("qflux_execute", r#"{"action":"PRIVATE"}"#, false);
+        t.outcome("run_command", r#"{"action":"inspect"}"#, true);
+        t.write(&root, 1, 128).unwrap();
+        let raw = std::fs::read_to_string(root.join("00_agent/timing.jsonl")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(v["tokens"]["total"], 35);
+        assert_eq!(v["tokens"]["reported_rounds"], 1);
+        assert_eq!(v["failed_attempts"], 2);
+        assert_eq!(v["gui_actions"]["inspect"], json!([1, 1]));
+        assert!(!raw.contains("PRIVATE"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     /// 账本应按轮追加，并只包含分段耗时与计数，不泄露案例绝对路径。
     #[test]

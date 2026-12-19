@@ -298,7 +298,25 @@ fn requests_solve(text: &str) -> bool {
         "icmdimportmesh", "icmdopencase", "icmdsavecase", "icmdimportcasejson",
         "icmdexportcasejson", "icmdopendata", "icmdexportfile", "icmdsetboundarycondition",
     ].iter().any(|m| text.contains(m));
-    !prepare_or_read && (text.contains("qfxpyapi") || text.contains("tf-qflux"))
+    // 安装目录的字面量不是求解器。只排除已知的目录片段；独立程序名、
+    // API、显式启动命令以及混合脚本仍执行上面的准入检查。
+    let host_token = text.match_indices("tf-qflux").any(|(i, token)| {
+        let left = &text[..i];
+        let right = &text[i + token.len()..];
+        // 仅将普通路径赋值视为数据；调用表达式中的同名程序仍按求解入口处理。
+        let prefix = left.rsplit('\n').next().unwrap_or("");
+        let assignment = prefix.split_once('=').is_some_and(|(var, val)| {
+            let literal = val.trim_start().strip_prefix('r').unwrap_or(val.trim_start());
+            !var.trim().is_empty()
+                && var.trim().bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && literal.starts_with(['\'', '"'])
+                && !literal[1..].contains(['\'', '"'])
+        });
+        let in_install_path = assignment && left.ends_with(['/', '\\'])
+            && right.starts_with(['/', '\\', '\'', '"']);
+        !in_install_path
+    });
+    !prepare_or_read && (text.contains("qfxpyapi") || host_token)
 }
 
 fn script_mentions_solver(path: &Path) -> bool {

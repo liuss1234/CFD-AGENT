@@ -153,6 +153,7 @@ impl Agent {
             };
 
             // 累计用量并通报界面（服务端不返回 usage 时保持原值）
+            timer.usage(&out.usage);
             self.usage_in += out.usage.input;
             self.usage_out += out.usage.output;
             self.usage_cached += out.usage.cached;
@@ -236,6 +237,7 @@ impl Agent {
                         summary: "同阶段重复失败，已冻结".into(),
                     });
                     self.history.push(Msg::tool(call, content));
+                    timer.outcome(&call.name, &call.arguments, false);
                     last_tool_ok = Some(false);
                     // 宿主管理操作被冻结后仍收紧本批：模型若改走后台 python 会绕过 GUI 约束。
                     // 普通工具只跳过自身，剩余调用继续，避免一个工具失败就作废整批计划。
@@ -273,6 +275,7 @@ impl Agent {
                                 summary: error.clone(),
                             });
                             self.history.push(Msg::tool(call, error));
+                            timer.outcome(&call.name, &call.arguments, false);
                             last_tool_ok = Some(false);
                         }
                     }
@@ -307,6 +310,7 @@ impl Agent {
                         "未执行：当前尚未进入求解计算，不能调用宿主工具 {}。几何建模、网格划分阶段不拉起 QFLUX 宿主；请先完成网格并通过产物校验。若要续算或打开已有工程，把 .qfx 放入当前案例的 03_project/（或在设置中把案例目录切换为该工程所在的案例目录）后重试，不需要预先拉起 GUI。",
                         call.name
                     );
+                    timer.outcome(&call.name, &call.arguments, false);
                     last_tool_ok = Some(false);
                     let _ = self.ev.send(AgentEv::ToolEnd {
                         name: call.name.clone(),
@@ -342,9 +346,16 @@ impl Agent {
                     host_gate_noted = true;
                 }
 
-                let persist_error = crate::reuse::start(&self.wf, &call.name, &exec_args).err();
+                // 网格检查脚本误投到 CAD 时，在阶段推进、启动记录与验收失效之前拒绝。
+                let wrong_route = tools::mesh_script_as_geometry(&call.name, &exec_args, &self.wf);
+                let persist_error = if wrong_route {
+                    None
+                } else {
+                    crate::reuse::start(&self.wf, &call.name, &exec_args).err()
+                };
                 let before_flags = crate::reuse::flags(&self.wf);
                 let verify_tool = match call.name.as_str() {
+                    _ if wrong_route => "rejected",
                     "qflux_run" => match serde_json::from_str::<serde_json::Value>(&exec_args)
                         .ok()
                         .and_then(|v| v["stage"].as_str().and_then(crate::adapters::QStage::parse))
@@ -362,7 +373,7 @@ impl Agent {
                 if crate::progress::post_tool(&call.name, &exec_args) {
                     crate::progress::enter(&mut self.wf);
                     let _ = self.ev.send(AgentEv::Stage(self.wf.stage.label().into()));
-                } else if crate::workflow_config::advance_tool(&mut self.wf, &call.name, &exec_args)
+                } else if !wrong_route && crate::workflow_config::advance_tool(&mut self.wf, &call.name, &exec_args)
                 {
                     // 现在在用哪个软件（几何/网格/求解）就把阶段条切到对应环节
                     let _ = self.ev.send(AgentEv::Stage(self.wf.stage.label().into()));
@@ -629,6 +640,7 @@ impl Agent {
                 });
                 // 工具执行耗时（含宿主等待），并拆分出宿主部分
                 timer.tool(&call.name, tool_started.elapsed());
+                timer.outcome(&call.name, &exec_args, result.ok);
                 timer.host(std::time::Duration::from_millis(host_ms));
                 // 统一做控制字符清洗与 8 KB 上限，避免超长结果污染上下文
                 let result = tools::ToolOut {

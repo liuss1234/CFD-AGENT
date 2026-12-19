@@ -458,3 +458,16 @@ fn offline_setup_is_not_solve_but_launch_still_requires_precheck() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// 圆管实测：读取安装目录的网格依赖时不应要求已有求解设置。
+#[test]
+fn mesh_dependency_probe_is_not_a_solver_submission() {
+    let probe = r#"root = r"C:\Program Files\TenFong\TF-QFLUX"
+print(glob.glob(root + "/*cgns*"))"#.to_ascii_lowercase();
+    assert!(!requests_solve(&probe));
+    assert!(!requests_solve("directory = 'c:/apps/tf-qflux/core'"));
+    assert!(requests_solve("launch(\"c:/apps/tf-qflux\")"));
+    for cmd in ["tf-qflux", "tf-qflux.exe", "qcore", "qsolver", "qxcmd.icmdstartsolver(true, 1)", "import qfxpyapi"] {
+        assert!(requests_solve(&format!("{probe}\n{cmd}")), "{cmd}");
+    }
+}

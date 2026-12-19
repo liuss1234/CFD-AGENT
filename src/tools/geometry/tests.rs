@@ -113,3 +113,25 @@ fn run_geometry_rejects_stale_step() {
     assert!(out.content.contains("本次未生成"), "实际：{}", out.content);
     assert!(!ctx.wf.geometry_done);
 }
+
+#[test]
+fn mesh_probe_is_not_a_new_geometry_run() {
+    let root = std::env::temp_dir().join(crate::run_store::unique_id());
+    let mesh = root.join("02_mesh");
+    std::fs::create_dir_all(&mesh).unwrap();
+    std::fs::write(mesh.join("inspect.py"), "print(0)").unwrap();
+    let (mut cfg, mut wf, cancel) = crate::tools::context::ctx_setup();
+    wf.reset(root.display().to_string());
+    wf.geometry_done = true;
+    wf.mesh_done = true;
+    wf.stage = Stage::Mesh;
+    let mut emit = |_: ToolEv| {};
+    let mut ctx = ToolCtx { cfg:&mut cfg, wf:&mut wf, cancel:&cancel, emit:&mut emit };
+    let args = r#"{"script":"02_mesh/inspect.py"}"#;
+    let out = execute("run_geometry", args, &mut ctx);
+    assert!(!out.ok && out.content.contains("run_command"));
+    assert_eq!(ctx.wf.stage, Stage::Mesh);
+    assert!(ctx.wf.geometry_done && ctx.wf.mesh_done);
+    assert!(!crate::tools::mesh_script_as_geometry("run_mesh", args, ctx.wf));
+    std::fs::remove_dir_all(root).unwrap();
+}

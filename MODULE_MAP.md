@@ -1,6 +1,6 @@
 # qflux-agent 模块依赖与调用关系清单
 
-> 版本基准：v0.1.64（HEAD 实测，`wc -l` 过滤空行）　｜　统计口径：`src/**/*.rs`，行数为非空行
+> 版本基准：v0.1.65（HEAD 实测，`wc -l` 过滤空行）　｜　统计口径：`src/**/*.rs`，行数为非空行
 > 生成方式：扫描全部 `mod` 声明与 `use crate::` 依赖，并抽取关键函数调用点核对
 
 ---
@@ -10,7 +10,7 @@
 | 指标 | 数值 |
 |---|---|
 | Rust 源文件 | 105 个（含测试文件） |
-| 非空代码行 | 48,618 |
+| 非空代码行 | 48,771 |
 | 顶层模块 | 41 个（main.rs 声明） |
 | 对外工具 | 27 个（`tools::defs()`；`qflux_job`、`qflux_execute` 各 7 个固定动作） |
 | 界面视图 | 4 个（Chat / History / Results / Settings） |
@@ -79,7 +79,7 @@
 | 文件 | 非空行 | 职责 |
 |---|---:|---|
 | `agent.rs` | 447 | Agent 线程外壳：命令/事件通道、`run` 循环、字段定义、`spawn` 接线 |
-| `agent/turn.rs` | 876 | `turn` 主循环：LLM 调用编排、工具调度、历史裁剪、失败熔断 |
+| `agent/turn.rs` | 888 | `turn` 主循环：LLM 调用编排、工具调度、历史裁剪、失败熔断 |
 | `agent/host.rs` | 1,036 | QFLUX 宿主预检、窗口绑定、重连、进程存活探测 |
 | `agent/context.rs` | 379 | 消息组装：附件导入、PDF 预览、上下文摘要 |
 | `agent/tools_ui.rs` | 271 | 工具卡片摘要与默认目的（含 `read_pdf`） |
@@ -89,17 +89,17 @@
 | `llm/openai.rs` | 441 | OpenAI 兼容协议（SSE 流式、工具调用、用量归一化） |
 | `llm/ollama.rs` | 150 | Ollama 协议适配 |
 | `llm/transport.rs` | 128 | HTTP 传输与取消令牌 |
-| `prompt.rs` | 256 | 系统提示词三段拼装：`stable`（稳定前缀）/ `context`（动态上下文）/ `build` |
+| `prompt.rs` | 257 | 系统提示词三段拼装：`stable`（稳定前缀）/ `context`（动态上下文）/ `build` |
 
 ### 3.3 工具与工作流
 
 | 文件 | 非空行 | 职责 |
 |---|---:|---|
-| `tools/mod.rs` | 521 | 工具注册表 `defs()`、`execute` / `execute_configured` 入口、`dispatch` 路由、结果持久化包装 |
-| `tools/commands.rs` | 548 | `run_command`、程序白名单、超时、策略拒绝判定 |
+| `tools/mod.rs` | 546 | 工具注册表 `defs()`、`execute` / `execute_configured` 入口、`dispatch` 路由、结果持久化包装 |
+| `tools/commands.rs` | 566 | `run_command`、程序白名单、超时、策略拒绝判定 |
 | `tools/files.rs` | 615 | `write_file` / `write_files` / `read_file` / `list_files` |
 | `tools/geometry.rs` | 152 | `run_geometry`（FreeCAD 驱动） |
-| `tools/mesh.rs` | 79 | `run_mesh`（Gmsh 驱动） |
+| `tools/mesh.rs` | 81 | `run_mesh`（Gmsh 驱动） |
 | `tools/solver.rs` | 665 | `qflux_validate` / `qflux_run` / `qflux_verify` |
 | `tools/solver/recipe.rs` | 240 | GUI 固定动作参数、工程和末场绑定；内嵌 `tools/solver/gui_actions.py`（Python 不计入 Rust 行数） |
 | `tools/solver/validation.rs` | 691 | 求解前置与收敛判据 |
@@ -134,7 +134,7 @@
 | `case_history.rs` | 317 | 历史案例浏览与删除 |
 | `reuse.rs` | 506 | 案例复用与时间前缀 |
 | `validation.rs` | 263 | SHA256、文件戳 `Stamp`、快照比对（判断产物是否变化） |
-| `telemetry.rs` | 171 | Token 用量、耗时统计 |
+| `telemetry.rs` | 233 | 每轮用量、耗时、固定动作与失败计数 |
 | `media.rs` | 178 | 应用图标、图片加载 |
 | `atomic_file.rs` | 49 | 原子写：同目录临时文件 + 替换；不保留 `.bak`（状态备份由运行目录自行管理） |
 | `diagnostics.rs` | 174 | 运行环境诊断汇总（工具探测、路径与版本） |
