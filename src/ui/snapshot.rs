@@ -59,26 +59,7 @@ fn visual_snapshots() {
                         });
                 },
             );
-            for (id, delta) in &frame.textures_delta.set {
-                let patch = match &delta.image {
-                    ImageData::Color(image) => (**image).clone(),
-                    ImageData::Font(font) => egui::ColorImage {
-                        size: font.size,
-                        pixels: font.srgba_pixels(None).collect(),
-                    },
-                };
-                if let Some([left, top]) = delta.pos {
-                    let target: &mut egui::ColorImage = textures.get_mut(id).unwrap();
-                    for y in 0..patch.size[1] {
-                        for x in 0..patch.size[0] {
-                            target.pixels[(top + y) * target.size[0] + left + x] =
-                                patch.pixels[y * patch.size[0] + x];
-                        }
-                    }
-                } else {
-                    textures.insert(*id, patch);
-                }
-            }
+            update_textures(&mut textures, &frame);
             output = Some(frame);
         }
         let output = output.unwrap();
@@ -137,26 +118,7 @@ fn toolbar_previews(directory: &std::path::Path) {
                         });
                 },
             );
-            for (id, delta) in &frame.textures_delta.set {
-                let patch = match &delta.image {
-                    ImageData::Color(image) => (**image).clone(),
-                    ImageData::Font(font) => egui::ColorImage {
-                        size: font.size,
-                        pixels: font.srgba_pixels(None).collect(),
-                    },
-                };
-                if let Some([left, top]) = delta.pos {
-                    let target: &mut egui::ColorImage = textures.get_mut(id).unwrap();
-                    for y in 0..patch.size[1] {
-                        for x in 0..patch.size[0] {
-                            target.pixels[(top + y) * target.size[0] + left + x] =
-                                patch.pixels[y * patch.size[0] + x];
-                        }
-                    }
-                } else {
-                    textures.insert(*id, patch);
-                }
-            }
+            update_textures(&mut textures, &frame);
             output = Some(frame);
         }
         save_frame(
@@ -170,6 +132,32 @@ fn toolbar_previews(directory: &std::path::Path) {
     }
 }
 
+fn update_textures(
+    textures: &mut HashMap<egui::TextureId, egui::ColorImage>,
+    frame: &egui::FullOutput,
+) {
+    for (id, delta) in &frame.textures_delta.set {
+        let patch = match &delta.image {
+            ImageData::Color(image) => (**image).clone(),
+            ImageData::Font(font) => egui::ColorImage {
+                size: font.size,
+                pixels: font.srgba_pixels(None).collect(),
+            },
+        };
+        if let Some([left, top]) = delta.pos {
+            let target: &mut egui::ColorImage = textures.get_mut(id).unwrap();
+            for y in 0..patch.size[1] {
+                for x in 0..patch.size[0] {
+                    target.pixels[(top + y) * target.size[0] + left + x] =
+                        patch.pixels[y * patch.size[0] + x];
+                }
+            }
+        } else {
+            textures.insert(*id, patch);
+        }
+    }
+}
+
 pub(super) fn save_frame(
     context: &egui::Context,
     output: egui::FullOutput,
@@ -179,12 +167,19 @@ pub(super) fn save_frame(
     path: &std::path::Path,
 ) {
     let [width, height] = size;
-    let meshes = context.tessellate(output.shapes, output.pixels_per_point);
+    let scale = output.pixels_per_point;
+    let meshes = context.tessellate(output.shapes, scale);
     let mut pixels = vec![[background.r(), background.g(), background.b(), 255]; width * height];
     for clipped in meshes {
-        let Primitive::Mesh(mesh) = clipped.primitive else {
+        let Primitive::Mesh(mut mesh) = clipped.primitive else {
             continue;
         };
+        // egui 顶点和裁剪框以逻辑点计，纹理 UV 和输出像素不在同一坐标系。
+        let clip =
+            egui::Rect::from_min_max(clipped.clip_rect.min * scale, clipped.clip_rect.max * scale);
+        for vertex in &mut mesh.vertices {
+            vertex.pos = vertex.pos * scale;
+        }
         let texture = textures.get(&mesh.texture_id).unwrap();
         for triangle in mesh.indices.chunks_exact(3) {
             let vertices = [
@@ -203,7 +198,7 @@ pub(super) fn save_frame(
                 .iter()
                 .map(|v| v.pos)
                 .fold(egui::pos2(f32::INFINITY, f32::INFINITY), |a, p| a.min(p))
-                .max(clipped.clip_rect.min)
+                .max(clip.min)
                 .max(egui::Pos2::ZERO);
             let maximum = vertices
                 .iter()
@@ -211,7 +206,7 @@ pub(super) fn save_frame(
                 .fold(egui::pos2(f32::NEG_INFINITY, f32::NEG_INFINITY), |a, p| {
                     a.max(p)
                 })
-                .min(clipped.clip_rect.max)
+                .min(clip.max)
                 .min(egui::pos2(width as f32, height as f32));
             for y in minimum.y.floor() as usize..maximum.y.ceil() as usize {
                 for x in minimum.x.floor() as usize..maximum.x.ceil() as usize {
@@ -286,4 +281,183 @@ fn sample(texture: &egui::ColorImage, uv: egui::Vec2) -> [f32; 4] {
             .sum();
     }
     color
+}
+
+/// 真实窗口的内容边框、上方导航和滚动区一起参与布局；缩放后采用逻辑点检查。
+/// 设置 QFLUX_CARD_DIR 时额外输出实际像素尺寸的深色预览。
+#[test]
+fn card_gutters_and_long_tool_purpose_survive_resize() {
+    let dir = std::env::var_os("QFLUX_CARD_DIR").map(PathBuf::from);
+    if let Some(dir) = &dir {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let (mut app, _cmd, _ev) = super::tests::fixture();
+    let ctx = super::tests::context();
+    app.pal = Palette::DARK;
+    apply_style(&ctx, app.pal);
+    if dir.is_some() {
+        app.logo = crate::media::logo_texture(&ctx);
+    }
+    app.cfg.theme = crate::config::Theme::Dark;
+    app.cfg.llm.model = "deepseek-v4-flash-261017".into();
+    app.cfg.geometry.exe = r"D:\Program Files\FreeCAD 1.1\bin\FreeCADCmd.exe".into();
+    app.cfg.mesh.exe = r"D:\Program Files\FreeCAD 1.1\bin\gmsh.exe".into();
+    app.cfg.qflux.root = r"C:\Program Files\TenFong\TenFong\TF-QFLUX".into();
+    app.cfg.workspace = r"D:\QFluxAICases".into();
+    app.draft = app.cfg.clone();
+    app.model_options.push("sample".into());
+    app.busy = true;
+    app.stage = "求解计算".into();
+    app.usage = (6_599_020, 115_700, 0, 0);
+    let purpose = "读取配方 R3、R4：速度入口与压力出口的设置方式、材料与求解设置的正确写法，核对边界名称和单位。";
+    app.plan.push(crate::agent::PlanStep {
+        title: purpose.repeat(2),
+        status: PlanStatus::Active,
+    });
+    app.bubbles.push(Bubble::User {
+        text: "核对工程设置。".into(),
+        files: vec![],
+    });
+    app.tool_groups_open.push(1);
+    for (status, desc) in [
+        (ToolStatus::Ok, "读取脚本说明书，检查案例目录。"),
+        (ToolStatus::Running, purpose),
+    ] {
+        app.bubbles.push(Bubble::Tool(ToolCard {
+            name: "run_command".into(),
+            purpose: desc.into(),
+            detail: "python".into(),
+            logs: vec!["日志".into()],
+            status,
+            summary: String::new(),
+            expanded: false,
+        }));
+    }
+
+    let mut textures = HashMap::new();
+    // 440 px / 125% = 352 逻辑点，不能只测配置里的默认窗口宽度。
+    for (width, scale) in [
+        (560., 1.),
+        (440., 1.),
+        (352., 1.25),
+        (460., 1.25),
+        (320., 1.5),
+    ] {
+        for (name, view) in [("chat", View::Chat), ("settings", View::Settings)] {
+            app.view = view;
+            let height = if view == View::Settings {
+                1450.
+            } else if width < 400. {
+                480.
+            } else {
+                780.
+            };
+            let size = Vec2::new(width, height);
+            for pass in 0..3 {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(scale);
+                let output = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default()
+                        .frame(
+                            egui::Frame::NONE
+                                .fill(app.pal.bg)
+                                .stroke(Stroke::new(1.0_f32, app.pal.stroke)),
+                        )
+                        .show(ctx, |ui| {
+                            app.title_bar(ui, ctx);
+                            if view == View::Chat {
+                                app.stage_bar(ui);
+                            }
+                            ui.allocate_exact_size(
+                                Vec2::new(ui.available_width(), 1.),
+                                egui::Sense::hover(),
+                            );
+                            if view == View::Settings {
+                                egui::Frame::NONE
+                                    .inner_margin(Margin::symmetric(12, 6))
+                                    .show(ui, |ui| app.settings_ui(ui, ctx));
+                            } else {
+                                app.chat_panel(ui, ctx);
+                            }
+                            assert!(
+                                ui.min_rect().right() <= width + 0.5,
+                                "{name} {width}pt @ {scale}: {:?}",
+                                ui.min_rect()
+                            );
+                        });
+                });
+                if dir.is_some() {
+                    update_textures(&mut textures, &output);
+                }
+                if pass == 2 {
+                    let mut cards = 0;
+                    let mut purpose_visible = false;
+                    for shape in &output.shapes {
+                        check_card_rect(&shape.shape, width, app.pal.card, &mut cards);
+                        if let egui::Shape::Text(text) = &shape.shape {
+                            if text.galley.job.text.ends_with(purpose)
+                                && text.galley.job.text.starts_with("目的：")
+                            {
+                                let rect = text.galley.rect.translate(text.pos.to_vec2());
+                                assert!(
+                                    !text.galley.elided && rect.right() <= width - 20.,
+                                    "{width}pt: {rect:?}"
+                                );
+                                purpose_visible = true;
+                            }
+                        }
+                    }
+                    assert!(cards >= 2, "{name} {width}pt: 未绘制卡片");
+                    assert!(
+                        view != View::Chat || purpose_visible,
+                        "没有绘制完整工具目的"
+                    );
+                    if let Some(dir) = &dir {
+                        let size = [
+                            (width * scale).round() as usize,
+                            (height * scale).round() as usize,
+                        ];
+                        save_frame(
+                            &ctx,
+                            output,
+                            &textures,
+                            size,
+                            app.pal.bg,
+                            &dir.join(format!("{name}-{width}.png")),
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 卡片的外框需同时看得见两侧，不能仅通过裁剪超宽绘制来满足断言。
+fn check_card_rect(shape: &egui::Shape, width: f32, card: Color32, count: &mut usize) {
+    match shape {
+        egui::Shape::Vec(items) => {
+            for item in items {
+                check_card_rect(item, width, card, count);
+            }
+        }
+        egui::Shape::Rect(r)
+            if r.fill == card && r.rect.width() > width * 0.75 && r.rect.left() < 17. =>
+        {
+            let left = r.rect.left();
+            let right = width - r.rect.right();
+            assert!(
+                left >= 11.5 && (left - right).abs() < 1.5,
+                "卡片左右边距不等：{left} / {right}，窗口宽 {width}"
+            );
+            *count += 1;
+        }
+        _ => {}
+    }
 }

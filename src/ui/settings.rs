@@ -103,9 +103,10 @@ impl App {
             .drag_to_scroll(false)
             .max_height(height)
             .auto_shrink([false, false])
-            .show(ui, |ui| {
-                // 固定为当前视口宽度，避免窗口拖拽后沿用旧的内容宽度。
-                ui.set_width(ui.available_width());
+            .show_viewport(ui, |ui, viewport| {
+                // 每帧从同一个滚动视口取宽，所有组共享外侧留白；缩放和滚动不沿用旧尺寸。
+                let card_width = viewport.width();
+                ui.set_width(card_width);
                 if let Some(error) = self.draft.load_error.as_deref() {
                     egui::Frame::default()
                         .fill(pal.err.gamma_multiply(0.10))
@@ -129,7 +130,7 @@ impl App {
                 let c_work = pal.accent;
                 let c_ext = pal.cat_solve;
 
-                card_group(ui, pal, "界面风格", c_theme, GroupIcon::Theme, |ui| {
+                card_group(ui, card_width, pal, "界面风格", c_theme, GroupIcon::Theme, |ui| {
                     ui.horizontal(|ui| {
                         let dark = ui.radio_value(
                             &mut self.draft.theme,
@@ -158,7 +159,7 @@ impl App {
                     });
                 });
 
-                card_group(ui, pal, "AI 引擎", c_ai, GroupIcon::Engine, |ui| {
+                card_group(ui, card_width, pal, "AI 引擎", c_ai, GroupIcon::Engine, |ui| {
                     ui.horizontal(|ui| {
                             let provider_openai = ui.radio_value(
                                 &mut self.draft.llm.provider,
@@ -211,57 +212,61 @@ impl App {
                                             RichText::new("API Key").size(10.0).color(pal.muted),
                                         ),
                                     );
-                                    let w = (ui.available_width() - 82.0).max(72.0);
-                                    let key_resp = ui.add(
-                                        TextEdit::singleline(&mut self.draft.llm.api_key)
-                                            .password(!self.key_visible)
-                                            .hint_text(
-                                                RichText::new("请输入自己的 API Key").color(hint_color(pal)),
+                                    // 右侧先放实际按钮；输入框使用余宽，包含控件边距和 DPI 舍入。
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let clear_resp = ui
+                                            .add_enabled(!self.draft.llm.api_key.is_empty(), egui::Button::new("清空").small())
+                                            .on_hover_text("清空后点击保存，移除此接口在本机保存的 Key");
+                                        crate::harness::on(
+                                            "h:settings.ai.clear_key",
+                                            crate::harness::Role::Button,
+                                            &clear_resp,
+                                            "清空",
+                                        );
+                                        if clear_resp.clicked() {
+                                            self.draft.llm.api_key.clear();
+                                            self.key_visible = false;
+                                            self.connection_result = None;
+                                        }
+                                        let visible_label = if self.key_visible { "隐藏" } else { "显示" };
+                                        let visible_resp = ui.add(
+                                            egui::Button::new(
+                                                RichText::new(visible_label)
+                                                    .size(9.0)
+                                                    .color(pal.muted),
                                             )
-                                            .font(egui::TextStyle::Monospace)
-                                            .desired_width(w),
-                                    );
-                                    let key_value = self.draft.llm.api_key.clone();
-                                    crate::harness::on_val(
-                                        "h:settings.ai.api_key",
-                                        crate::harness::Role::Input,
-                                        &key_resp,
-                                        "API Key",
-                                        &key_value,
-                                    );
-                                    let visible_label = if self.key_visible { "隐藏" } else { "显示" };
-                                    let visible_resp = ui.add(
-                                        egui::Button::new(
-                                            RichText::new(visible_label)
-                                                .size(9.0)
-                                                .color(pal.muted),
-                                        )
-                                        .fill(Color32::TRANSPARENT)
-                                        .stroke(Stroke::NONE),
-                                    );
-                                    crate::harness::on(
-                                        "h:settings.ai.toggle_key_visible",
-                                        crate::harness::Role::Button,
-                                        &visible_resp,
-                                        visible_label,
-                                    );
-                                    if visible_resp.clicked() {
-                                        self.key_visible = !self.key_visible;
-                                    }
-                                    let clear_resp = ui
-                                        .add_enabled(!self.draft.llm.api_key.is_empty(), egui::Button::new("清空").small())
-                                        .on_hover_text("清空后点击保存，移除此接口在本机保存的 Key");
-                                    crate::harness::on(
-                                        "h:settings.ai.clear_key",
-                                        crate::harness::Role::Button,
-                                        &clear_resp,
-                                        "清空",
-                                    );
-                                    if clear_resp.clicked() {
-                                        self.draft.llm.api_key.clear();
-                                        self.key_visible = false;
-                                        self.connection_result = None;
-                                    }
+                                            .fill(Color32::TRANSPARENT)
+                                            .stroke(Stroke::NONE),
+                                        );
+                                        crate::harness::on(
+                                            "h:settings.ai.toggle_key_visible",
+                                            crate::harness::Role::Button,
+                                            &visible_resp,
+                                            visible_label,
+                                        );
+                                        if visible_resp.clicked() {
+                                            self.key_visible = !self.key_visible;
+                                        }
+                                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                            let key_resp = ui.add(
+                                                TextEdit::singleline(&mut self.draft.llm.api_key)
+                                                    .password(!self.key_visible)
+                                                    .hint_text(
+                                                        RichText::new("请输入自己的 API Key").color(hint_color(pal)),
+                                                    )
+                                                    .font(egui::TextStyle::Monospace)
+                                                    .desired_width(f32::INFINITY),
+                                            );
+                                            let key_value = self.draft.llm.api_key.clone();
+                                            crate::harness::on_val(
+                                                "h:settings.ai.api_key",
+                                                crate::harness::Role::Input,
+                                                &key_resp,
+                                                "API Key",
+                                                &key_value,
+                                            );
+                                        });
+                                    });
                                 });
                                 ui.label(RichText::new(if self.draft.llm.api_key.is_empty() {
                                     "未配置 Key，请填写你自己的凭证。"
@@ -279,71 +284,51 @@ impl App {
                                             RichText::new("当前模型").size(10.0).color(pal.muted),
                                         ),
                                     );
-                                    // 预留右侧按钮与状态文字宽度，剩余给模型名（超长截断）
-                                    let model_w = (ui.available_width() - 196.0).max(60.0);
-                                    let model_text = if self.draft.llm.model.trim().is_empty() {
-                                        "（未选择）".to_string()
-                                    } else {
-                                        self.draft.llm.model.trim().to_string()
-                                    };
-                                    ui.add_sized(
-                                        [model_w, 20.0],
-                                        egui::Label::new(
-                                            RichText::new(model_text)
-                                                .size(9.5)
-                                                .color(if self.draft.llm.model.trim().is_empty() {
-                                                    pal.muted
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let busy = self.models_rx.is_some();
+                                        let enabled = !busy && !self.draft.llm.api_key.trim().is_empty();
+                                        let fetch_resp = ui
+                                            .add_enabled(
+                                                enabled,
+                                                egui::Button::new(if busy {
+                                                    "获取中…"
                                                 } else {
-                                                    pal.text
+                                                    "获取模型列表"
                                                 })
-                                                .monospace(),
-                                        )
-                                        .truncate(),
-                                    );
-                                    let busy = self.models_rx.is_some();
-                                    let enabled = !busy && !self.draft.llm.api_key.trim().is_empty();
-                                    let fetch_resp = ui
-                                        .add_enabled(
-                                            enabled,
-                                            egui::Button::new(if busy {
-                                                "获取中…"
+                                                .small(),
+                                            )
+                                            .on_hover_text(
+                                                "调用接口 GET /models 读取可用模型，结果填充到对话页模型下拉",
+                                            );
+                                        crate::harness::on(
+                                            "h:settings.ai.fetch_models",
+                                            crate::harness::Role::Button,
+                                            &fetch_resp,
+                                            "获取模型列表",
+                                        );
+                                        if fetch_resp.clicked() {
+                                            fetch_models = true;
+                                        }
+                                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                            let model_text = if self.draft.llm.model.trim().is_empty() {
+                                                "（未选择）".to_string()
                                             } else {
-                                                "获取模型列表"
-                                            })
-                                            .small(),
-                                        )
-                                        .on_hover_text(
-                                            "调用接口 GET /models 读取可用模型，结果填充到对话页模型下拉",
-                                        );
-                                    crate::harness::on(
-                                        "h:settings.ai.fetch_models",
-                                        crate::harness::Role::Button,
-                                        &fetch_resp,
-                                        "获取模型列表",
-                                    );
-                                    if fetch_resp.clicked() {
-                                        fetch_models = true;
-                                    }
-                                    if !self.model_options.is_empty() {
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "已获取 {} 个模型",
-                                                self.model_options.len()
-                                            ))
-                                            .size(9.0)
-                                            .color(pal.muted),
-                                        );
-                                    }
+                                                self.draft.llm.model.trim().to_string()
+                                            };
+                                            ui.add(egui::Label::new(
+                                                RichText::new(model_text).size(9.5).monospace().color(pal.text),
+                                            ).wrap());
+                                        });
+                                    });
                                 });
                                 ui.horizontal(|ui| {
-                                    ui.add_space(88.0);
-                                    ui.label(
-                                        RichText::new(
-                                            "模型在对话页底部下拉中切换，选择后立即生效并保存；此处仅显示当前值。",
-                                        )
-                                        .size(9.0)
-                                        .color(pal.muted),
-                                    );
+                                    ui.add_space(82.0);
+                                    let hint = if self.model_options.is_empty() {
+                                        "在对话页底部切换模型，选择后自动保存。".to_owned()
+                                    } else {
+                                        format!("已获取 {} 个模型，可在对话页底部切换。", self.model_options.len())
+                                    };
+                                    ui.add(egui::Label::new(RichText::new(hint).size(9.0).color(pal.muted)).wrap());
                                 });
                             }
                             Provider::Ollama => {
@@ -371,7 +356,7 @@ impl App {
                             }
                         }
                         // 用「严谨 / 平衡 / 灵活」替代温度数值，避免滚动误改与术语困惑
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.add_sized(
                                 [82.0, 20.0],
                                 egui::Label::new(
@@ -460,7 +445,7 @@ impl App {
                 });
 
                 // 建模与网格：路径自动关联，识别成功时只读展示，避免用户手填
-                card_group(ui, pal, "建模与网格", c_geo, GroupIcon::Geometry, |ui| {
+                card_group(ui, card_width, pal, "建模与网格", c_geo, GroupIcon::Geometry, |ui| {
                     let geo_ok = crate::adapters::detect_exe(
                         &self.draft.geometry.exe,
                         crate::adapters::GEOMETRY_EXE_NAMES,
@@ -477,7 +462,7 @@ impl App {
                     if auto_path_row(ui, "Gmsh", &self.draft.mesh.exe, mesh_ok, pal) {
                         self.start_pick(ctx, picker::Target::MeshExe);
                     }
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         let geo_vis = ui.checkbox(&mut self.draft.geometry.visualize, "显示建模窗口");
                         crate::harness::on_val(
                             "h:settings.mesh.show_geometry_window",
@@ -573,7 +558,7 @@ impl App {
                     );
                 });
 
-                card_group(ui, pal, "QFLUX", c_qflux, GroupIcon::Qflux, |ui| {
+                card_group(ui, card_width, pal, "QFLUX", c_qflux, GroupIcon::Qflux, |ui| {
                     let root_ok =
                         crate::adapters::detect_qflux(&self.draft.qflux.root).any();
                     if auto_path_row(ui, "安装目录", &self.draft.qflux.root, root_ok, pal) {
@@ -609,7 +594,7 @@ impl App {
                         }
                         // 运行时探测：pyQFlux → 安装目录 Python → 内置 runtime → PATH，
                         // 版本必须与安装目录 python3X.dll 一致，exe 与参数模板成对写入。
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             let probe_runtime = chrome_button_ex(
                                 ui,
                                 "自动探测运行时",
@@ -760,7 +745,7 @@ impl App {
                                 &format!("{}", self.draft.command_timeout_mins),
                             );
                         });
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.label(
                                 RichText::new("求解/实时脚本超时（分钟，0=不限，默认120）")
                                     .size(10.0)
@@ -798,7 +783,7 @@ impl App {
                     );
                 });
 
-                card_group(ui, pal, "工作目录", c_work, GroupIcon::Folder, |ui| {
+                card_group(ui, card_width, pal, "工作目录", c_work, GroupIcon::Folder, |ui| {
                     if auto_path_row(
                         ui,
                         "案例根目录",
@@ -810,7 +795,7 @@ impl App {
                     }
                 });
 
-                card_group(ui, pal, "环境诊断", c_work, GroupIcon::Folder, |ui| {
+                card_group(ui, card_width, pal, "环境诊断", c_work, GroupIcon::Folder, |ui| {
                     ui.label(RichText::new("检查已保存配置。仅运行版本和依赖探测，不启动 QFLUX 或提交计算。").size(10.0).color(pal.muted));
                     let check=ui.add_enabled(self.diagnostic_rx.is_none() && !self.busy,
                         egui::Button::new(if self.diagnostic_rx.is_some() {"检查中…"} else {"运行本机检查"}));
@@ -834,7 +819,7 @@ impl App {
                 });
 
                 // ---------------- 技能 & MCP 扩展 ----------------
-                card_group(ui, pal, "技能 · MCP · 知识库", c_ext, GroupIcon::Extend, |ui| {
+                card_group(ui, card_width, pal, "技能 · MCP · 知识库", c_ext, GroupIcon::Extend, |ui| {
                     ui.horizontal(|ui| {
                             if tab_label(ui, "技能", self.ext_tab == ExtTab::Skills, pal) {
                                 self.ext_tab = ExtTab::Skills;
@@ -876,43 +861,46 @@ impl App {
                             // 新增：从 GitHub 仓库安装技能（后台执行，不阻塞界面）
                             let installing = self.skill_job.is_some();
                             ui.horizontal(|ui| {
-                                let edit_w = (ui.available_width() - 64.0).max(120.0);
-                                let install_input = ui.add(
-                                    egui::TextEdit::singleline(&mut self.skill_install_input)
-                                        .hint_text("GitHub 技能仓库地址，如 https://github.com/owner/skill")
-                                        .desired_width(edit_w)
-                                        .font(FontId::proportional(11.0)),
-                                );
-                                let install_text = self.skill_install_input.clone();
-                                crate::harness::on_val(
-                                    "h:settings.ext.install_input",
-                                    crate::harness::Role::Input,
-                                    &install_input,
-                                    "GitHub 技能仓库地址",
-                                    &install_text,
-                                );
-                                let install_resp = ui
-                                    .add_enabled(
-                                        !installing
-                                            && !self.skill_install_input.trim().is_empty(),
-                                        egui::Button::new(
-                                            RichText::new(if installing {
-                                                "安装中…"
-                                            } else {
-                                                "安装"
-                                            })
-                                            .size(11.0),
-                                        ),
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let install_resp = ui
+                                        .add_enabled(
+                                            !installing
+                                                && !self.skill_install_input.trim().is_empty(),
+                                            egui::Button::new(
+                                                RichText::new(if installing {
+                                                    "安装中…"
+                                                } else {
+                                                    "安装"
+                                                })
+                                                .size(11.0),
+                                            ),
+                                        );
+                                    crate::harness::on(
+                                        "h:settings.ext.install",
+                                        crate::harness::Role::Button,
+                                        &install_resp,
+                                        "安装",
                                     );
-                                crate::harness::on(
-                                    "h:settings.ext.install",
-                                    crate::harness::Role::Button,
-                                    &install_resp,
-                                    "安装",
-                                );
-                                if install_resp.clicked() {
-                                    install = true;
-                                }
+                                    if install_resp.clicked() {
+                                        install = true;
+                                    }
+                                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                        let install_input = ui.add(
+                                            egui::TextEdit::singleline(&mut self.skill_install_input)
+                                                .hint_text("GitHub 技能仓库地址")
+                                                .desired_width(f32::INFINITY)
+                                                .font(FontId::proportional(11.0)),
+                                        );
+                                        let install_text = self.skill_install_input.clone();
+                                        crate::harness::on_val(
+                                            "h:settings.ext.install_input",
+                                            crate::harness::Role::Input,
+                                            &install_input,
+                                            "GitHub 技能仓库地址",
+                                            &install_text,
+                                        );
+                                    });
+                                });
                             });
                             ui.add_space(6.0);
                             // 已启用但目录缺失的悬挂项：显式报出，避免只看到空白页签
@@ -953,78 +941,75 @@ impl App {
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
                                         ui.horizontal(|ui| {
-                                            ui.label(
-                                                RichText::new(&title).size(11.5).color(pal.text),
-                                            );
-                                            ui.with_layout(
-                                                Layout::right_to_left(Align::Center),
-                                                |ui| {
-                                                    let skill_toggle = switch(
+                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                let skill_toggle = switch(
+                                                    ui,
+                                                    enabled,
+                                                    pal,
+                                                    Some(&format!(
+                                                        "h:settings.ext.skill_toggle.{}",
+                                                        meta.name.to_lowercase()
+                                                    )),
+                                                    &title,
+                                                );
+                                                if skill_toggle.clicked() {
+                                                    toggle_skill =
+                                                        Some((meta.name.clone(), !enabled));
+                                                }
+                                                if confirming {
+                                                    let delete_confirm = ui.add(
+                                                        egui::Button::new(
+                                                            RichText::new("确认删除")
+                                                                .size(10.0)
+                                                                .color(pal.err),
+                                                        ),
+                                                    );
+                                                    crate::harness::on(
+                                                        &format!(
+                                                            "h:settings.ext.skill_delete_confirm.{}",
+                                                            meta.name.to_lowercase()
+                                                        ),
+                                                        crate::harness::Role::Button,
+                                                        &delete_confirm,
+                                                        "确认删除",
+                                                    );
+                                                    if delete_confirm.clicked() {
+                                                        delete_skill =
+                                                            Some(meta.name.clone());
+                                                    }
+                                                    let cancel_button =
+                                                    chrome_button_ex(
                                                         ui,
-                                                        enabled,
+                                                        "取消",
                                                         pal,
                                                         Some(&format!(
-                                                            "h:settings.ext.skill_toggle.{}",
+                                                            "h:settings.ext.skill_abort_confirm.{}",
                                                             meta.name.to_lowercase()
                                                         )),
-                                                        &title,
                                                     );
-                                                    if skill_toggle.clicked() {
-                                                        toggle_skill =
-                                                            Some((meta.name.clone(), !enabled));
+                                                    if cancel_button.clicked() {
+                                                        cancel_confirm = true;
                                                     }
-                                                    if confirming {
-                                                        let delete_confirm = ui.add(
-                                                            egui::Button::new(
-                                                                RichText::new("确认删除")
-                                                                    .size(10.0)
-                                                                    .color(pal.err),
-                                                            ),
-                                                        );
-                                                        crate::harness::on(
-                                                            &format!(
-                                                                "h:settings.ext.skill_delete_confirm.{}",
-                                                                meta.name.to_lowercase()
-                                                            ),
-                                                            crate::harness::Role::Button,
-                                                            &delete_confirm,
-                                                            "确认删除",
-                                                        );
-                                                        if delete_confirm.clicked() {
-                                                            delete_skill =
-                                                                Some(meta.name.clone());
-                                                        }
-                                                        let cancel_button =
-                                                        chrome_button_ex(
-                                                            ui,
-                                                            "取消",
-                                                            pal,
-                                                            Some(&format!(
-                                                                "h:settings.ext.skill_abort_confirm.{}",
-                                                                meta.name.to_lowercase()
-                                                            )),
-                                                        );
-                                                        if cancel_button.clicked() {
-                                                            cancel_confirm = true;
-                                                        }
-                                                    } else {
-                                                        let delete_id = format!(
-                                                            "h:settings.ext.skill_delete.{}",
-                                                            meta.name.to_lowercase()
-                                                        );
-                                                        let delete_button = chrome_button_ex(
-                                                            ui,
-                                                            "×",
-                                                            pal,
-                                                            Some(&delete_id),
-                                                        )
-                                                        .on_hover_text("删除该技能目录");
-                                                        if delete_button.clicked() {
-                                                            confirm_delete = Some(meta.name.clone());
-                                                        }
+                                                } else {
+                                                    let delete_id = format!(
+                                                        "h:settings.ext.skill_delete.{}",
+                                                        meta.name.to_lowercase()
+                                                    );
+                                                    let delete_button = chrome_button_ex(
+                                                        ui,
+                                                        "×",
+                                                        pal,
+                                                        Some(&delete_id),
+                                                    )
+                                                    .on_hover_text("删除该技能目录");
+                                                    if delete_button.clicked() {
+                                                        confirm_delete = Some(meta.name.clone());
                                                     }
-                                                },
-                                            );
+                                                }
+                                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                                    ui.add(egui::Label::new(RichText::new(&title).size(11.5).color(pal.text)).wrap());
+                                                });
+                                            });
                                         });
                                     });
                                 ui.add_space(5.0);
@@ -1170,62 +1155,61 @@ impl App {
                                         .show(ui, |ui| {
                                             ui.set_width(ui.available_width());
                                             ui.horizontal(|ui| {
-                                                ui.label(
-                                                    RichText::new(&meta.name)
-                                                        .size(11.5)
-                                                        .color(pal.text),
-                                                );
-                                                ui.label(
-                                                    RichText::new(&size)
-                                                        .size(9.5)
-                                                        .color(pal.muted),
-                                                );
-                                                if meta.title != meta.name {
-                                                    ui.label(
-                                                        RichText::new(&meta.title)
-                                                            .size(9.5)
-                                                            .color(pal.muted),
+                                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                    let doc_toggle = switch(
+                                                        ui,
+                                                        enabled,
+                                                        pal,
+                                                        Some(&format!(
+                                                            "h:settings.ext.kb_doc_toggle.{}",
+                                                            meta.name.to_lowercase()
+                                                        )),
+                                                        &meta.name,
                                                     );
-                                                }
-                                                // PDF 必须显示可检索/失败/超限状态与原因。
-                                                if let Some(info) = &meta.pdf {
-                                                    let color = if info.status
-                                                        == crate::pdf::Status::Ok
-                                                    {
-                                                        pal.muted
-                                                    } else {
-                                                        pal.accent
-                                                    };
-                                                    ui.label(
-                                                        RichText::new(kb::pdf_status_text(info))
-                                                            .size(9.5)
-                                                            .color(color),
-                                                    )
-                                                    .on_hover_text(
-                                                        "PDF 只读取文本层，不支持 OCR 与解密；失败文件不参与检索。",
-                                                    );
-                                                }
-                                                ui.with_layout(
-                                                    Layout::right_to_left(Align::Center),
-                                                    |ui| {
-                                                        let doc_toggle = switch(
-                                                            ui,
-                                                            enabled,
-                                                            pal,
-                                                            Some(&format!(
-                                                                "h:settings.ext.kb_doc_toggle.{}",
-                                                                meta.name.to_lowercase()
-                                                            )),
-                                                            &meta.name,
+                                                    if doc_toggle.clicked() {
+                                                        toggle_doc = Some((
+                                                            meta.name.clone(),
+                                                            !enabled,
+                                                        ));
+                                                    }
+                                                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                                                        ui.label(
+                                                            RichText::new(&meta.name)
+                                                                .size(11.5)
+                                                                .color(pal.text),
                                                         );
-                                                        if doc_toggle.clicked() {
-                                                            toggle_doc = Some((
-                                                                meta.name.clone(),
-                                                                !enabled,
-                                                            ));
+                                                        ui.label(
+                                                            RichText::new(&size)
+                                                                .size(9.5)
+                                                                .color(pal.muted),
+                                                        );
+                                                        if meta.title != meta.name {
+                                                            ui.label(
+                                                                RichText::new(&meta.title)
+                                                                    .size(9.5)
+                                                                    .color(pal.muted),
+                                                            );
                                                         }
-                                                    },
-                                                );
+                                                        // PDF 必须显示可检索/失败/超限状态与原因。
+                                                        if let Some(info) = &meta.pdf {
+                                                            let color = if info.status
+                                                                == crate::pdf::Status::Ok
+                                                            {
+                                                                pal.muted
+                                                            } else {
+                                                                pal.accent
+                                                            };
+                                                            ui.label(
+                                                                RichText::new(kb::pdf_status_text(info))
+                                                                    .size(9.5)
+                                                                    .color(color),
+                                                            )
+                                                            .on_hover_text(
+                                                                "PDF 只读取文本层，不支持 OCR 与解密；失败文件不参与检索。",
+                                                            );
+                                                        }
+                                                    });
+                                                });
                                             });
                                         });
                                     ui.add_space(5.0);
@@ -1256,27 +1240,24 @@ impl App {
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
                                         ui.horizontal(|ui| {
-                                            ui.label(
-                                                RichText::new(&name).size(11.5).color(pal.text),
-                                            );
-                                            ui.with_layout(
-                                                Layout::right_to_left(Align::Center),
-                                                |ui| {
-                                                    let mcp_toggle = switch(
-                                                        ui,
-                                                        enabled,
-                                                        pal,
-                                                        Some(&format!(
-                                                            "h:settings.ext.mcp_toggle.{}",
-                                                            name.to_lowercase().replace(' ', "_")
-                                                        )),
-                                                        &name,
-                                                    );
-                                                    if mcp_toggle.clicked() {
-                                                        toggle_mcp = Some((idx, !enabled));
-                                                    }
-                                                },
-                                            );
+                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                let mcp_toggle = switch(
+                                                    ui,
+                                                    enabled,
+                                                    pal,
+                                                    Some(&format!(
+                                                        "h:settings.ext.mcp_toggle.{}",
+                                                        name.to_lowercase().replace(' ', "_")
+                                                    )),
+                                                    &name,
+                                                );
+                                                if mcp_toggle.clicked() {
+                                                    toggle_mcp = Some((idx, !enabled));
+                                                }
+                                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                                    ui.add(egui::Label::new(RichText::new(&name).size(11.5).color(pal.text)).wrap());
+                                                });
+                                            });
                                         });
                                     });
                                 ui.add_space(5.0);

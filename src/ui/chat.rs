@@ -14,6 +14,8 @@ impl App {
         let user_icon = self.user_icon.clone();
         let experience_skills=self.skills.clone();
         let mut experience_action=None;
+        // 用本帧消息区的初始宽度布局工具卡，避免早先的宽内容影响后续卡片。
+        let card_width = ui.available_width();
         let bases: Vec<PathBuf> = self
             .case_dir
             .iter()
@@ -239,12 +241,13 @@ impl App {
                                     egui::Sense::hover(),
                                 );
                                 ui.painter().circle_filled(rect.center(), 3.0, color);
-                                ui.label(
+                                // 横向布局默认不换行；计划文字必须按状态圆点后的剩余宽度换行。
+                                ui.add(egui::Label::new(
                                     RichText::new(format!("{}{suffix}", step.title))
                                         .size(10.5)
                                         .strong()
                                         .color(title_color),
-                                );
+                                ).wrap());
                             });
                         }
                     });
@@ -392,6 +395,7 @@ impl App {
                     ui.add_space(6.0);
                     let response = ui
                         .push_id(("tool-group", first), |ui| {
+                            ui.set_width(card_width);
                             draw_tool_group_summary(
                                 ui,
                                 &title,
@@ -422,6 +426,7 @@ impl App {
                             if let Some(Bubble::Tool(card)) = self.bubbles.get_mut(*tool_index) {
                                 ui.add_space(5.0);
                                 ui.push_id(("tool", *tool_index), |ui| {
+                                    ui.set_width(card_width);
                                     draw_tool_card(ui, card, pal)
                                 });
                             }
@@ -527,7 +532,10 @@ impl App {
                             continue;
                         }
                         ui.add_space(6.0);
-                        ui.push_id(("tool", k), |ui| draw_tool_card(ui, card, pal));
+                        ui.push_id(("tool", k), |ui| {
+                            ui.set_width(card_width);
+                            draw_tool_card(ui, card, pal);
+                        });
                     }
                     Bubble::Notice { text, error } => {
                         ui.add_space(6.0);
@@ -1347,6 +1355,7 @@ impl App {
 
     /// 底部面板先布局，输入、附件增减都不再依赖上一帧估计高度。
     pub(super) fn chat_panel(&mut self, ui: &mut Ui, ctx: &egui::Context) -> Option<String> {
+        let viewport_width = ui.available_width();
         let editor_h = self.editor_height(ui, ctx);
         let composer_h = editor_h
             + COMPOSER_CHROME_H
@@ -1374,13 +1383,14 @@ impl App {
         let mut example = None;
         let output = ScrollArea::vertical()
             .id_salt("conversation")
+            .max_width(viewport_width)
             .drag_to_scroll(false)
             .auto_shrink([false, false])
             .stick_to_bottom(true)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 egui::Frame::NONE
-                    .inner_margin(Margin::symmetric(10, 4))
+                    .inner_margin(Margin::symmetric(12, 4))
                     .show(ui, |ui| {
                         example = self.chat_ui(ui);
                     });
@@ -1518,36 +1528,46 @@ impl App {
         // ComboBox 的 truncate 依赖当前 Ui 的可用宽度换行，直接放进横向布局时
         // 长模型名会把整行乃至父面板一起撑宽，导致卡片与按钮越出窗口。
         let full_w = ui.available_width();
-        let gap = ui.spacing().item_spacing.x;
-        // 「查看工具窗口」按钮与右侧用量提示预留宽度，剩余空间三等分。
-        let tool_btn_w = if self.preview_state.is_some() { 80.0 } else { 0.0 };
-        // 用量/快捷键文本按实际字号测量后分配宽度：固定 96px 会把 token 数截成省略号。
+        // 同一行先给操作项和用量留空间，窄窗口用短标签而非把“目录：受限”截成“目…”。
+        let compact = full_w < 492.0 || (self.preview_state.is_some() && full_w < 575.0);
+        let gap = if compact { 4.0 } else { ui.spacing().item_spacing.x };
+        let tool_btn_w = match (self.preview_state.is_some(), compact) {
+            (false, _) => 0.0,
+            (true, true) => 40.0,
+            (true, false) => 80.0,
+        };
+        let preview_width = if compact { 66.0 } else { 128.0 };
+        let scope_width = if compact { 50.0 } else { 96.0 };
+        let gaps = if tool_btn_w > 0.0 { 4.0 } else { 3.0 };
+        let remaining = full_w - tool_btn_w - preview_width - scope_width - gap * gaps - 2.0;
         let (input, output, cached, _) = self.usage;
-        let usage = if input + output + cached > 0 {
+        let has_usage = input + output + cached > 0;
+        let usage = if has_usage {
             format!("输入 {} · 输出 {}", input + cached, output)
         } else {
             "Enter 换行 · Ctrl+Enter 发送".into()
         };
-        let usage_text_w = ui.fonts(|fonts| {
-            fonts
-                .layout_no_wrap(usage.clone(), egui::FontId::proportional(10.0), pal.muted)
-                .size()
-                .x
-        }) + 4.0;
-        // 上限 42% 面板宽，窗口很窄时仍保留三个下拉框的最小可用空间。
-        let usage_w = usage_text_w
-            .max(96.0)
-            .min((full_w * 0.42).max(96.0));
-        let items = 4.0 + if tool_btn_w > 0.0 { 1.0 } else { 0.0 };
-        let reserved = tool_btn_w + usage_w + gap * (items - 1.0);
-        // 下限取 60：预览窗口按钮出现时，440 宽下三列仍能完整落在一行内；
-        // 再留 1px 余量，避免浮点误差让整行刚好越界。
-        let selector_width = ((full_w - reserved - 1.0) / 3.0).clamp(60.0, 142.0);
+        let measure = |text: &str| {
+            ui.fonts(|fonts| fonts.layout_no_wrap(
+                text.to_owned(), FontId::proportional(10.0), pal.muted,
+            ).size().x.ceil() + 3.0)
+        };
+        let limit = (remaining - 58.0).max(0.0);
+        let hint = if measure(&usage) <= limit {
+            usage.clone()
+        } else if has_usage {
+            format!("入{} · 出{}", input + cached, output)
+        } else {
+            "Ctrl+Enter 发送".into()
+        };
+        let usage_w = measure(&hint).min(limit);
+        let model_width = (remaining - usage_w).max(0.0);
         let combo_h = ui.spacing().interact_size.y;
         // 用固定宽度包裹下拉框：子 Ui 的 max_rect 宽度即 selector_width，
         // selected_text 按该宽度截断，三列合计绝不会超过面板宽度。
         macro_rules! fixed_combo {
-            ($ui:expr, $id:expr, $harness:expr, $value:expr, $text:expr, $menu:expr) => {
+            ($ui:expr, $width:expr, $id:expr, $harness:expr, $value:expr, $text:expr, $menu:expr) => {{
+                let selector_width = $width;
                 $ui.allocate_ui_with_layout(
                     Vec2::new(selector_width, combo_h),
                     Layout::left_to_right(Align::Center),
@@ -1566,18 +1586,25 @@ impl App {
                             &text,
                             &$value.to_string(),
                         );
+                        resp.response.on_hover_text($value.to_string());
                     },
                 );
-            };
+            }};
         }
         // 接口获取的模型 + 内置预设，供聊天页与设置页共用
         let model_options = self.model_options();
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            if compact {
+                ui.spacing_mut().button_padding.x = 5.0;
+                ui.spacing_mut().icon_width = 11.0;
+                ui.spacing_mut().icon_spacing = 3.0;
+            }
             // 模型下拉始终可选：切换模型不影响正在运行的任务，
             // 避免 Agent 忙时被整体灰显、被误认为功能不可用。
             if self.cfg.llm.provider == Provider::OpenAi {
                 fixed_combo!(
-                    ui,
+                    ui, model_width,
                     "chat-model",
                     "h:chat.combo.model",
                     self.cfg.llm.active_model(),
@@ -1604,17 +1631,17 @@ impl App {
                 );
             } else {
                 ui.add_sized(
-                    [selector_width, combo_h],
+                    [model_width, combo_h],
                     egui::Label::new(
                         RichText::new(self.cfg.llm.active_model())
                             .size(11.0)
                             .color(pal.muted),
                     )
                     .truncate(),
-                );
+                ).on_hover_text(self.cfg.llm.active_model());
             }
             fixed_combo!(
-                ui,
+                ui, preview_width,
                 "preview-next",
                 "h:chat.combo.preview",
                 match self.preview_next {
@@ -1623,6 +1650,9 @@ impl App {
                     Some(false) => "本次关闭",
                 },
                 match self.preview_next {
+                    None if compact => "按设置",
+                    Some(true) if compact => "窗口开",
+                    Some(false) if compact => "窗口关",
                     None => "过程窗口：按设置",
                     Some(true) => "过程窗口：本次打开",
                     Some(false) => "过程窗口：本次关闭",
@@ -1674,7 +1704,7 @@ impl App {
             };
             let scope_resp = ui.add_enabled_ui(!self.busy, |ui| {
                 fixed_combo!(
-                    ui,
+                    ui, scope_width,
                     "exec-scope",
                     "h:chat.combo.scope",
                     match self.cfg.exec_scope {
@@ -1682,6 +1712,8 @@ impl App {
                         ExecScope::Case => "受限",
                     },
                     match self.cfg.exec_scope {
+                        ExecScope::Global if compact => "全局",
+                        ExecScope::Case if compact => "受限",
                         ExecScope::Global => "目录：全局",
                         ExecScope::Case => "目录：受限",
                     },
@@ -1724,7 +1756,7 @@ impl App {
                 let resp = ui
                     .add_sized(
                         [tool_btn_w, combo_h],
-                        egui::Button::new(RichText::new("查看工具窗口").size(11.0)),
+                        egui::Button::new(RichText::new(if compact { "查看" } else { "查看工具窗口" }).size(11.0)),
                     )
                     .on_hover_text("切换到外部工具窗口");
                 crate::harness::on(
@@ -1746,7 +1778,7 @@ impl App {
                 |ui| {
                     ui.set_width(usage_w);
                     ui.add(
-                        egui::Label::new(RichText::new(&usage).size(10.0).color(pal.muted))
+                        egui::Label::new(RichText::new(&hint).size(10.0).color(pal.muted))
                             .halign(Align::LEFT)
                             .truncate(),
                     )
@@ -1754,15 +1786,16 @@ impl App {
                 },
             );
         });
-        egui::Frame::NONE
+        let frame = egui::Frame::NONE
             .fill(pal.card)
             .stroke(Stroke::new(1.0_f32, pal.stroke))
             .corner_radius(10)
-            .inner_margin(Margin::symmetric(12, 10))
+            .inner_margin(Margin::symmetric(12, 10));
+        // 内边距和描边都占用宽度，输入区域与上方工具卡片对齐。
+        let body_width = (full_w - frame.total_margin().sum().x).max(0.0);
+        frame
             .show(ui, |ui| {
-                // 卡片宽度直接按进入输入区时的面板宽度锁定（扣除左右各 12px 内边距），
-                // 即使上方某行意外变宽，也不会把卡片和底部按钮带出窗口。
-                ui.set_width((full_w - 24.0).max(0.0));
+                ui.set_width(body_width);
                 if !self.attachments.is_empty() {
                     let mut remove = None;
                     ScrollArea::horizontal()
@@ -1835,7 +1868,11 @@ impl App {
                                 .desired_width(f32::INFINITY)
                                 .font(FontId::proportional(13.0))
                                 .hint_text(if self.busy {
-                                    "补充需求：可排队，点 ↪ 或 Shift+Enter 立即插入…"
+                                    if full_w < 370.0 {
+                                        "可排队，按 Shift+Enter 立即插入"
+                                    } else {
+                                        "补充需求：可排队，点 ↪ 或 Shift+Enter 立即插入…"
+                                    }
                                 } else {
                                     "描述目标，或拖入模型、网格与截图…"
                                 })
@@ -1860,6 +1897,10 @@ impl App {
                     });
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
+                    if full_w < 370.0 {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.spacing_mut().button_padding.x = 5.0;
+                    }
                     let resp = ui
                         .button("＋ 附件")
                         .on_hover_text("添加模型、网格、截图或其他文件；也可拖入窗口");

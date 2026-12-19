@@ -84,6 +84,41 @@ pub(super) fn draw_avatar_logo(ui: &mut Ui, tex: &Option<egui::TextureHandle>, p
     }
 }
 
+/// 先从右侧排状态和操作，再用剩余空间显示名称，长工具名不挤走状态。
+fn tool_heading(
+    ui: &mut Ui,
+    title: &str,
+    status: &str,
+    color: Color32,
+    running: bool,
+    expanded: Option<bool>,
+    pal: Palette,
+) -> egui::Response {
+    ui.horizontal(|ui| {
+        if running {
+            ui.spinner();
+        } else {
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), egui::Sense::hover());
+            ui.painter().circle_filled(rect.center(), 4.0, color);
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if let Some(open) = expanded {
+                ui.label(RichText::new(if open { "收起" } else { "详情" }).size(9.0).color(pal.muted));
+            }
+            egui::Frame::NONE
+                .fill(color.gamma_multiply(0.14))
+                .corner_radius(20)
+                .inner_margin(Margin::symmetric(7, 2))
+                .show(ui, |ui| {
+                    ui.label(RichText::new(status).size(8.5).strong().color(color));
+                });
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(egui::Label::new(RichText::new(title).size(12.0).strong().color(pal.text)).wrap());
+            });
+        });
+    }).response
+}
+
 pub(super) fn draw_tool_card(ui: &mut Ui, card: &mut ToolCard, pal: Palette) {
     let (label, color) = match card.status {
         ToolStatus::Running => ("运行中", pal.warn),
@@ -100,46 +135,10 @@ pub(super) fn draw_tool_card(ui: &mut Ui, card: &mut ToolCard, pal: Palette) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             // 头部整行可点：展开 / 收起详情
-            let head = ui
-                .horizontal(|ui| {
-                    if card.status == ToolStatus::Running {
-                        ui.spinner();
-                    } else {
-                        // 用绘制圆点而不是字形，避免字体缺字显示成方框
-                        let (r, _) =
-                            ui.allocate_exact_size(Vec2::splat(12.0), egui::Sense::hover());
-                        ui.painter().circle_filled(r.center(), 4.0, color);
-                    }
-                    ui.add_sized(
-                        [(ui.available_width() - 105.0).max(60.0), 22.0],
-                        egui::Label::new(
-                            RichText::new(tool_title(&card.name))
-                                .size(12.0)
-                                .strong()
-                                .color(pal.text),
-                        )
-                        .truncate(),
-                    )
-                    .on_hover_text(&card.name);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        egui::Frame::default()
-                            .fill(color.gamma_multiply(0.14))
-                            .corner_radius(20)
-                            .inner_margin(Margin::symmetric(7, 2))
-                            .show(ui, |ui| {
-                                ui.label(RichText::new(label).size(8.5).strong().color(color));
-                            });
-                        if has_body {
-                            ui.label(
-                                RichText::new(if card.expanded { "收起" } else { "详情" })
-                                    .size(9.0)
-                                    .color(pal.muted),
-                            );
-                        }
-                    });
-                })
-                .response
-                .interact(egui::Sense::click());
+            let head = tool_heading(
+                ui, tool_title(&card.name), label, color, card.status == ToolStatus::Running,
+                has_body.then_some(card.expanded), pal,
+            ).interact(egui::Sense::click()).on_hover_text(&card.name);
             if head.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
@@ -162,16 +161,14 @@ pub(super) fn draw_tool_card(ui: &mut Ui, card: &mut ToolCard, pal: Palette) {
                             .size(10.0)
                             .color(pal.muted),
                     )
-                    .truncate(),
-                )
-                .on_hover_text(&card.purpose);
+                    .wrap(),
+                );
             }
             if !card.detail.is_empty() {
                 ui.add(
                     egui::Label::new(RichText::new(&card.detail).size(11.0).color(pal.muted))
-                        .truncate(),
-                )
-                .on_hover_text(&card.detail);
+                        .wrap().selectable(true),
+                );
             }
             if card.expanded {
                 // 展开：命令行 + 最近日志，统一装进限高的等宽块
@@ -219,7 +216,7 @@ pub(super) fn draw_tool_card(ui: &mut Ui, card: &mut ToolCard, pal: Palette) {
         });
 }
 
-/// 多条工具调用的单行摘要；失败和中断状态常驻，点击后查看逐项信息。
+/// 多条工具调用的摘要；失败和中断状态常驻，点击后查看逐项信息。
 pub(super) fn draw_tool_group_summary(
     ui: &mut Ui,
     title: &str,
@@ -236,42 +233,7 @@ pub(super) fn draw_tool_group_summary(
         .inner_margin(Margin::symmetric(10, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                if running {
-                    ui.spinner();
-                } else {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), egui::Sense::hover());
-                    ui.painter().circle_filled(rect.center(), 4.0, status_color);
-                }
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(title)
-                            .size(11.0)
-                            .strong()
-                            .color(pal.text),
-                    )
-                    .truncate(),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(if expanded { "收起" } else { "详情" })
-                            .size(9.0)
-                            .color(pal.muted),
-                    );
-                    egui::Frame::default()
-                        .fill(status_color.gamma_multiply(0.14))
-                        .corner_radius(20)
-                        .inner_margin(Margin::symmetric(7, 2))
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(status)
-                                    .size(8.5)
-                                    .strong()
-                                    .color(status_color),
-                            );
-                        });
-                });
-            });
+            tool_heading(ui, title, status, status_color, running, Some(expanded), pal);
         })
         .response
         .interact(egui::Sense::click())
@@ -452,7 +414,7 @@ pub(super) fn nav_seg(
         .x;
     let icon_w = if with_icon { 12.0 } else { 0.0 };
     let gap = if with_icon { 5.0 } else { 0.0 };
-    let pad = 9.0;
+    let pad = if with_icon { 9.0 } else { 6.0 };
     let width = pad * 2.0 + icon_w + gap + text_w;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 22.0), egui::Sense::click());
     let painter = ui.painter();
@@ -616,13 +578,14 @@ fn group_icon(p: &egui::Painter, rect: egui::Rect, color: Color32, icon: GroupIc
 /// 设置页分组卡片：彩色图标 chip + 彩色加粗标题 + 柔和阴影，内容区自动铺满宽度。
 pub(super) fn card_group(
     ui: &mut Ui,
+    card_width: f32,
     pal: Palette,
     title: &str,
     color: Color32,
     icon: GroupIcon,
     add: impl FnOnce(&mut Ui),
 ) {
-    egui::Frame::default()
+    let frame = egui::Frame::default()
         .fill(pal.card)
         .stroke(Stroke::new(1.0_f32, pal.stroke))
         .corner_radius(10)
@@ -632,9 +595,12 @@ pub(super) fn card_group(
             spread: 0,
             color: Color32::from_black_alpha(if pal.dark { 70 } else { 16 }),
         })
-        .inner_margin(Margin::symmetric(12, 10))
+        .inner_margin(Margin::symmetric(12, 10));
+    // 以滚动视口为准，不能继承上一组控件可能撑宽的父级尺寸。
+    let body_width = (card_width - frame.total_margin().sum().x).max(0.0);
+    frame
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            ui.set_width(body_width);
             ui.horizontal(|ui| {
                 let (chip, _) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::hover());
                 ui.painter()
@@ -906,54 +872,34 @@ pub(super) fn auto_path_row(ui: &mut Ui, label: &str, value: &str, resolved: boo
             [82.0, 20.0],
             egui::Label::new(RichText::new(label).size(10.0).color(pal.muted)),
         );
-        let width = (ui.available_width() - 52.0).max(56.0);
-        let (text, color) = if resolved {
-            (elide_path(value, 56), pal.muted)
-        } else {
-            ("未检测到，请手动选择".to_string(), pal.warn)
-        };
-        let resp = ui.add_sized(
-            [width, 20.0],
-            egui::Label::new(RichText::new(text).size(10.0).monospace().color(color)).truncate(),
-        );
-        if resolved && !value.trim().is_empty() {
-            resp.on_hover_text(value);
-        }
-        let text = if resolved { "更换" } else { "选择" };
-        let resp = ui.add(
-            egui::Button::new(RichText::new(text).size(10.0).color(pal.text))
-                .fill(pal.card_hover)
-                .corner_radius(6),
-        );
-        crate::harness::on(
-            &format!("h:widgets.auto_path_pick.{}", id_slug(label)),
-            crate::harness::Role::Button,
-            &resp,
-            text,
-        );
-        if resp.clicked() {
-            clicked = true;
-        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let text = if resolved { "更换" } else { "选择" };
+            let button = ui.add(
+                egui::Button::new(RichText::new(text).size(10.0).color(pal.text))
+                    .fill(pal.card_hover)
+                    .corner_radius(6),
+            );
+            crate::harness::on(
+                &format!("h:widgets.auto_path_pick.{}", id_slug(label)),
+                crate::harness::Role::Button,
+                &button,
+                text,
+            );
+            clicked = button.clicked();
+            // 保留完整路径；长文件名可换行、选取复制，不靠估算字符数裁剪。
+            let (path, color) = if resolved {
+                (value, pal.muted)
+            } else {
+                ("未检测到，请手动选择", pal.warn)
+            };
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(egui::Label::new(RichText::new(path).size(10.0).monospace().color(color))
+                    .wrap().selectable(resolved));
+            });
+        });
     });
     ui.add_space(2.0);
     clicked
-}
-
-/// 路径过长时保留盘符与末尾两级，避免撑破窄面板
-fn elide_path(path: &str, max: usize) -> String {
-    if path.chars().count() <= max {
-        return path.to_string();
-    }
-    let parts: Vec<&str> = path.split(['\\', '/']).collect();
-    if parts.len() >= 3 {
-        let tail = format!("{}\\{}", parts[parts.len() - 2], parts[parts.len() - 1]);
-        let s = format!("{}\\…\\{}", parts[0], tail);
-        if s.chars().count() <= max {
-            return s;
-        }
-    }
-    let cut: String = path.chars().take(max.saturating_sub(1)).collect();
-    format!("{}…", cut)
 }
 
 pub(super) fn stage_index(label: &str) -> Option<usize> {

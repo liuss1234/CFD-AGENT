@@ -54,8 +54,15 @@ impl App {
         let header = ui
             .horizontal(|ui| {
                 ui.set_min_height(40.0);
+                // 系统缩放后，标题版本号与右侧窗口按钮仍需留出间隔。
+                if width < 400.0 {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.spacing_mut().button_padding.x = 5.0;
+                }
                 ui.add_space(12.0);
-                draw_avatar_logo(ui, &self.logo, pal);
+                if width >= 325.0 {
+                    draw_avatar_logo(ui, &self.logo, pal);
+                }
                 // 品牌名紧跟编译期版本号，形如 仿真助手-v0.1.26；间距置零避免中间出现空隙。
                 ui.scope(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
