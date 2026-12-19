@@ -5,7 +5,9 @@
 
 测试入口、实际覆盖和未完成的验收项见[验证说明](validation/README.md)。
 
-## 1. 当前源码版本 v0.1.65
+## 1. 当前源码版本 v0.1.66
+
+修复圆管 HEX8 网格交接：Gmsh 命令行不支持 CGNS 或原生导出丢失命名时，可从已验收的 MSH [导出单区米制 CGNS](assets/skills/freecad-gmsh-qflux/references/qflux-handoff.md#单区结构化圆管)。适用 Windows x64、FreeCAD 1.1 的 VTK 9.3 和指定命名。导出器生成独立回读清单，不设置边界工况，也不代替实际求解。
 
 圆管内流新增[五块 O 型网格参考](assets/skills/freecad-gmsh-qflux/assets/pipe_ogrid.geo)。网格回读列出实际单元类型和数量，QFLUX 的总单元数不再误标为四面体。每轮耗时账本增加 Token、固定动作成败及失败次数。**v0.1.64 真实模型对照未通过全流程**，两组均未进入 GUI 求解；[测试数据和限制](validation/README.md#v0165)。
 
@@ -21,7 +23,7 @@ v0.1.61 修复了求解已收敛但场回读失败时可能误报完成的问题
 
 Windows 下可在 **设置 → 环境诊断 → 打开管理员 PowerShell** 查看固定启动信息，并按次向 Windows 申请。仅新窗口获得权限，关闭即结束。Agent 不接收授权、不自动执行脚本，不会改变 MCP 或模型工具的权限。
 
-[本版更新](CHANGELOG.md#v0165) · [历史版本](CHANGELOG.md) · [验证记录](validation/README.md#v0165) · [QFLUX MCP 与脚本说明书](validation/windows/qflux-mcp.md)
+[本版更新](CHANGELOG.md#v0166) · [历史版本](CHANGELOG.md) · [验证记录](validation/README.md#v0166) · [QFLUX MCP 与脚本说明书](validation/windows/qflux-mcp.md)
 
 ## 2. 快速开始（Windows）
 

@@ -1,6 +1,6 @@
 # qflux-agent 模块依赖与调用关系清单
 
-> 版本基准：v0.1.65（HEAD 实测，`wc -l` 过滤空行）　｜　统计口径：`src/**/*.rs`，行数为非空行
+> 版本基准：v0.1.66（HEAD 实测，`wc -l` 过滤空行）　｜　统计口径：`src/**/*.rs`，行数为非空行
 > 生成方式：扫描全部 `mod` 声明与 `use crate::` 依赖，并抽取关键函数调用点核对
 
 ---
@@ -10,7 +10,7 @@
 | 指标 | 数值 |
 |---|---|
 | Rust 源文件 | 105 个（含测试文件） |
-| 非空代码行 | 48,771 |
+| 非空代码行 | 48,846 |
 | 顶层模块 | 41 个（main.rs 声明） |
 | 对外工具 | 27 个（`tools::defs()`；`qflux_job`、`qflux_execute` 各 7 个固定动作） |
 | 界面视图 | 4 个（Chat / History / Results / Settings） |
@@ -99,7 +99,7 @@
 | `tools/commands.rs` | 566 | `run_command`、程序白名单、超时、策略拒绝判定 |
 | `tools/files.rs` | 615 | `write_file` / `write_files` / `read_file` / `list_files` |
 | `tools/geometry.rs` | 152 | `run_geometry`（FreeCAD 驱动） |
-| `tools/mesh.rs` | 81 | `run_mesh`（Gmsh 驱动） |
+| `tools/mesh.rs` | 141 | `run_mesh`（Gmsh 驱动、HEX8 交接提示） |
 | `tools/solver.rs` | 665 | `qflux_validate` / `qflux_run` / `qflux_verify` |
 | `tools/solver/recipe.rs` | 240 | GUI 固定动作参数、工程和末场绑定；内嵌 `tools/solver/gui_actions.py`（Python 不计入 Rust 行数） |
 | `tools/solver/validation.rs` | 691 | 求解前置与收敛判据 |

@@ -2,6 +2,19 @@
 
 这些脚本用于区分 Agent 调度/解析缺陷、参数传递错误和外部 CFD 工具限制。Agent 不原生实现 CAD、网格或 CFD 算法。
 
+## v0.1.66
+
+### v0.1.65 真实模型圆管复测：首个请求被拒绝
+
+从 main 的 37ecca9 构建测量副本，仅追加事件计数；测试入口未开启模拟模型，也未预置案例或指定工具调用。沿用上轮默认组的原始任务、模型和温度。安装后的五块 O 型模板与源码一致。首个请求 1.476 s 后收到服务端 403 INSUFFICIENT_BALANCE，无响应正文中的模型输出与用量、无工具提议、未创建案例。5.187 s 为测试程序观测到停止的时间，不是全流程耗时；不以零 Token、零试错或 0/7 作为对比样本。未执行求解和绘图。
+
+### 独立网格交接回归：不是模型自主操作
+
+- 实机 Gmsh 命令行由模板生成 MSH，可得到预期的 5,280 个 HEX8。直接输出 CGNS 报 compiled without CGNS support；本机 Gmsh Python 4.15.2 直接导出产生 pipe_Part0 等名称，TF-QFLUX 导入后无法通过原名称清单验收。
+- 使用[随包导出器](../assets/skills/freecad-gmsh-qflux/scripts/export_hex_cgns.py)转写同一 MSH，独立检查坐标、面连接、分组和正体积；本机 pyQFlux 使用 qflux_handoff.py 再次导入，确认 fluid_main 为 5,945 节点、5,280 个体单元，入口/出口各 132 面、Wall 960 面。最小 SICN 为 0.277884，24 边形相对圆柱体积误差 −1.1384%。这是网格读回，不含 MCP/GUI、材料、速度入口或求解验收；入口初始类型是总压入口。
+- [操作与适用范围](../assets/skills/freecad-gmsh-qflux/references/qflux-handoff.md#单区结构化圆管)。执行 python validation/full_chain/test_hex_export.py，需 gmsh、numpy、h5py；设置 QFA_FREECAD_BIN 为含 vtkcgns-9.3.dll 的 FreeCAD bin 路径后再测真实写入，否则只跑跨平台网格检查。导出测试改用 3 层、396 个 HEX8，检查单位缩放、重复/缺失边界、原生读写和同名保护。
+- 本机 cargo test --locked --offline -- --test-threads=1：465 通过、0 失败、3 忽略。Python：test_hex_export.py 3 项、test_pipe_mesh.py 2 项、test_gui_actions.py 4 项、test_field_vtu.py 6 项通过。离线测试不计入模型统计。
+
 ## v0.1.65
 
 ### v0.1.64 真实模型对照（未完成求解）

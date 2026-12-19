@@ -43,6 +43,10 @@ pub(super) fn tool_run_mesh(args: &Value, ctx: &mut ToolCtx, outcome: &mut super
         ctx.cfg.command_timeout_mins,
         Some(outcome),
     )?;
+    // 保留原始 Gmsh 失败，不把换格式建议当作产物或自动改写输出路径。
+    if !rep.ok && rep.content.contains("compiled without CGNS support") {
+        rep.content.push_str("\n当前 Gmsh 没有 CGNS 写入能力。先输出 .msh 并回读；单区 HEX8 圆管可用 freecad-gmsh-qflux 技能中的 scripts/export_hex_cgns.py 保留命名边界。");
+    }
     if rep.ok {
         let fresh = crate::validation::changed(&output, &before).unwrap_or(false);
         if output.is_file() {
@@ -56,17 +60,33 @@ pub(super) fn tool_run_mesh(args: &Value, ctx: &mut ToolCtx, outcome: &mut super
             );
         }
         match check_artifact(ctx, &root, &output, "mesh", dimension, outcome) {
-            Ok(report) => rep.content.push_str(&format!(
-                "\n网格独立回读：{} 维，节点={}，单元={}，类型={}，最小 SICN={}，尺寸={}，命名={}",
-                report["dimension"],
-                report["nodes"],
-                report["cells"],
-                report.get("element_types").map(Value::to_string)
-                    .unwrap_or_else(|| "校验器未提供".into()),
-                report["min_sicn"],
-                report["bbox"],
-                report["physical_groups"]
-            )),
+            Ok(report) => {
+                // 仅提示与实际回读相符的交接路径，是否导出、采用什么单位由调用方决定。
+                if ctx.cfg.enabled_skills.iter().any(|name| name == "freecad-gmsh-qflux")
+                    && output.extension().is_some_and(|s| s.eq_ignore_ascii_case("msh"))
+                    && is_named_hex_pipe(&report)
+                {
+                    let script = crate::skill::skills_root()
+                        .join("freecad-gmsh-qflux/scripts/export_hex_cgns.py");
+                    if script.is_file() {
+                        rep.content.push_str(&format!(
+                            "\n如需米制 CGNS：Windows x64 可用 run_command 在案例根以普通 Python 执行 {}，参数依次为 MSH 路径、--units、实际单位 m 或 mm、--freecad-bin、含 vtkcgns-9.3.dll 的 FreeCAD bin 目录。返回 input、expected 后调用 qflux_validate。",
+                            script.display()
+                        ));
+                    }
+                }
+                rep.content.push_str(&format!(
+                    "\n网格独立回读：{} 维，节点={}，单元={}，类型={}，最小 SICN={}，尺寸={}，命名={}",
+                    report["dimension"],
+                    report["nodes"],
+                    report["cells"],
+                    report.get("element_types").map(Value::to_string)
+                        .unwrap_or_else(|| "校验器未提供".into()),
+                    report["min_sicn"],
+                    report["bbox"],
+                    report["physical_groups"]
+                ));
+            }
             Err(error) => {
                 return artifact_failure(ctx, &rep, &format!("网格产物校验未通过：{error:#}"))
             }
@@ -80,4 +100,47 @@ pub(super) fn tool_run_mesh(args: &Value, ctx: &mut ToolCtx, outcome: &mut super
         ));
     }
     rep.into_result()
+}
+
+/// 不向混合单元、多区或未知命名的网格推荐单区导出器。
+fn is_named_hex_pipe(report: &Value) -> bool {
+    let Some(groups) = report["physical_groups"].as_array() else {
+        return false;
+    };
+    let cells = report["cells"].as_u64().unwrap_or(0);
+    report["dimension"] == 3
+        && cells > 0
+        && report["element_types"]["Hexahedron 8"] == cells
+        && groups.len() == 4
+        && groups.iter().any(|g| g["dimension"] == 3 && g["name"].as_str().is_some_and(|s| !s.is_empty()))
+        && ["inlet", "outlet", "Wall"].iter().all(|name| {
+            groups.iter().any(|g| g["dimension"] == 2 && g["name"] == *name)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn hex_export_hint_requires_single_named_zone_and_all_hexes() {
+        let mesh = json!({
+            "dimension": 3, "cells": 12, "element_types": {"Hexahedron 8": 12},
+            "physical_groups": [
+                {"dimension": 3, "name": "fluid"}, {"dimension": 2, "name": "inlet"},
+                {"dimension": 2, "name": "Wall"}, {"dimension": 2, "name": "outlet"}
+            ]
+        });
+        assert!(is_named_hex_pipe(&mesh));
+        let mut mixed = mesh.clone();
+        mixed["cells"] = json!(13);
+        mixed["element_types"]["Tetrahedron 4"] = json!(1);
+        assert!(!is_named_hex_pipe(&mixed));
+        let mut other = mesh.clone();
+        other["physical_groups"][2]["name"] = json!("symmetry");
+        assert!(!is_named_hex_pipe(&other));
+        other["physical_groups"] = Value::Null;
+        assert!(!is_named_hex_pipe(&other));
+    }
 }

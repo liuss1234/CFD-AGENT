@@ -5,6 +5,25 @@
 > 求解控制、边界与材料设置**一律以官方配方为准**；本文件只保留官方未覆盖的实测补充
 > （CGNS 转换、MSH 丢物理组、命名表、单位写入、axis 写法、case JSON 回灌）。
 
+## 单区结构化圆管
+
+模板坐标是 **m**。先取得当前案例的合格 MSH，再导出 CGNS，不要改文件后缀、把 HEX8 交给 TET4 导出器或靠丢弃命名组修复导入问题。以下方法只覆盖有一个命名体区、全部为一阶 HEX8、外表面恰为 inlet、outlet、Wall 三组 QUAD4 的共形网格。
+
+依赖：Windows x64、已验证的 FreeCAD 1.1 bin 下的 vtkcgns-9.3.dll（64 位索引），普通 Python x64 安装 gmsh、numpy、h5py。不是用 pyQFlux 执行导出。其他库须单独适配前缀、索引宽度与依赖项。
+
+案例根目录中的 PowerShell 示例（FreeCAD 目录以 get_state 实际配置为准）：
+
+~~~powershell
+$export = Join-Path $env:APPDATA 'QFluxAgent\skills\freecad-gmsh-qflux\scripts\export_hex_cgns.py'
+python $export 02_mesh/pipe.msh --units m --freecad-bin 'D:\Program Files\FreeCAD 1.1\bin'
+~~~
+
+模型调用 run_command 时直接传 Python 解释器，cwd 为案例根。args 数组依次传导出脚本绝对路径、MSH 相对路径、--units、实际坐标单位、--freecad-bin 和 FreeCAD 安装 bin 目录。输入是 mm 时明确用 mm，避免重复缩放。输出在 MSH 旁，禁止覆盖；换文件名需先重新生成同名 MSH。体网格和物理组不满足约束则停止，不猜测边界分类。
+
+导出回读器检查 CGNS 的单位、坐标、类型、连接、面范围和归属，命令输出中 input 与 expected 是 qflux_validate 的两个参数。清单取自 MSH，还要对照设计尺寸、节点数和面数；导出成功不等于 QFLUX 回读成功，更不代表已求解。工程的 mesh.source_cgns 应指向本次核验的真实文件。
+
+**入口类型需另验收。** 本机回读时 BCInflow 被映射为 CBCPressInlet（总压入口）。要求速度入口时先 inspect 检查类型；确需转换时用正式边界接口建立 CBCVeloInlet 并回读，再用 set_boundary 设置速度。固定动作只改已有常量，不能把总压入口自动改成速度入口。请同时核对出口表压、壁面、材料和流动模型。
+
 ## 名称与单位
 
 名称使用无空格的稳定英文标识符。边界命名按 `references/boundary-names.json`（命名策略 v0.1.59）：只保留入口、出口、进出口交界面和统一壁面 `Wall`。`inlet` / `outlet` 被 QFlux 自动识别为进出口属于预期行为；用户关心的是每个边界独立可见、可选且名称完整。保存工程时显式设定 `Wall` 的壁面类别；旋转参考系按网格区（`reference_frames[].zone`）声明。
@@ -40,7 +59,7 @@ mm → m 要对节点坐标乘 0.001。面积乘 1e-6，体积乘 1e-9。仅改�
 - 探针实验：两个相距 1 m、零连通的 1×1×1 立方体（289 节点，zoneA 414 tet + zoneB 378 tet，wallA 264 tri + wallB 258 tri）。`ICmdImportMesh` 导入后得到 1 个 `zone-0`（792 单元合并）、1 个 `bc-1`（522 面合并），`$PhysicalNames` 四条名称全部丢弃。两个体不连通仍被压成一区，说明导入器不按连通性分组，而是整体合并。
 - 真实双区网格（3.59M 单元）同样只得到 `zone-0` 与 `bc-1`（25,016 面），与探针结论一致。
 - 结论：MSH 路径只能做单区单面组的拓扑最小验证；双区 MRF 与命名边界**必须**用多区 CGNS，没有等价的 MSH 路径。
-- 写 CGNS 用安装目录自带的 `qxcgns340.dll`（本机实测 `cgsize_t` 为 8 字节），不要换其他 CGNS 库，也不要手工用 h5py 拼节点。换库前必须重新确认 ABI 与单位表。
+- 此处记录的是原多区案例的 `qxcgns340.dll` 配置，不是所有安装包的通用入口。不要手工用 h5py 拼节点。换库前须重新确认 API、ABI 与单位表；单区 HEX8 用上面的已验证适配器。
 - 转换要点：只读打开 MSH，按 Physical Volume 拆 Zone；由正体积四面体统计三角面出现次数提取外表面（1 次=外表面，2 次=内部面，>2 次=非流形直接报错）；接口节点在两个 Zone 各存一份；每个 Physical Surface 只归入其实际作为外表面的那一区；写完后用 h5py 独立回读核对节点数、单元数、面数、包围盒与有向体积。
 - 本机实测结果（历史记录，边界名为当时的旧命名，不代表当前命名表）：33 万单元双区网格转换为 14.6 MB CGNS，导入回读得到 `rotating_zone`（264,090 面）与 `static_zone`（447,858 面），以及 6 个命名边界（`interface_1`/`rotor`/`rod_1`、`interface_2`/`inlet`/`outlet`/`walls`/`rod_2`）；独立 h5py 回读 31 项检查 0 失败，界面几何位置核对 inlet 在 z=3.0 顶面、outlet 在 z=0 地面、walls 在 x/y=±2.0。按 v0.1.59 命名表，这类逐部件壁面名（`walls`/`rotor`/`rod_*`）现在统一为 `Wall`，旋转参考系改按网格区声明。
 

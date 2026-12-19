@@ -471,3 +471,19 @@ print(glob.glob(root + "/*cgns*"))"#.to_ascii_lowercase();
         assert!(requests_solve(&format!("{probe}\n{cmd}")), "{cmd}");
     }
 }
+
+/// 内置导出器只做 MSH → CGNS；不能误触发求解预检或独立 QFLUX API 限制。
+#[test]
+fn packaged_hex_export_is_preprocessing_in_live_mode() {
+    let mut cfg = Config::default();
+    cfg.qflux.live_gui = true;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let script = root.join("assets/skills/freecad-gmsh-qflux/scripts/export_hex_cgns.py");
+    assert!(script.is_file());
+    let args = vec![
+        script.to_string_lossy().to_string(), "02_mesh/pipe.msh".into(),
+        "--units".into(), "m".into(), "--freecad-bin".into(), "FreeCAD 1.1/bin".into(),
+    ];
+    guard_live_qflux_command("python", &args, Some(root), &cfg).unwrap();
+    assert!(!looks_like_solver_in("python", &args, &cfg, Some(root)));
+}
