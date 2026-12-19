@@ -1,6 +1,6 @@
 [package]
 name = "qflux-agent"
-version = "0.1.62"
+version = "0.1.63"
 edition = "2021"
 description = "CFD 全流程 AI 智能体"
 authors = ["liuss"]

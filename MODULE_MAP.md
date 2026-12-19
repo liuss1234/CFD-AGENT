@@ -1,6 +1,6 @@
 # qflux-agent 模块依赖与调用关系清单
 
-> 版本基准：v0.1.62（HEAD 实测，`wc -l` 过滤空行）　｜　统计口径：`src/**/*.rs`，行数为非空行
+> 版本基准：v0.1.63（HEAD 实测，`wc -l` 过滤空行）　｜　统计口径：`src/**/*.rs`，行数为非空行
 > 生成方式：扫描全部 `mod` 声明与 `use crate::` 依赖，并抽取关键函数调用点核对
 
 ---
@@ -10,7 +10,7 @@
 | 指标 | 数值 |
 |---|---|
 | Rust 源文件 | 103 个（含测试文件） |
-| 非空代码行 | 47,681 |
+| 非空代码行 | 47,988 |
 | 顶层模块 | 41 个（main.rs 声明） |
 | 对外工具 | 27 个（`tools::defs()`；`qflux_job` 7 个动作） |
 | 界面视图 | 4 个（Chat / History / Results / Settings） |
@@ -78,9 +78,9 @@
 
 | 文件 | 非空行 | 职责 |
 |---|---:|---|
-| `agent.rs` | 384 | Agent 线程外壳：命令/事件通道、`run` 循环、字段定义、`spawn` 接线 |
-| `agent/turn.rs` | 848 | `turn` 主循环：LLM 调用编排、工具调度、历史裁剪、失败熔断 |
-| `agent/host.rs` | 1,022 | QFLUX 宿主预检、窗口绑定、重连、进程存活探测 |
+| `agent.rs` | 447 | Agent 线程外壳：命令/事件通道、`run` 循环、字段定义、`spawn` 接线 |
+| `agent/turn.rs` | 876 | `turn` 主循环：LLM 调用编排、工具调度、历史裁剪、失败熔断 |
+| `agent/host.rs` | 1,036 | QFLUX 宿主预检、窗口绑定、重连、进程存活探测 |
 | `agent/context.rs` | 379 | 消息组装：附件导入、PDF 预览、上下文摘要 |
 | `agent/tools_ui.rs` | 262 | 工具卡片摘要与默认目的（含 `read_pdf`） |
 | `agent/gui_job.rs` | 448 | 实时 GUI 单次执行任务与宿主会话 |
@@ -100,8 +100,8 @@
 | `tools/files.rs` | 615 | `write_file` / `write_files` / `read_file` / `list_files` |
 | `tools/geometry.rs` | 152 | `run_geometry`（FreeCAD 驱动） |
 | `tools/mesh.rs` | 79 | `run_mesh`（Gmsh 驱动） |
-| `tools/solver.rs` | 637 | `qflux_validate` / `qflux_run` / `qflux_verify` |
-| `tools/solver/validation.rs` | 641 | 求解前置与收敛判据 |
+| `tools/solver.rs` | 658 | `qflux_validate` / `qflux_run` / `qflux_verify` |
+| `tools/solver/validation.rs` | 691 | 求解前置与收敛判据 |
 | `tools/knowledge.rs` | 73 | `search_kb` / `read_kb`（PDF 走抽取文本） |
 | `tools/common.rs` + `common/paths.rs` | 268 + 184 | `ToolCtx`、案例根目录与越界校验 |
 | `tools/outcome.rs` | 181 | `ToolOutcome` 结构化结果与 JSON 落盘 |
@@ -121,7 +121,7 @@
 | 文件 | 非空行 | 职责 |
 |---|---:|---|
 | `mcp.rs` | 601 | MCP 客户端：stdio JSON-RPC、工具注册、超时、重连、自动发现 QFLUX MCP |
-| `adapters.rs` | 1,663 | 外部程序探测（FreeCAD/Gmsh/QFLUX/Python）、参数模板配对、运行时匹配、阶段解析 |
+| `adapters.rs` | 1,689 | 外部程序探测（FreeCAD/Gmsh/QFLUX/Python）、参数模板配对、运行时匹配、阶段解析 |
 | `process.rs` | 437 | 子进程执行、超时、整棵进程树结束（含按记录 PID 结束）、输出截断 |
 
 ### 3.5 持久化与数据
@@ -130,7 +130,7 @@
 |---|---:|---|
 | `store.rs` | 619 | 案例目录约定、`state` / `session` / `summary` 读写、历史索引 |
 | `case_history.rs` | 317 | 历史案例浏览与删除 |
-| `reuse.rs` | 472 | 案例复用与时间前缀 |
+| `reuse.rs` | 474 | 案例复用与时间前缀 |
 | `validation.rs` | 263 | SHA256、文件戳 `Stamp`、快照比对（判断产物是否变化） |
 | `telemetry.rs` | 171 | Token 用量、耗时统计 |
 | `media.rs` | 178 | 应用图标、图片加载 |

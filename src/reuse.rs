@@ -337,6 +337,8 @@ pub fn checkpoint(
     let stage = match tool {
         "run_geometry" => 0,
         "run_mesh" => 1,
+        // 独立 CGNS 核验使网格从未完成转为已验证时，才记录转换后的新基线。
+        "qflux_validate" if ok && !before[1] && done[1] => 1,
         "qflux_verify" | "qflux_run" => 2,
         _ if post_changed || (!before[3] && done[3]) => 3,
         _ => {

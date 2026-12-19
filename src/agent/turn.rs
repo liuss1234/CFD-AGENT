@@ -426,12 +426,23 @@ impl Agent {
                                             content: reason,
                                         };
                                     }
-                                    if let Some(reason) = self.gui_solve_gate(&code) {
-                                        return tools::ToolOut {
-                                            ok: false,
-                                            content: reason,
-                                        };
-                                    }
+                                    let code = if self.cfg.qflux.live_gui && native_gui_start(&code) {
+                                        match checked_gui_start(Path::new(&self.wf.case_dir), &code) {
+                                            Ok(checked) => checked,
+                                            Err(e) => return tools::ToolOut {
+                                                ok: false,
+                                                content: format!("GUI 求解准入未通过：{e:#}"),
+                                            },
+                                        }
+                                    } else {
+                                        if let Some(reason) = self.gui_solve_gate(&code) {
+                                            return tools::ToolOut {
+                                                ok: false,
+                                                content: reason,
+                                            };
+                                        }
+                                        code
+                                    };
                                     let args: serde_json::Value = serde_json::from_str(&call.arguments).unwrap_or_default();
                                     serde_json::json!({"code":code, "operation_id":args["operation_id"]}).to_string()
                                 }
@@ -465,11 +476,17 @@ impl Agent {
                                     };
                                 }
                             }
-                            // 外部 MCP run_qfx_python 与原生 qflux_execute 共用同一预检闸门：
+                            // 外部 MCP 启动 UI 求解统一走带操作记录、工程核对的 qflux_execute。
                             // 只对含求解启动特征的脚本强制，设置/后处理不受影响。
                             // 原生路径已在上方拦截，这里只处理外部 MCP，避免重复消耗重跑额度。
                             if !native_live && mcp_name.ends_with("__run_qfx_python") {
                                 let code = parsed.get("code").and_then(|v| v.as_str()).unwrap_or("");
+                                if self.cfg.qflux.live_gui && gui_launches_solver(code) {
+                                    return tools::ToolOut {
+                                        ok: false,
+                                        content: "实时 GUI 求解请改用 qflux_execute，指定 operation_id 并核对当前工程。未提交求解。".into(),
+                                    };
+                                }
                                 if let Some(reason) = self.precheck_solve_gate(code) {
                                     return tools::ToolOut {
                                         ok: false,
@@ -479,6 +496,7 @@ impl Agent {
                             }
                             let gui_only = native_live || self.cfg.qflux.live_gui;
                             let host_started = std::time::Instant::now();
+                            let previous_gui = self.bound_gui_host.clone();
                             let ensured = self.ensure_qflux_target(mcp_name, requested, gui_only);
                             host_ms += host_started.elapsed().as_millis() as u64;
                             if let Err(error) = ensured {
@@ -494,6 +512,16 @@ impl Agent {
                                 return tools::ToolOut {
                                     ok: false,
                                     content: format!("QFLUX 就绪检查未通过：{error:#}"),
+                                };
+                            }
+                            // 自动重连得到的是新空白窗口，不能在新窗口执行发往旧工程的脚本。
+                            if gui_only && mcp_name.ends_with("__run_qfx_python")
+                                && gui_target_changed(previous_gui.as_deref(), self.bound_gui_host.as_deref())
+                            {
+                                live_target_failed = true;
+                                return tools::ToolOut {
+                                    ok: false,
+                                    content: "原 GUI 宿主已离线，当前绑定已变化。尚未向新窗口发送脚本，请先重新打开并核对目标工程；若已提交求解，请检查日志和末场，勿重复提交。".into(),
                                 };
                             }
                         }

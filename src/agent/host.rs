@@ -1,6 +1,9 @@
 //! QFLUX 宿主准入、绑定、进程检测与重连。
 use super::*;
 
+/// 首次启动时注册可能晚于侧车短探测；等待期间继续响应取消，不重复拉起 GUI。
+const GUI_STARTUP_SECS: u64 = 90;
+
 impl Agent {
     /// 宿主控制工具是否放行：以求解前置证据为准，而不是模型的主观判断。
     pub(super) fn qflux_host_ready(&self) -> bool {
@@ -303,10 +306,10 @@ impl Agent {
                             "无法启动 QFLUX 宿主：{error}（MCP 工具不可用：{first_error:#}）"
                         );
                     }
-                    // 4) 重连成功的场景：工具已恢复，拉起后继续轮询宿主注册（最多 15 秒）
+                    // 4) 重连成功的场景：工具已恢复，拉起后继续轮询宿主注册
                     if reconnected.is_some() {
                         let deadline =
-                            std::time::Instant::now() + std::time::Duration::from_secs(15);
+                            std::time::Instant::now() + std::time::Duration::from_secs(GUI_STARTUP_SECS);
                         let found = poll_hosts_until(deadline, &self.cancel, || {
                             self.qflux_host_list(gui_only)
                         });
@@ -399,13 +402,21 @@ impl Agent {
             // 但部分侧车版本没有 ensure_qflux_host（只提供 list/inspect/select），缺省时
             // 直接走本地回退，避免把「工具不存在」误报成「可执行文件缺失」。
             let ensure_tool = "mcp__qflux-mcp__ensure_qflux_host";
-            if self.mcp.defs().iter().any(|tool| tool.name == ensure_tool) {
+            // 显式指定 GUI，或只有 TF-QFLUX.exe 时，使用本地已解析的启动入口。
+            // 此类安装的侧车可能将缺少旧文件名 QFlux.exe 错报为缺少软件。
+            let root = Path::new(self.cfg.qflux.root.trim());
+            let use_local = !self.cfg.qflux.host_exe.trim().is_empty()
+                || (!root.join("QFlux.exe").is_file() && root.join("TF-QFLUX.exe").is_file());
+            if !use_local && self.mcp.defs().iter().any(|tool| tool.name == ensure_tool) {
                 let _ = self.mcp.call_long(
                     ensure_tool,
-                    &serde_json::json!({"wait_timeout_sec": 20}).to_string(),
+                    &serde_json::json!({"wait_timeout_sec": GUI_STARTUP_SECS}).to_string(),
                     &self.cancel,
                 );
-                hosts = self.qflux_host_list(gui_only).unwrap_or_default();
+                hosts = self.qflux_host_list(gui_only)?;
+                if hosts.is_empty() && !running_qflux_processes().is_empty() {
+                    anyhow::bail!("QFLUX 窗口已启动但尚未完成注册，未重复启动；请核对监听状态");
+                }
             }
             if hosts.is_empty() {
                 // 回退：Agent 本地直接拉起（显式配置优先，其次 QFlux.exe / TF-QFLUX.exe --lc / qfxConsole.exe ui）
@@ -433,7 +444,7 @@ impl Agent {
                     .spawn()
                     .map_err(|error| anyhow::anyhow!("无法启动 QFLUX 宿主：{error}"))?;
                 // 每次状态查询限时两秒，总轮询受墙钟截止时间约束。
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(GUI_STARTUP_SECS);
                 let mut exit_status = None;
                 while hosts.is_empty() && std::time::Instant::now() < deadline {
                     if self.cancel.load(Ordering::SeqCst) {
@@ -569,6 +580,11 @@ mod pipe_tests {
     }
 }
 
+/// 首次选中宿主不算切换；原有绑定消失或变更时，旧脚本必须暂停。
+pub(super) fn gui_target_changed(old: Option<&str>, new: Option<&str>) -> bool {
+    old.is_some() && old != new
+}
+
 pub(super) fn qflux_requires_host(name: &str) -> bool {
     crate::workflow_config::is_host_control_tool(name)
 }
@@ -622,14 +638,14 @@ pub(super) fn qflux_case_root(cfg: &Config, wf: &Workflow) -> PathBuf {
 }
 
 /// 工程文件必须像真实产物，不能是 write_file 写入的占位文本。
-/// .qfx：本机 QFLUX 工程实际是未压缩 tar 归档，要求 ustar 头且不小于 1 KiB；
+/// .qfx：兼容 ustar 和带 TENFONG 项目清单的 HDF5 工程，且不小于 1 KiB；
 /// .memory：求解 case 二进制，要求不小于 4 KiB。
 pub(super) fn is_real_qflux_project_file(path: &Path, name: &str) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
     if name.ends_with(".qfx") {
-        meta.len() >= 1024 && crate::adapters::is_tar_archive(path)
+        meta.len() >= 1024 && (crate::adapters::is_tar_archive(path) || crate::adapters::is_qflux_hdf_project(path))
     } else if name.ends_with(".memory") {
         meta.len() >= 4096
     } else {
@@ -638,7 +654,7 @@ pub(super) fn is_real_qflux_project_file(path: &Path, name: &str) -> bool {
 }
 
 /// 案例目录中是否已有 QFLUX 工程：03_project 下层级不超过 4 的真实 .qfx 或 .memory。
-/// 只认真实产物：.qfx 必须带 tar 头（本机 QFLUX 工程格式）且不小于 1 KiB，
+/// 只认真实产物：.qfx 须符合已知工程格式且不小于 1 KiB，
 /// .memory 求解 case 不小于 4 KiB；空文件或一行文本占位不视为已有工程，
 /// 避免模型用 write_file 写一个空/占位 .qfx 伪造证据绕过宿主门禁。
 /// 只扫描 03_project 且限制 4 层，避免大案例目录拖慢每轮工具下发。

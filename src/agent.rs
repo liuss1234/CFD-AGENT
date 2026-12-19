@@ -365,7 +365,7 @@ impl Agent {
         }
     }
 
-    /// GUI 求解准入门禁：脚本中出现求解启动特征时，要求案例已通过前处理验收。
+    /// 非原生 GUI 启动路径必须已有可验收的核心 CASE。
     /// 没有 03_project 的外部工程不在门禁范围内，避免误伤手工打开的 GUI 工程。
     fn gui_solve_gate(&self, code: &str) -> Option<String> {
         if !gui_launches_solver(code) {
@@ -395,6 +395,71 @@ impl Agent {
         }
         None
     }
+}
+
+/// 仅接受明确在界面启动的官方指令。普通外部求解、非 UI 分支和混合调用仍走核心 CASE 检查。
+fn native_gui_start(code: &str) -> bool {
+    let mut calls = 0;
+    for line in code.lines().map(str::trim).filter(|s| !s.starts_with('#')) {
+        if !gui_launches_solver(line) {
+            continue;
+        }
+        let statement = line.split_once('#').map_or(line, |(code, _)| code);
+        let compact: String = statement.chars().filter(|c| !c.is_whitespace()).collect();
+        let Some((module, params)) = compact.split_once(".ICmdStartSolver(") else {
+            return false;
+        };
+        if module.is_empty() || !module.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            || !matches!(params, "True)" | "True,1)" | "True,2)" | "UI=True)" | "UI=True,RecalcDecision=1)" | "UI=True,RecalcDecision=2)")
+        {
+            return false;
+        }
+        calls += 1;
+    }
+    calls == 1
+}
+
+/// GUI 自行从已保存的工程生成核心 CASE，不能先要求上一次离线计算的 memory 文件。
+/// 预检仍由调用方执行。只允许 03_project 下的明确 QFX，并在已选窗口内复核当前工程。
+fn checked_gui_start(root: &Path, code: &str) -> anyhow::Result<String> {
+    use anyhow::{ensure, Context};
+    let (_, setup) = crate::precheck::latest_setup(root).context("缺少求解设置")?;
+    let file = setup.pointer("/files/QFlux").and_then(|v| v.as_str())
+        .context("请在 setup 的 files.QFlux 中填写已保存的 GUI 工程路径")?;
+    let path = root.join(file);
+    let project = root.join(crate::tools::DIR_PROJECT).canonicalize()?;
+    let full = path.canonicalize().context("GUI 工程未保存或路径无效")?;
+    ensure!(project.starts_with(root.canonicalize()?) && full.starts_with(&project)
+        && full.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("qfx"))
+        && is_real_qflux_project_file(&full, "project.qfx"), "GUI 工程须为当前案例 03_project 内的有效 QFX");
+    ensure!(!project.join(crate::adapters::CORE_SUBDIR).exists(), "原生 GUI 工程不能与离线 core 目录混用，请使用独立案例");
+    ensure!(full.parent() == Some(project.as_path())
+        && crate::run_store::input_for_run(&project)?.canonicalize()? == full,
+        "GUI 原生求解需要 03_project 根目录中唯一的源 QFX");
+    ensure!(!project.join("active_run.json").exists(), "已有离线运行记录，请使用独立的 GUI 案例以免混用末场");
+    let expected = serde_json::to_string(&full)?;
+    let output_dir = serde_json::to_string(&project)?;
+    let guard = format!(
+        "from qfxPyApi.qxmod import runtime as _qfa_runtime\n\
+         from pathlib import Path as _QfaPath\n\
+         _qfa_current = _qfa_runtime.getActiveModel()\n\
+         if not _qfa_current.currentCase or not _QfaPath(_qfa_current.currentCase).samefile({expected}) or not len(_qfa_current.qxZoneMng) or not _QfaPath(_qfa_current.solverSet.iteration.folder).samefile({output_dir}):\n    raise RuntimeError('当前 GUI 工程、网格或求解目录与预检不一致，请确认输出目录为 03_project，未启动求解')\n"
+    );
+    // 在提交处检查，避免同一段脚本先切换工程；保持脚本原有缩进。
+    let mut checked = String::new();
+    for line in code.lines() {
+        if !line.trim_start().starts_with('#') && gui_launches_solver(line) {
+            let indent = &line[..line.len() - line.trim_start().len()];
+            for guard_line in guard.lines() {
+                checked.push_str(indent);
+                checked.push_str(guard_line);
+                checked.push('\n');
+            }
+        }
+        checked.push_str(line);
+        checked.push('\n');
+    }
+    Ok(checked)
 }
 
 #[cfg(test)]

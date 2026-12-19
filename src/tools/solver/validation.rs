@@ -379,15 +379,14 @@ pub(in crate::tools) fn verify_solve_with_logs(
             detail: format!("残差阈值无效：{tolerance}；必须是大于 0 的有限数值。"),
         };
     }
-    // 当前安装版把残差与数据写入 core/data；旧案例仍兼容工程根目录。
     let dirs = [result_data_dir(dir)];
-    let mut records = dirs
-        .iter()
-        .map(|candidate| read_residuals(candidate))
-        .find(|records| !records.is_empty())
-        .unwrap_or_default();
-    let mut source_note = String::new();
-    if records.is_empty() {
+    let mut records = read_residuals(&monitor_dir(dir));
+    let mut source_note = if gui_output(dir).is_some() {
+        "（GUI 原生监测目录）".to_string()
+    } else {
+        String::new()
+    };
+    if records.is_empty() && gui_output(dir).is_none() {
         // P1：本机 QFLUX 只把残差打到 stdout，缺失 dat 文件时回退解析运行日志
         if let Some(series) = read_log_residuals(log_dirs) {
             source_note = format!("（无 *-Residual.dat，残差回退取自求解日志 {}）", series.file);
@@ -533,6 +532,60 @@ pub(in crate::tools) fn verify_solve_with_logs(
     }
 }
 
+/// GUI 将末场放在 QFX 旁，监测量和核心 CASE 则写入同名前缀的 *_data。
+/// 已有离线运行或旧 core 时不混用；同目录多个 QFX 时拒绝猜测。
+fn gui_output(dir: &Path) -> Option<PathBuf> {
+    if dir.join("active_run.json").exists() || dir.join("run.json").exists()
+        || dir.join(adapters::CORE_SUBDIR).is_dir() {
+        return None;
+    }
+    let qfx = crate::run_store::input_for_run(dir).ok()?;
+    let stem = qfx.file_stem()?.to_str()?;
+    let output = dir.join(format!("{stem}_data"));
+    if !output.is_dir() { return None; }
+    Some(output)
+}
+
+fn monitor_dir(dir: &Path) -> PathBuf {
+    gui_output(dir).map(|path| path.join("monitor")).unwrap_or_else(|| result_data_dir(dir))
+}
+
+/// 检查 GUI 任务的完成证据。启动请求返回成功、旧日志或初始化 DAT 均不能作为验收。
+pub(super) fn verification_memory(dir: &Path) -> Result<PathBuf> {
+    let Some(output) = gui_output(dir) else {
+        return adapters::resolve_core_memory(&dir.join(adapters::CORE_SUBDIR).join("case"))
+            .context("运行目录内缺少核心 CASE 文件，请重新执行前处理");
+    };
+    let qfx = crate::run_store::input_for_run(dir)?;
+    let stem = qfx.file_stem().and_then(|s| s.to_str()).context("GUI 工程名无效")?;
+    let log = output.join("solver.log");
+    let memory = output.join("tmp").join(format!("{stem}.memory"));
+    let (_, dat) = final_field(dir)?;
+    let base = dir.canonicalize()?;
+    for p in [&memory, &dat, &qfx, &log, &output.join("monitor")] {
+        if !p.canonicalize().is_ok_and(|resolved| resolved.starts_with(&base)) {
+            bail!("GUI 证据缺失或不在当前运行目录：{}", p.display());
+        }
+    }
+    let text = read_log_tail(&log, 1024 * 1024)?;
+    let last = text.lines().rev().map(str::trim).find(|s| !s.is_empty());
+    if last != Some("solver finished, code = 0") {
+        bail!("GUI 求解尚未成功结束，未通过末场验收：{}", log.display());
+    }
+    let saved = text.lines().rev()
+        .find_map(|s| s.trim().strip_prefix("Save data to:"))
+        .context("GUI 日志缺少本次完整末场的保存记录")?;
+    let target = dir.join(saved.trim());
+    if !dat.file_name().is_some_and(|name| name.to_string_lossy().starts_with(&format!("{stem}-")))
+        || target.canonicalize()? != dat.canonicalize()?
+        || !memory.is_file() || memory.metadata()?.len() == 0
+        || dat.metadata()?.modified()? < memory.metadata()?.modified()?
+    {
+        bail!("GUI 末场文件与当前工程或本次求解记录不一致");
+    }
+    Ok(memory)
+}
+
 pub(in crate::tools) fn result_data_dir(dir: &Path) -> PathBuf {
     let data = dir.join(adapters::CORE_SUBDIR).join("data");
     if data.is_dir() {
@@ -555,7 +608,7 @@ pub(in crate::tools) fn validate_final_field(ctx: &mut ToolCtx, dir: &Path, chec
                 report["zones"].as_array().map_or(0, Vec::len)
             ));
             let limits = &report["native_residual_limits"];
-            for series in read_residuals(&result_data_dir(dir)) {
+            for series in read_residuals(&monitor_dir(dir)) {
                 let region = series.file.strip_suffix("-Residual.dat").unwrap_or("");
                 for (name, value) in series.values {
                     if let Some(limit) = limits

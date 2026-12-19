@@ -498,6 +498,33 @@ pub(crate) fn is_tar_archive(path: &Path) -> bool {
     &header[257..262] == b"ustar" || &header[257..265] == b"ustar\x0000"
 }
 
+/// 新版 TF-QFLUX 项目是 HDF5，CGNS 也使用 HDF5，不能只检查文件头。
+/// 只探测首个元数据区内的项目清单；网格/求解验收仍由独立回读完成。
+pub(crate) fn is_qflux_hdf_project(path: &Path) -> bool {
+    let Ok(mut file) = File::open(path) else { return false };
+    let mut magic = [0u8; 8];
+    if file.read_exact(&mut magic).is_err() || &magic != b"\x89HDF\r\n\x1a\n" {
+        return false;
+    }
+    let mut buf = Vec::new();
+    if file.take(64 * 1024).read_to_end(&mut buf).is_err() { return false; }
+    // 用完整 JSON 对象识别厂商、产品及实际网格/工况，避免把普通 HDF5 当作工程。
+    for (i, _) in buf.iter().enumerate().filter(|(_, b)| **b == b'{').take(32) {
+        let mut values = serde_json::Deserializer::from_slice(&buf[i..]).into_iter::<serde_json::Value>();
+        let Some(Ok(value)) = values.next() else { continue };
+        let has_list = |key: &str| value[key].as_array().is_some_and(|list| {
+            list.iter().any(|v| v.as_str().is_some_and(|s| s.ends_with(".json")))
+        });
+        if value["company"] == "TENFONG"
+            && value["product"].as_str().is_some_and(|s| s.eq_ignore_ascii_case("QFlux"))
+            && has_list("mesh") && has_list("case")
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// 把 .qfx 输入统一转换为 uiToCore 可接受的工程目录。
 ///
 /// - 输入是目录：原样返回；

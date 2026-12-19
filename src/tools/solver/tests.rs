@@ -603,3 +603,56 @@ fn qflux_run_dispatch_records_stage_and_blocks_retry() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// GUI 真机目录约定：末场在根目录，监测和 CASE 在同名 *_data 下。
+#[test]
+fn gui_verify_reads_matching_monitor_and_rejects_wrong_run() {
+    let (root, mut cfg, mut wf, cancel) = setup_verify_case("gui-layout");
+    let dir = root.join(DIR_PROJECT);
+    // 将测试夹具里的 CLI 目录移开，避免把离线输出当作实时 GUI 结果。
+    std::fs::rename(dir.join(adapters::CORE_SUBDIR), dir.join("unused-cli")).unwrap();
+    test_field_reader(&root, &mut cfg);
+    let sub = dir.join("model_data");
+    std::fs::create_dir_all(sub.join("tmp")).unwrap();
+    std::fs::create_dir_all(sub.join("monitor")).unwrap();
+    std::fs::write(sub.join("tmp/model.memory"), b"gui case").unwrap();
+    let dat = dir.join("model-00002.dat");
+    let res = sub.join("monitor/fluid-Residual.dat");
+    let log = sub.join("solver.log");
+    std::fs::write(&dat, b"field").unwrap();
+    std::fs::write(&res, "#iter continuity U.x\n1 1 1\n2 1e-7 2e-7\n").unwrap();
+    let mut emit = |_: ToolEv| {};
+    let mut ctx = ToolCtx { cfg: &mut cfg, wf: &mut wf, cancel: &cancel, emit: &mut emit };
+    for invalid in ["Save data to: model-00002.dat\nsolver finished, code = 1",
+        "Save data to: model-00002.dat\nsolver finished, code = 0\nstarting",
+        "Save data to: old-00002.dat\nsolver finished, code = 0"] {
+        std::fs::write(&log, invalid).unwrap();
+        assert!(!execute("qflux_verify", "{}", &mut ctx).ok);
+        assert!(!ctx.wf.solve_done);
+    }
+    std::fs::write(&log, format!("Save data to: {}\nsolver finished, code = 0\n", dat.display())).unwrap();
+    let ok = execute("qflux_verify", "{}", &mut ctx);
+    assert!(ok.ok && ctx.wf.solve_done, "{}", ok.content);
+    std::fs::write(&res, "#iter continuity U.x\n1 1 1\n3 1e-7 2e-7\n").unwrap();
+    assert!(!execute("qflux_verify", "{}", &mut ctx).ok);
+    assert!(!ctx.wf.solve_done);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn verified_cgns_must_match_its_setup_and_case() {
+    let (root, _, _, _) = setup_verify_case("gui-cgns");
+    let folder = root.join("02_mesh");
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("mesh.cgns");
+    std::fs::write(&path, b"test mesh").unwrap();
+    let hash = crate::validation::sha256(&path).unwrap();
+    assert!(!validated_setup_mesh(&root, &path, &hash));
+    crate::run_store::write_json(&root.join("03_project/model.setup.json"),
+        &json!({"mesh":{"source_cgns":"02_mesh/mesh.cgns","sha256":hash}})).unwrap();
+    assert!(validated_setup_mesh(&root, &path, &hash));
+    assert!(!validated_setup_mesh(&root, &path, "different"));
+    let other = folder.join("other.cgns");
+    std::fs::copy(&path, &other).unwrap();
+    assert!(!validated_setup_mesh(&root, &other, &hash));
+    let _ = std::fs::remove_dir_all(root);
+}

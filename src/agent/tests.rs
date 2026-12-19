@@ -1005,3 +1005,57 @@ fn duplicate_pdf_attachment_reuses_the_same_cache_entry() {
     assert!(first.contains("duplicate cache body") && second.contains("duplicate cache body"));
     std::fs::remove_dir_all(workspace).unwrap();
 }
+
+/// 同一种 HDF5 容器既可能是 CGNS 网格也可能是 TF-QFLUX 工程。
+#[test]
+fn gui_accepts_hdf_project_manifest_but_not_a_mesh() {
+    let root = std::env::temp_dir().join(format!("gui-project-{}", crate::run_store::unique_id()));
+    let dir = root.join("03_project");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("sample.qfx");
+    let mut data = vec![0; 4120];
+    data[..8].copy_from_slice(b"\x89HDF\r\n\x1a\n");
+    std::fs::write(&file, &data).unwrap();
+    assert!(!has_qflux_project(&root));
+    data.extend_from_slice(br#"{"company":"TENFONG","product":"QFlux","mesh":["mesh-01.json"]}"#);
+    std::fs::write(&file, &data).unwrap();
+    assert!(!has_qflux_project(&root));
+    data.extend_from_slice(br#"{"version":872449,"company":"TENFONG","product":"QFlux","mesh":["mesh-01.json"],"case":["case-01.json"]}"#);
+    std::fs::write(&file, &data).unwrap();
+    assert!(has_qflux_project(&root));
+    assert!(!crate::adapters::is_tar_archive(&file));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// QFLUX 在 UI 请求启动后生成临时 CASE，首次点击时尚无离线 memory。
+#[test]
+fn gui_start_gate_binds_to_saved_project_only() {
+    let root = std::env::temp_dir().join(format!("qfa-native-{}", crate::run_store::unique_id()));
+    let project = root.join("03_project");
+    std::fs::create_dir_all(&project).unwrap();
+    let code = "from qfxPyApi import qxcmd\nqxcmd.ICmdStartSolver(True, 1)\n";
+    assert!(native_gui_start(code));
+    assert!(native_gui_start("qxcmd.ICmdStartSolver(True, 1) # GUI 重新计算"));
+    for bad in ["qxcmd.ICmdStartSolver(False, 1)", "qxcmd.ICmdRun()", "qxcmd.ICmdStartQSolver(True)",
+        "qxcmd.ICmdStartSolver(True, 1)\nqxcmd.ICmdRun()", "qxcmd.ICmdStartSolver(True,1); other()"] {
+        assert!(!native_gui_start(bad), "{bad}");
+    }
+    assert!(checked_gui_start(&root, code).is_err());
+    std::fs::write(project.join("model.setup.json"), r#"{"files":{"QFlux":"03_project/model.qfx"}}"#).unwrap();
+    assert!(checked_gui_start(&root, code).is_err());
+    std::fs::write(project.join("model.qfx"), fake_qfx(2048)).unwrap();
+    let checked = checked_gui_start(&root, code).unwrap();
+    assert!(checked.find("samefile(").unwrap() < checked.find(".ICmdStartSolver(").unwrap());
+    assert_eq!(checked.matches(".ICmdStartSolver(").count(), 1);
+    std::fs::write(project.join("active_run.json"), b"{}").unwrap();
+    assert!(checked_gui_start(&root, code).is_err());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn live_script_is_not_replayed_after_automatic_host_switch() {
+    assert!(!gui_target_changed(None, Some("gui-1")));
+    assert!(!gui_target_changed(Some("gui-1"), Some("gui-1")));
+    assert!(gui_target_changed(Some("gui-1"), Some("gui-2")));
+    assert!(gui_target_changed(Some("gui-1"), None));
+}

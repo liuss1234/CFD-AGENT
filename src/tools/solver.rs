@@ -368,6 +368,20 @@ pub(super) fn tool_qflux_run(args: &Value, ctx: &mut ToolCtx, outcome: &mut supe
     rep.into_result()
 }
 
+/// QFX/任意外部网格的只读检查不应改变本案例网格基线。只有独立验收通过且匹配
+/// 当前 setup 的米制 CGNS 和源哈希，才能确认 MSH 转换后生成的这个新输入。
+fn validated_setup_mesh(root: &Path, input: &Path, digest: &str) -> bool {
+    let Some((_, setup)) = crate::precheck::latest_setup(root) else { return false };
+    let Some(raw) = setup.pointer("/mesh/source_cgns").and_then(Value::as_str) else { return false };
+    let (Ok(mesh), Ok(actual), Ok(source), Ok(base)) = (
+        root.join(crate::tools::DIR_MESH).canonicalize(), input.canonicalize(),
+        root.join(raw).canonicalize(), root.canonicalize()
+    ) else { return false };
+    mesh.starts_with(&base) && actual.starts_with(&mesh) && source == actual
+        && actual.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cgns"))
+        && setup.pointer("/mesh/sha256").and_then(Value::as_str) == Some(digest)
+}
+
 /// 独立回读只能执行固定验收脚本，不能由模型借此提交任意后台 API 代码。
 pub(super) fn tool_qflux_validate(args: &Value, ctx: &mut ToolCtx, outcome: &mut super::outcome::ToolOutcome) -> Result<String> {
     outcome.stage = Some(ctx.wf.stage);
@@ -448,6 +462,12 @@ pub(super) fn tool_qflux_validate(args: &Value, ctx: &mut ToolCtx, outcome: &mut
     outcome.report(&input, "qflux_input", &report, report["validation"]["passed"].as_bool()==Some(true));
     if report["validation"]["passed"].as_bool()!=Some(true) { bail!("验收脚本未提供通过证据：{}",report_path.display()); }
     outcome.artifact(&case_root(ctx), &input, "qflux_input", None, false, Some(&before));
+    if extension == "cgns" && ctx.wf.geometry_done
+        && validated_setup_mesh(&case_root(ctx), &input, &before)
+    {
+        ctx.wf.mesh_done = true;
+        outcome.metrics.insert("validated_setup_mesh".into(), json!(true));
+    }
     Ok(format!("{label}\n独立验收通过：{}\n报告：{}\n本结果不证明接口耦合、收敛或当前 GUI 已更新。",report["validation"],report_path.display()))
 }
 
@@ -580,8 +600,7 @@ fn verify_current_run(ctx: &mut ToolCtx, outcome: &mut super::outcome::ToolOutco
     }
     let dir = crate::run_store::active(&project)
         .context("当前没有通过前处理验收的运行目录，请先执行 qflux_run stage=preprocess")?;
-    let memory = adapters::resolve_core_memory(&dir.join(adapters::CORE_SUBDIR).join("case"))
-        .context("运行目录内缺少核心 CASE 文件，请重新执行前处理")?;
+    let memory = validation::verification_memory(&dir)?;
     let tolerance = ctx.cfg.qflux.residual_tolerance;
     let mut check = solve_check(ctx, &dir);
     let data = result_data_dir(&dir);
@@ -620,7 +639,10 @@ fn verify_current_run(ctx: &mut ToolCtx, outcome: &mut super::outcome::ToolOutco
     validate_final_field(ctx, &dir, &mut check, outcome);
     if check.ok {
         // 回读期间可能刚好切换了活动运行，或出现了更新的末场。
-        if crate::run_store::active(&project)? != dir || final_field(&dir)? != final_field_result? {
+        if crate::run_store::active(&project)? != dir
+            || final_field(&dir)? != final_field_result?
+            || validation::verification_memory(&dir)? != memory
+        {
             bail!("校验期间活动运行或末场已变化，请重新执行 qflux_verify");
         }
     }

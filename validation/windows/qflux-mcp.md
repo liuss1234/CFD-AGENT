@@ -1,6 +1,6 @@
 # QFLUX MCP 与 Python 脚本说明书
 
-适用于 QFLUX Agent v0.1.61。以下名称以本次 Windows 安装的服务工具表和 Python 声明为准，其他版本先查本机。示例中的调用名是 MCP 工具名，不是 PowerShell 命令；在 Agent 内部，工具名带 `mcp__qflux-mcp__` 前缀。
+适用于 QFLUX Agent v0.1.63。以下名称以本次 Windows 安装的服务工具表和 Python 声明为准，其他版本先查本机。示例中的调用名是 MCP 工具名，不是 PowerShell 命令；在 Agent 内部，工具名带 `mcp__qflux-mcp__` 前缀。
 
 ## 1. 先区分三个入口
 
@@ -100,4 +100,10 @@ print(json.dumps({"zones": len(m.qxZoneMng), "boundaries": len(m.boundaryMng)}, 
 | `blocked by policy` | 启动请求可能在进入 Windows 前被执行环境拒绝。与软件报错、UAC 取消是不同层次。 |
 | 需要手工执行管理员操作 | Windows 设置页 → 环境诊断 → 打开管理员 PowerShell。核对路径并由本人确认，系统按 UAC 策略处理。仅该独立窗口拥有管理员权限；不向模型开放、不自动输入命令。 |
 
-本次验证覆盖了真实 MCP 握手、文档、完整声明、脚本正反例、离线求解与原生出图。**不把它记为对已打开 GUI 宿主的实时执行验收。**
+## 7. v0.1.63 实时 GUI 验收顺序
+
+1. 在新的案例下保存唯一 QFX，路径为 `03_project/model.qfx`，同时写入 setup 的 `files.QFlux`。求解输出目录设为 `03_project`，不与 CLI 的 active_run 或 core 混用。
+2. 通过独立回读确认工程正确。实测直接从网格导入状态启动曾使宿主掉线；确认已保存且没有待保留的内存编辑时，用 `ICmdOpenCaseParameter.onlyLoadCase=True` 重开该工程，复核当前路径、网格和边界。
+3. 预检通过后，用带唯一 operation_id 的 `qflux_execute` 单独提交 `qxcmd.ICmdStartSolver(True, 1)`。只在新工程或确定需要重算时选择 1。不要在轮询中重复提交。
+4. 核对 `getSolverRunStatus()` 和活动结果路径。窗口消失时暂停，检查已有日志和 DAT，不能把新窗口当作原工程。结果只认当前工程的 `model_data/solver.log`、`model_data/tmp/model.memory`、`model_data/monitor` 和非零迭代 DAT。调用 `qflux_verify` 后再出图。
+5. 原生界面导出走 R12：切片 → 切换标量 → buildField → 确认相机、显隐与色带 → ICmdExportPostImage。验证 PNG 非空，且载入的结果与独立验收 DAT 一致。[本次验证](../README.md#v0163)。
