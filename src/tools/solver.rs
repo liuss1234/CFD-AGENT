@@ -13,6 +13,7 @@ use crate::tools::solver::validation::{apply_solve_check, read_residuals, verify
 
 pub(super) mod validation;
 pub(super) mod recipe;
+mod project;
 
 /// 求解核验统一入口。
 ///
@@ -463,13 +464,19 @@ pub(super) fn tool_qflux_validate(args: &Value, ctx: &mut ToolCtx, outcome: &mut
     outcome.report(&input, "qflux_input", &report, report["validation"]["passed"].as_bool()==Some(true));
     if report["validation"]["passed"].as_bool()!=Some(true) { bail!("验收脚本未提供通过证据：{}",report_path.display()); }
     outcome.artifact(&case_root(ctx), &input, "qflux_input", None, false, Some(&before));
+    let can_init = extension == "cgns" && project::register(&case_root(ctx), &input, &before, &report)?;
+    let hint = if can_init && ctx.cfg.qflux.live_gui && ctx.wf.mesh_done
+        && crate::precheck::latest_setup(&case_root(ctx)).is_none()
+    {
+        "\n若为新建单区稳态等温液体层流，请直接用 qflux_execute 的 init_project(input=本次 CGNS, operation_id)。无需手写 setup、先行导入或重复选择宿主。"
+    } else { "" };
     if extension == "cgns" && ctx.wf.geometry_done
         && validated_setup_mesh(&case_root(ctx), &input, &before)
     {
         ctx.wf.mesh_done = true;
         outcome.metrics.insert("validated_setup_mesh".into(), json!(true));
     }
-    Ok(format!("{label}\n独立验收通过：{}\n报告：{}\n本结果不证明接口耦合、收敛或当前 GUI 已更新。",report["validation"],report_path.display()))
+    Ok(format!("{label}\n独立验收通过：{}\n报告：{}\n本结果不证明接口耦合、收敛或当前 GUI 已更新。{hint}",report["validation"],report_path.display()))
 }
 
 /// 校验 expected 清单的必填结构，避免把空壳 JSON 当作验收依据。

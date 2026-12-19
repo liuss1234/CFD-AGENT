@@ -566,6 +566,11 @@ impl Agent {
                                 &directory, &mcp_args, self.bound_gui_host.as_deref().unwrap_or(""),
                                 mcp_timeout, &self.cancel, |line| emit(ToolEv::Log(line)), send,
                             )
+                        } else if let Some(receipt) = host::verified_control_receipt(
+                            mcp_name, self.cfg.qflux.live_gui, self.bound_gui_host.as_deref(),
+                        ) {
+                            // ensure_qflux_target 已选择且回读了 GUI，不再让侧车二次启动或选择。
+                            Ok((receipt, Vec::new()))
                         } else {
                             send(&mcp_args)
                         };

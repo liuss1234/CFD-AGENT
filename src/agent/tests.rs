@@ -1068,3 +1068,26 @@ fn live_script_is_not_replayed_after_automatic_host_switch() {
     assert!(gui_target_changed(Some("gui-1"), Some("gui-2")));
     assert!(gui_target_changed(Some("gui-1"), None));
 }
+
+#[test]
+fn verified_host_receipt_only_for_completed_gui_management() {
+    let (mut agent, root) = qflux_preflight_fixture(r#"[{"host_id":"gui-910000"}]"#);
+    let ensure = "mcp__qflux-mcp__ensure_qflux_host";
+    for name in [ensure, "mcp__qflux-mcp__select_qflux_host"] {
+        assert!(verified_control_receipt(name, true, None).is_none());
+        agent.ensure_qflux_target(name, None, true).unwrap();
+        let receipt = verified_control_receipt(name, true, agent.bound_gui_host.as_deref()).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&receipt).unwrap();
+        assert_eq!(value["host_id"], "gui-910000");
+        assert!(verified_control_receipt(name, false, Some("gui-910000")).is_none());
+    }
+    for name in ["mcp__other__ensure_qflux_host", "mcp__qflux-mcp__run_qfx_python"] {
+        assert!(verified_control_receipt(name, true, Some("gui-910000")).is_none());
+    }
+    drop(agent);
+    qflux_fixture_cleanup(&root);
+}
+
+#[cfg(windows)]
+#[path = "../../validation/windows/project_live.rs"]
+mod project_live;

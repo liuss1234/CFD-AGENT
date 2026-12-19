@@ -1,6 +1,6 @@
 # QFLUX MCP 与 Python 脚本说明书
 
-适用于 QFLUX Agent v0.1.64。以下名称以本次 Windows 安装的服务工具表和 Python 声明为准，其他版本先查本机。示例中的调用名是 MCP 工具名，不是 PowerShell 命令；在 Agent 内部，工具名带 `mcp__qflux-mcp__` 前缀。
+适用于 QFLUX Agent v0.1.67。以下名称以本次 Windows 安装的服务工具表和 Python 声明为准，其他版本先查本机。示例中的调用名是 MCP 工具名，不是 PowerShell 命令；在 Agent 内部，工具名带 `mcp__qflux-mcp__` 前缀。
 
 ## 1. 先区分三个入口
 
@@ -28,6 +28,28 @@ Select-String -LiteralPath "$root\qfxPyApi\qxcmd.pyi" -Pattern 'def ICmdOpenCase
 - **检查结果**：`qflux_verify` 不启动求解。它会启动独立回读进程，核对当前 QFX、DAT、残差和场变量。截图或残差单独达标不能替代读场。
 
 ### 固定动作
+
+### 新建单区层流工程（v0.1.67）
+
+以下是四个 **Agent 的 qflux_execute 动作**，不是新增的厂商 MCP 方法。适用于新建、单区、单入口/单出口/单壁面、稳态不可压、等温恒物性液体层流，无运动、重力和耦合接口。不能用于已加载网格、已有结果、多区、传热或湍流工程。旧工程仍可使用下表中的原有动作。
+
+在实时模式下，先按正常流程完成几何及网格阶段。将 CGNS 放在案例的 `02_mesh` 中，用本版 `qflux_validate` 验收（例如 `{"input":"02_mesh/pipe.cgns","expected":"02_mesh/pipe.expected.json"}`）。确认为新案例及空白 GUI 后，以下每行是一次独立的 `qflux_execute` 调用，收到成功回执后再继续：
+
+```jsonl
+{"action":"init_project","input":"02_mesh/pipe.cgns","cores":2,"max_iterations":300,"residual_limit":1e-6,"operation_id":"pipe_init"}
+{"action":"set_material","density_kg_m3":997,"viscosity_pa_s":0.00089,"operation_id":"pipe_water"}
+{"action":"convert_boundary","speed_m_s":0.01,"gauge_pa":0,"operation_id":"pipe_bc"}
+{"action":"save_project","operation_id":"pipe_save"}
+```
+
+- `init_project` 校验来源路径、SHA-256、尺寸、体单元数、节点数、边界及分区。内含导入，不再先调用 `import_mesh`。默认边界名为 `inlet`、`outlet`、`Wall`；其他命名用 `inlet`、`outlet`、`wall` 三个参数显式对应。默认 1 核、300 步、连续性和动量阈值 1e-6。
+- `set_material` 要求正的密度和动力黏度（不是运动黏度）。仅设置等温液体；温度和参考压力从实际工程回读，热物性不用于传热计算。
+- `convert_boundary` 同时设置法向速度入口、表压出口和无滑移壁面，允许将网格导入后的总压入口转为速度入口；回读验证类型、值和单位。不同于仅修改已有常量值的 `set_boundary`。
+- `save_project` 配置残差、质量流量与面积平均静压监测、并行核数、最大步数和输出路径，写入与网格同名的 `03_project/pipe.qfx`、`03_project/pipe.setup.json`。边界监测器记录在 `boundary_monitors`，不冒充单独圆形检测面或已取得的测量值。
+- 前三步在 `00_agent/gui-project.json` 留下草稿并返回 `next` 和 `required`，不代表工程已保存。切换宿主、网格变化、已有目标或求解器忙时不继续写入。相同请求重试沿用原 `operation_id`；若已失败，先检查回执和 GUI 中的实际状态，不要换编号盲目重试。
+- 保存后在独立进程用 `qflux_validate` 的 `input=03_project/pipe.qfx` 和原始 `expected` 验证，再运行 `qflux_precheck`。上述四个动作均不启动求解。工具遇到已选中且状态核验通过的 GUI 时，直接返回 host_id，不向侧车重复发送 ensure 或 select。
+
+### 已有工程与其他固定动作
 
 使用 `qflux_execute`，而非把动作名交给厂商 MCP。仅限实时 GUI 和当前案例。以下是各自独立的参数示例，不是可以盲目顺序执行的脚本。先确认工程与用户要求，已有检查结果时不重复查询。
 

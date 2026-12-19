@@ -580,6 +580,15 @@ mod pipe_tests {
     }
 }
 
+/// 仅在 ensure_qflux_target 成功返回后使用。非 GUI 和其他服务仍由各自的 MCP 处理。
+pub(super) fn verified_control_receipt(name: &str, live: bool, bound: Option<&str>) -> Option<String> {
+    if !live || !matches!(name, "mcp__qflux-mcp__ensure_qflux_host" | "mcp__qflux-mcp__select_qflux_host") {
+        return None;
+    }
+    let id = bound.filter(|v| !v.is_empty())?;
+    Some(serde_json::json!({"host_id":id,"host_type":"gui","selected":true,"verified":true}).to_string())
+}
+
 /// 首次选中宿主不算切换；原有绑定消失或变更时，旧脚本必须暂停。
 pub(super) fn gui_target_changed(old: Option<&str>, new: Option<&str>) -> bool {
     old.is_some() && old != new

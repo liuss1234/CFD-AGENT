@@ -1,6 +1,6 @@
 # qflux-agent 模块依赖与调用关系清单
 
-> 版本基准：v0.1.66（HEAD 实测，`wc -l` 过滤空行）　｜　统计口径：`src/**/*.rs`，行数为非空行
+> 版本基准：v0.1.67（HEAD 实测，`wc -l` 过滤空行）　｜　统计口径：`src/**/*.rs`，行数为非空行
 > 生成方式：扫描全部 `mod` 声明与 `use crate::` 依赖，并抽取关键函数调用点核对
 
 ---
@@ -9,10 +9,10 @@
 
 | 指标 | 数值 |
 |---|---|
-| Rust 源文件 | 105 个（含测试文件） |
-| 非空代码行 | 48,846 |
+| Rust 源文件 | 106 个（含测试文件） |
+| 非空代码行 | 49,167 |
 | 顶层模块 | 41 个（main.rs 声明） |
-| 对外工具 | 27 个（`tools::defs()`；`qflux_job`、`qflux_execute` 各 7 个固定动作） |
+| 对外工具 | 27 个（`tools::defs()`；`qflux_job` 7 个、`qflux_execute` 11 个固定动作） |
 | 界面视图 | 4 个（Chat / History / Results / Settings） |
 | 工作流阶段 | 4 个（几何 → 网格 → 求解 → 后处理） |
 
@@ -79,17 +79,17 @@
 | 文件 | 非空行 | 职责 |
 |---|---:|---|
 | `agent.rs` | 447 | Agent 线程外壳：命令/事件通道、`run` 循环、字段定义、`spawn` 接线 |
-| `agent/turn.rs` | 888 | `turn` 主循环：LLM 调用编排、工具调度、历史裁剪、失败熔断 |
-| `agent/host.rs` | 1,036 | QFLUX 宿主预检、窗口绑定、重连、进程存活探测 |
+| `agent/turn.rs` | 893 | `turn` 主循环：LLM 调用编排、工具调度、历史裁剪、失败熔断 |
+| `agent/host.rs` | 1,044 | QFLUX 宿主预检、窗口绑定、重连、进程存活探测 |
 | `agent/context.rs` | 379 | 消息组装：附件导入、PDF 预览、上下文摘要 |
-| `agent/tools_ui.rs` | 271 | 工具卡片摘要与默认目的（含 `read_pdf`） |
+| `agent/tools_ui.rs` | 275 | 工具卡片摘要与默认目的（含 `read_pdf`） |
 | `agent/gui_job.rs` | 448 | 实时 GUI 单次执行任务与宿主会话 |
 | `agent/recovery.rs` | 71 | 宿主恢复状态机 |
 | `llm/mod.rs` | 162 | `Msg` / `ToolCall` 定义，按 `Provider` 分发 |
 | `llm/openai.rs` | 441 | OpenAI 兼容协议（SSE 流式、工具调用、用量归一化） |
 | `llm/ollama.rs` | 150 | Ollama 协议适配 |
 | `llm/transport.rs` | 128 | HTTP 传输与取消令牌 |
-| `prompt.rs` | 257 | 系统提示词三段拼装：`stable`（稳定前缀）/ `context`（动态上下文）/ `build` |
+| `prompt.rs` | 258 | 系统提示词三段拼装：`stable`（稳定前缀）/ `context`（动态上下文）/ `build` |
 
 ### 3.3 工具与工作流
 
@@ -100,8 +100,9 @@
 | `tools/files.rs` | 615 | `write_file` / `write_files` / `read_file` / `list_files` |
 | `tools/geometry.rs` | 152 | `run_geometry`（FreeCAD 驱动） |
 | `tools/mesh.rs` | 141 | `run_mesh`（Gmsh 驱动、HEX8 交接提示） |
-| `tools/solver.rs` | 665 | `qflux_validate` / `qflux_run` / `qflux_verify` |
-| `tools/solver/recipe.rs` | 240 | GUI 固定动作参数、工程和末场绑定；内嵌 `tools/solver/gui_actions.py`（Python 不计入 Rust 行数） |
+| `tools/solver.rs` | 672 | `qflux_validate` / `qflux_run` / `qflux_verify` |
+| `tools/solver/project.rs` | 253 | 验收绑定与新建工程动作；内嵌 `tools/solver/gui_project.py` |
+| `tools/solver/recipe.rs` | 262 | GUI 固定动作参数、工程和末场绑定；内嵌 `tools/solver/gui_actions.py`（Python 不计入 Rust 行数） |
 | `tools/solver/validation.rs` | 691 | 求解前置与收敛判据 |
 | `tools/knowledge.rs` | 73 | `search_kb` / `read_kb`（PDF 走抽取文本） |
 | `tools/common.rs` + `common/paths.rs` | 268 + 184 | `ToolCtx`、案例根目录与越界校验 |
@@ -217,6 +218,7 @@
 | `validation` | adapters, config, process, tools |
 | `mcp` | config, llm |
 | `mcp/catalog` | atomic_file, config |
+| `tools/solver/project` | tools, boundary_names, run_store, validation |
 | `tools/solver/recipe` | tools, precheck, run_store, validation |
 | `llm` | config |
 | `skill` | config |
@@ -437,6 +439,6 @@ MCP 工具 → harness
 1. **`config` 是最大公约数**：14 个模块引用。改字段名建议保留 serde 默认值，避免旧 `config.json` 读取失败。
 2. **`tools` ↔ `workflow_config` 循环**：新增阶段或工具时必须两边同步，否则出现「工具能调用但不推进阶段」或反之。
 3. **`qflux_execute` 旁路**：它不经过 `workflow_config`，因此阶段推进依赖 `agent.rs` 内的宿主结果处理；新增宿主工具需评估是否也要旁路。
-4. **`agent/turn.rs` 848 行**：`turn` 函数承担编排、重试、裁剪、落盘、经验归档，是改动风险最高的单点。
+4. **`agent/turn.rs` 893 行**：`turn` 函数承担编排、重试、裁剪、落盘、经验归档，是改动风险最高的单点。
 5. **`ui.rs` 约 120 个字段**：新增界面状态优先放入对应子模块的结构体，避免 `App` 继续膨胀。
 6. **语义 ID 覆盖**：约 100 个交互控件已挂 ID（v0.1.58 新增任务面板 9 类）；新增控件未挂 ID 时测试桩不可见，且不会报错（静默缺口）。

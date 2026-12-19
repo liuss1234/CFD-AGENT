@@ -1,4 +1,5 @@
 //! 将受支持的 GUI 动作转换为内置配方。外部参数只作为 JSON 数据，不拼接用户 Python。
+use super::project;
 use crate::tools::common::paths::{case_root, resolve_case_path};
 use crate::tools::ToolCtx;
 use anyhow::{bail, ensure, Context, Result};
@@ -7,6 +8,10 @@ use serde_json::{json, Value};
 const RECIPES: &str = include_str!("gui_actions.py");
 pub(crate) const ACTIONS: &[&str] = &[
     "inspect",
+    "init_project",
+    "set_material",
+    "convert_boundary",
+    "save_project",
     "import_mesh",
     "open_project",
     "set_boundary",
@@ -19,9 +24,18 @@ pub(crate) fn schema() -> Value {
     json!({"type":"object","properties":{
         "action":{"type":"string","enum":ACTIONS,"description":"优先使用固定动作；不用另写 Python。与 code、script 互斥。"},
         "operation_id":{"type":"string","description":"写操作必填的唯一编号，1–96 位英文、数字、- 或 _。重试沿用相同编号。inspect、solver_status 不填。"},
+        "input":{"type":"string","description":"init_project：刚通过 qflux_validate 的 02_mesh/*.cgns，沿用文件名。"},
+        "inlet":{"type":"string","description":"init_project 入口名，默认 inlet"},
+        "outlet":{"type":"string","description":"init_project 出口名，默认 outlet"},
+        "wall":{"type":"string","description":"init_project 壁面名，默认 Wall"},
+        "cores":{"type":"integer","minimum":1,"maximum":1024,"description":"init_project 并行核数，默认 1"},
+        "max_iterations":{"type":"integer","minimum":1,"maximum":10000000,"description":"init_project 最大步数，默认 300"},
+        "residual_limit":{"type":"number","exclusiveMinimum":0,"maximum":1,"description":"init_project 连续性及动量残差阈值，默认 1e-6"},
+        "density_kg_m3":{"type":"number","exclusiveMinimum":0,"description":"set_material 恒定液体密度 kg/m³，必填"},
+        "viscosity_pa_s":{"type":"number","exclusiveMinimum":0,"description":"set_material 动力黏度 Pa·s，必填"},
         "boundary":{"type":"string","description":"set_boundary：当前工程中已有的速度入口或压力出口名称。"},
-        "speed_m_s":{"type":"number","minimum":0,"description":"法向入口速度 m/s，与 gauge_pa 二选一。"},
-        "gauge_pa":{"type":"number","description":"出口表压 Pa，与 speed_m_s 二选一。"},
+        "speed_m_s":{"type":"number","minimum":0,"description":"法向入口速度 m/s，convert_boundary 两项都填；set_boundary 二选一。"},
+        "gauge_pa":{"type":"number","description":"出口表压 Pa，convert_boundary 两项都填；set_boundary 二选一。"},
         "axis":{"type":"string","enum":["x","y","z"],"description":"export_slice：法向轴。"},
         "position_m":{"type":"number","description":"切片在指定轴的坐标，单位 m；省略取全域中点。"},
         "field":{"type":"string","enum":["speed","pressure","both"],"description":"切片变量，默认 both。"},
@@ -42,7 +56,7 @@ pub(super) fn source(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let fields: &[&str] = match action {
         "set_boundary" => &["boundary", "speed_m_s", "gauge_pa"],
         "export_slice" => &["axis", "position_m", "field"],
-        _ => &[],
+        _ => project::fields(action).unwrap_or_default(),
     };
     for k in args.as_object().context("参数必须为对象")?.keys() {
         ensure!(
@@ -54,10 +68,8 @@ pub(super) fn source(args: &Value, ctx: &ToolCtx) -> Result<String> {
     }
     let mut data = args.clone();
     data.as_object_mut().unwrap().remove("purpose");
+    let key = args["operation_id"].as_str().unwrap_or_default();
     if !read_only {
-        let key = args["operation_id"]
-            .as_str()
-            .context("固定写操作需要 operation_id")?;
         ensure!(
             !key.is_empty()
                 && key.len() <= 96
@@ -66,6 +78,11 @@ pub(super) fn source(args: &Value, ctx: &ToolCtx) -> Result<String> {
                     .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-'),
             "operation_id 限 1 至 96 位英文字母、数字、横线或下划线"
         );
+    }
+    let building = project::fields(action).is_some();
+    if building {
+        project::bind(&root, args, &mut data)?;
+    } else if !read_only {
         let (_, setup) = crate::precheck::latest_setup(&root)
             .context("需先按工况生成 *.setup.json，明确工程及网格来源")?;
         if action == "import_mesh" {
@@ -151,7 +168,12 @@ pub(super) fn source(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let payload = serde_json::to_string(&serde_json::to_string(&data)?)?;
     let mut code = format!("{RECIPES}\n_qfa_args = json.loads({payload})\n");
     // 显式启动语句经过与手写脚本完全相同的预检和当前工程检查，不放在共享脚本正文中。
-    if action == "start_solver" {
+    if building {
+        code.push_str(project::SOURCE);
+        code.push_str(
+            "\nprint(json.dumps(_qfa_project(_qfa_args),ensure_ascii=False,allow_nan=False))\n",
+        );
+    } else if action == "start_solver" {
         code.push_str("_qfa_prepare_start(_qfa_args)\n_qfa_cmd.ICmdStartSolver(True, 1)\nprint(json.dumps({'submitted':True,'next':'solver_status'}))\n");
     } else if ACTIONS.contains(&action) {
         code.push_str(

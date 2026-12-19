@@ -5,13 +5,15 @@
 
 测试入口、实际覆盖和未完成的验收项见[验证说明](validation/README.md)。
 
-## 1. 当前源码版本 v0.1.66
+## 1. 当前源码版本 v0.1.67
+
+单区稳态等温液体层流的新建工程可直接使用 `init_project` → `set_material` → `convert_boundary` → `save_project`。从验收通过的米制 CGNS 生成原生 QFX 与工况清单，支持转换默认总压入口。已核验的 GUI 不再重复请求启动。见[调用示例与适用范围](validation/windows/qflux-mcp.md#固定动作)和[真机验证](validation/README.md#v0167)。
 
 修复圆管 HEX8 网格交接：Gmsh 命令行不支持 CGNS 或原生导出丢失命名时，可从已验收的 MSH [导出单区米制 CGNS](assets/skills/freecad-gmsh-qflux/references/qflux-handoff.md#单区结构化圆管)。适用 Windows x64、FreeCAD 1.1 的 VTK 9.3 和指定命名。导出器生成独立回读清单，不设置边界工况，也不代替实际求解。
 
 圆管内流新增[五块 O 型网格参考](assets/skills/freecad-gmsh-qflux/assets/pipe_ogrid.geo)。网格回读列出实际单元类型和数量，QFLUX 的总单元数不再误标为四面体。每轮耗时账本增加 Token、固定动作成败及失败次数。**v0.1.64 真实模型对照未通过全流程**，两组均未进入 GUI 求解；[测试数据和限制](validation/README.md#v0165)。
 
-实时 GUI 的 7 项高频操作改为选择动作、填写参数，无需每次编写 Python。比如已通过 `qflux_verify` 的当前工程，用 `qflux_execute` 传入 `{"action":"export_slice","axis":"z","operation_id":"mid_z_01"}`，即可一次导出中截面速度和压力图。见[固定动作及前置条件](validation/windows/qflux-mcp.md#固定动作)。
+实时 GUI 的 11 项高频操作改为选择动作、填写参数，无需每次编写 Python。比如已通过 `qflux_verify` 的当前工程，用 `qflux_execute` 传入 `{"action":"export_slice","axis":"z","operation_id":"mid_z_01"}`，即可一次导出中截面速度和压力图。见[固定动作及前置条件](validation/windows/qflux-mcp.md#固定动作)。
 
 查询 API 索引时，Agent 按本机 MCP 清单校验同一安装目录内的声明。随包索引过期时自动重建用户副本，不需要改写安装目录。详见[索引核对](validation/windows/qflux-mcp.md#索引核对)。
 

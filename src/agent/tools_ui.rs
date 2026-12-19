@@ -13,6 +13,10 @@ pub(super) fn summarize_call(call: &llm::ToolCall) -> String {
         }
         "qflux_execute" => match args["action"].as_str() {
             Some("inspect") => "核对当前工程、网格与边界",
+            Some("init_project") => "初始化单区层流工程并导入验收网格",
+            Some("set_material") => "设置恒定物性并回读",
+            Some("convert_boundary") => "转换入口、出口和无滑移壁面",
+            Some("save_project") => "保存 QFX 和工况清单",
             Some("import_mesh") => "导入已核对的 CGNS 网格",
             Some("open_project") => "打开并核对当前工程",
             Some("set_boundary") => "设置边界并回读",
