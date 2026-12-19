@@ -21,7 +21,22 @@ fn last_value(path: &Path, column: &str, iteration: u64) -> Option<f64> {
     (value.is_finite() && row.next().is_none()).then_some(value)
 }
 
-pub(crate) fn summary(dir: &Path, memory: &Path, iteration: u64) -> Option<String> {
+/// 回执和 HTML 共用同一次校验逻辑。保留浮点数以便报告标注单位和计算口径。
+#[derive(serde::Serialize)]
+struct Measurements {
+    iteration: u64,
+    region: String,
+    mass_in: f64,
+    mass_out: f64,
+    mass_error: f64,
+    imbalance_pct: f64,
+    pressure_in: f64,
+    pressure_out: f64,
+    pressure_drop: f64,
+    residuals: std::collections::BTreeMap<String, f64>,
+}
+
+fn read(dir: &Path, memory: &Path, iteration: u64) -> Option<Measurements> {
     use crate::tools::common::paths::resolve_case_path;
     let qfx = crate::run_store::input_for_run(dir).ok()?;
     let setup = qfx.with_extension("setup.json");
@@ -87,16 +102,15 @@ pub(crate) fn summary(dir: &Path, memory: &Path, iteration: u64) -> Option<Strin
     {
         return None;
     }
-    let mut res = Vec::new();
+    let mut res = std::collections::BTreeMap::new();
     for key in ["continuity", "U.x", "U.y", "U.z"] {
         let mut indexes = columns.iter().enumerate().filter(|(_, k)| **k == key);
         let value = row[indexes.next()?.0].parse::<f64>().ok()?;
         if indexes.next().is_some() || !value.is_finite() || value < 0.0 {
             return None;
         }
-        res.push(format!("{key}={value:.5e}"));
+        res.insert(key.to_owned(), value);
     }
-    let res = res.join("，");
     let value = |name: &str, role: &str, variable: &str, method: u64, column: &str| {
         let m = &cfg["boundary_monitors"][name];
         if cfg["roles"][role].as_str()?.is_empty()
@@ -117,7 +131,81 @@ pub(crate) fn summary(dir: &Path, memory: &Path, iteration: u64) -> Option<Strin
     if mi >= 0.0 || mo <= 0.0 || !dp.is_finite() || !imbalance.is_finite() {
         return None;
     }
+    Some(Measurements {
+        iteration,
+        region,
+        mass_in: mi,
+        mass_out: mo,
+        mass_error: (mi + mo).abs(),
+        imbalance_pct: imbalance,
+        pressure_in: pi,
+        pressure_out: po,
+        pressure_drop: dp,
+        residuals: res,
+    })
+}
+
+pub(crate) fn summary(dir: &Path, memory: &Path, iteration: u64) -> Option<String> {
+    let Measurements {
+        region,
+        mass_in: mi,
+        mass_out: mo,
+        imbalance_pct: imbalance,
+        pressure_in: pi,
+        pressure_out: po,
+        pressure_drop: dp,
+        residuals,
+        ..
+    } = read(dir, memory, iteration)?;
+    let res = ["continuity", "U.x", "U.y", "U.z"]
+        .map(|key| format!("{key}={:.5e}", residuals[key]))
+        .join("，");
     Some(format!("monitor/{region}-*.dat 同步末步 {iteration}：质量流量入口 {mi:.10e}、出口 {mo:.10e} kg/s；|入口+出口|/|入口|={imbalance:.6e}%；静压入口 {pi:.10e}、出口 {po:.10e} Pa，入口减出口 {dp:.10e} Pa；残差 {res}。仅末步数据，不代表网格无关。"))
+}
+
+/// 只接受当前单区 GUI 工程。输出日志、末场、独立回读和已验收设置四者一致才出数。
+pub(crate) fn for_report(root: &Path, setup: &Value) -> Option<Value> {
+    use crate::tools::common::paths::resolve_case_path;
+    use crate::validation::sha256;
+    let dir = resolve_case_path(root, "03_project").ok()?;
+    let memory = super::validation::verification_memory(&dir).ok()?;
+    let (step, dat) = super::validation::final_field(&dir).ok()?;
+    let qfx = crate::run_store::input_for_run(&dir).ok()?;
+    let settings = qfx.with_extension("setup.json");
+    let json_file = |file: &Path| -> Option<Value> {
+        if !file.symlink_metadata().ok()?.is_file() || file.metadata().ok()?.len() > 2 * 1024 * 1024
+        {
+            return None;
+        }
+        serde_json::from_slice(&std::fs::read(file).ok()?).ok()
+    };
+    let accepted =
+        json_file(&resolve_case_path(root, "00_agent/checks/accepted-project.json").ok()?)?;
+    if accepted["setup"] != sha256(&settings).ok()?
+        || accepted["mesh"] != setup["mesh"]["sha256"]
+        || json_file(&settings)? != *setup
+        || !super::completed_gui_field(&qfx, &dat)
+    {
+        return None;
+    }
+    let data_hash = sha256(&dat).ok()?;
+    let project_hash = sha256(&qfx).ok()?;
+    let folder = resolve_case_path(&dir, "00_agent/validation").ok()?;
+    let matched = std::fs::read_dir(folder).ok()?.flatten().any(|entry| {
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            return false;
+        }
+        json_file(&entry.path().join("check.result.json")).is_some_and(|r| {
+            r["kind"] == "field"
+                && r["valid"] == true
+                && r["input_sha256"] == data_hash
+                && r["qfx_sha256"] == project_hash
+        })
+    });
+    if !matched {
+        return None;
+    }
+    serde_json::to_value(read(&dir, &memory, step)?).ok()
 }
 
 #[cfg(test)]

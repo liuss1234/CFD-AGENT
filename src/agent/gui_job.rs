@@ -211,7 +211,13 @@ pub(super) fn execute(
         Some(request) => send(request),
         None => Ok(Default::default()),
     };
-    job.wait(sent, start, timeout, cancel, log)
+    let (mut content, images) = job.wait(sent, start, timeout, cancel, log)?;
+    if args["action"] == "export_slice" {
+        let root = directory.parent().and_then(Path::parent).context("缺少导图案例目录")?;
+        crate::report::native::check_export(root, &job.id, &content)?;
+        content.insert_str(0, "已核验返回的原生 PNG 路径、摘要及像素内容；缺图见 chart_note。不需要自写验图脚本。\n");
+    }
+    Ok((content, images))
 }
 
 #[cfg(test)]

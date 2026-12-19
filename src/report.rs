@@ -2,7 +2,7 @@
 //!
 //! 生成过程只读案例与配置，不启动求解、不写求解目录；不联网，样式与已核验的窗口原图内联。
 
-mod native;
+pub(crate) mod native;
 
 use crate::repro::{self, Card};
 use anyhow::{bail, Result};
@@ -56,7 +56,13 @@ pub fn facts(root: &Path, card: &Card) -> Value {
     let mesh = crate::precheck::latest_report(root, "mesh").map(|(_, value)| value).unwrap_or(Value::Null);
     let precheck = read_latest(root, "precheck/latest.json");
     let diagnosis = read_latest(root, "diagnosis/latest.json");
-    let residuals = residual_history(root);
+    let monitors = crate::tools::solver::monitors::for_report(root, &setup);
+    // 有固定工程时只使用绑定的末步，不能从其他目录的旧 Residual.dat 拼接数字。
+    let residuals = if setup["model"] == "steady_laminar" {
+        Vec::new()
+    } else {
+        residual_history(root)
+    };
     json!({
         "case": {"id": card.case_id, "run_id": card.run_id, "agent_version": card.agent_version},
         "naming": card.naming,
@@ -64,6 +70,7 @@ pub fn facts(root: &Path, card: &Card) -> Value {
         "mesh": mesh,
         "precheck": precheck,
         "diagnosis": diagnosis,
+        "monitors": monitors,
         "residuals": residuals.iter().map(|(iter, value)| json!([iter, value])).collect::<Vec<_>>(),
         "stages": card.stages,
         "missing": card.missing,
@@ -188,6 +195,50 @@ fn card_rows(card: &Card) -> String {
     format!("<table><thead><tr><th>字段</th><th>值</th></tr></thead><tbody>{rows}</tbody></table><h3>未记录项</h3>{missing}")
 }
 
+/// 按实际设置展示单区层流工况；不适用的转速项目不显示。
+fn conditions(setup: &Value) -> String {
+    let p = &setup["physics"];
+    if setup["model"] != "steady_laminar" {
+        return format!("<tr><td>转速</td><td>{} RPM</td></tr><tr><td>角速度</td><td>{} rad/s</td></tr>",
+            number(&setup["rpm"], 1), number(&p["omega_rad_s"], 6));
+    }
+    let v = |key:&str| escape(&text(&p[key]));
+    format!("<tr><td>模型 / 动量离散</td><td>稳态层流 / {}</td></tr>\
+        <tr><td>密度 / 动力黏度</td><td>{} kg/m³ / {} Pa·s</td></tr>\
+        <tr><td>入口速度 / 出口表压 / 壁面</td><td>{} m/s / {} Pa / {}</td></tr>\
+        <tr><td>残差目标</td><td>{}</td></tr>",
+        v("momentum_scheme"), v("density_kg_m3"), v("viscosity_Pa_s"), v("inlet_velocity"),
+        v("outlet_gauge_pressure_Pa"), v("wall"), escape(&text(&setup["solver"]["residual_limit"])))
+}
+
+fn monitor_rows(data: &Value, history: &[(u64, f64)]) -> String {
+    let m = &data["monitors"];
+    if m.is_null() {
+        return if data["setup"]["model"] == "steady_laminar" {
+            "<p>未取得与当前工程和末场一致的完整监测记录，未推算质量守恒、压差或收敛结论。</p>".into()
+        } else {
+            residual_summary(history)
+        };
+    }
+    let scalar = |key: &str| m[key].as_f64().map(|x|format!("{x:.10e}")).unwrap_or_else(||"未记录".into());
+    let res = &m["residuals"];
+    let residual = |k: &str| res[k].as_f64().map(|x|format!("{x:.5e}")).unwrap_or_else(||"未记录".into());
+    let meets = data["setup"]["solver"]["residual_limit"].as_f64().is_some_and(|limit|
+        ["continuity","U.x","U.y","U.z"].iter().all(|key|res[*key].as_f64().is_some_and(|v|v <= limit)));
+    let conclusion = if meets {"四项末步残差均达到设置目标"} else {"未确认四项末步残差均达到设置目标"};
+    format!("<h3>第 {} 步 · 同步监测值</h3><table><tbody>\
+        <tr><td>入口 / 出口质量流量（外法向为正）</td><td>{} / {} kg/s</td></tr>\
+        <tr><td>绝对质量流量差 |入口 + 出口|</td><td>{} kg/s</td></tr>\
+        <tr><td>相对质量不平衡（除以入口绝对值）</td><td>{} %</td></tr>\
+        <tr><td>入口 / 出口静压</td><td>{} / {} Pa</td></tr>\
+        <tr><td>静压差（入口 − 出口）</td><td>{} Pa</td></tr>\
+        <tr><td>连续性残差</td><td>{}</td></tr><tr><td>U.x / U.y / U.z 残差</td><td>{} / {} / {}</td></tr>\
+        </tbody></table><p>{conclusion}；仅描述该末步，不代表网格无关。来源：<code>monitor/{}-*.dat</code>。</p>",
+        text(&m["iteration"]), scalar("mass_in"),scalar("mass_out"),scalar("mass_error"),
+        scalar("imbalance_pct"),scalar("pressure_in"),scalar("pressure_out"),scalar("pressure_drop"),
+        residual("continuity"),residual("U.x"),residual("U.y"),residual("U.z"),escape(&text(&m["region"])))
+}
+
 fn html(card: &Card, data: &Value, generated_at: &str, images: &native::Images) -> String {
     let setup = &data["setup"];
     let mesh = &data["mesh"];
@@ -245,8 +296,7 @@ fn html(card: &Card, data: &Value, generated_at: &str, images: &native::Images) 
          <tr><td>复现卡确定性哈希</td><td><code>{hash}</code></td></tr>\
          </tbody></table></section>\
          <section><h2>2 工况与设置</h2><table><tbody>\
-         <tr><td>转速</td><td>{rpm} RPM</td></tr>\
-         <tr><td>角速度</td><td>{omega} rad/s</td></tr>\
+         {conditions}\
          <tr><td>能量方程 / 重力</td><td>{energy} / {gravity}</td></tr>\
          <tr><td>并行核数</td><td>{cores}</td></tr>\
          <tr><td>迭代 / 保存间隔</td><td>{iterations} / {save_interval}</td></tr>\
@@ -255,6 +305,7 @@ fn html(card: &Card, data: &Value, generated_at: &str, images: &native::Images) 
          <section><h2>3 网格质量</h2><table><tbody>\
          <tr><td>单位</td><td>{units}</td></tr>\
          <tr><td>维度 / 单元 / 节点</td><td>{dimension} / {cells} / {nodes}</td></tr>\
+         <tr><td>单元类型</td><td>{cell_types}</td></tr>\
          <tr><td>最小 minSICN</td><td>{sicn}</td></tr>\
          <tr><td>包围盒（m）</td><td><code>{bbox}</code></td></tr>\
          <tr><td>分区单元数</td><td><code>{zones}</code></td></tr>\
@@ -280,22 +331,23 @@ fn html(card: &Card, data: &Value, generated_at: &str, images: &native::Images) 
         gate = gate,
         precheck_counts = escape(&precheck_counts),
         hash = escape(&card.deterministic_hash),
-        rpm = number(&setup["rpm"], 1),
-        omega = number(&setup["physics"]["omega_rad_s"], 6),
+        conditions = conditions(setup),
         energy = text(&setup["physics"]["energy"]),
         gravity = text(&setup["physics"]["gravity"]),
         cores = text(&setup["solver"]["cores"]),
         iterations = text(&setup["solver"]["max_iterations"]),
         save_interval = text(&setup["solver"]["save_interval"]),
         boundaries = escape(&text(&setup["boundaries"])),
-        units = escape(&text(&mesh["units"])),
+        units = if mesh["units"].is_null() && mesh["bbox"].is_array() && mesh["bbox"] == setup["bbox_m"]
+            && !data["monitors"].is_null() { "m（与工程包围盒一致）".into() } else { escape(&text(&mesh["units"])) },
         dimension = text(&mesh["dimension"]),
         cells = text(&mesh["cells"]),
         nodes = text(&mesh["nodes"]),
+        cell_types = escape(&text(&mesh["element_types"])),
         sicn = number(&mesh["min_sicn"], 6),
         bbox = escape(&text(&mesh["bbox"])),
         zones = escape(&text(&setup["mesh"]["zone_cells"])),
-        summary = residual_summary(&residuals),
+        summary = monitor_rows(data, &residuals),
         pictures = images.html(),
         artifacts = artifact_rows(&data["stages"]),
         card = card_rows(card),
@@ -330,7 +382,9 @@ pub fn build(root: &Path, cfg: &crate::config::Config) -> Result<Report> {
     std::fs::create_dir_all(&directory)?;
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
     let path = directory.join(format!("evidence-{stamp}.html"));
-    std::fs::write(&path, &html)?;
+    // HTML 与 JSON 使用同一张卡；与报告同名，避免覆盖案例已有的独立卡。
+    crate::run_store::write_json(&path.with_extension("card.json"), &serde_json::to_value(&card)?)?;
+    crate::atomic_file::atomic_write(&path, html.as_bytes())?;
     Ok(Report { path, html, data, card })
 }
 
@@ -351,8 +405,11 @@ pub fn tool(args: &Value, ctx: &mut crate::tools::ToolCtx) -> Result<String> {
     let report = build(&root, ctx.cfg)?;
     let relative = report.path.strip_prefix(&root).unwrap_or(&report.path).to_string_lossy().replace('\\', "/");
     let precheck = report.data["precheck"]["gate"]["passed"].as_bool();
+    let attachment = Path::new(&relative).with_extension("card.json");
+    let metrics = if report.data["monitors"].is_object() { "已包含同末步的质量流量、不平衡率、静压差及四项残差。" } else { "无同末步完整监测表。" };
     Ok(format!(
-        "证据报告已生成：{relative}\n- 复现卡哈希：{}\n- 预检闸门：{}\n- {}\n- 离线自包含（无外部资源）；数值来自案例落盘文件，生成未启动求解。",
+        "证据报告已生成：{relative}\n- 配套复现卡：{}\n- {metrics}\n- 复现卡哈希：{}\n- 预检闸门：{}\n- {}\n- 离线自包含（无外部资源）；数值来自案例落盘文件，生成未启动求解。",
+        attachment.display(),
         report.card.deterministic_hash,
         match precheck {
             Some(true) => "通过",

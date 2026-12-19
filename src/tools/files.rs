@@ -396,6 +396,23 @@ pub(super) fn tool_create_case(args: &Value, ctx: &mut ToolCtx) -> Result<String
     ))
 }
 
+/// 保护已求解案例的输入指纹。只拒绝新放错目录的验图脚本，不豁免任何真实输入变更。
+fn guard_post_check(ctx: &ToolCtx, path: &std::path::Path, content: &str) -> Result<()> {
+    if !ctx.wf.solve_done || path.exists()
+        || !path.extension().is_some_and(|x| x.eq_ignore_ascii_case("py")) {
+        return Ok(());
+    }
+    let base = crate::tools::common::paths::case_root(ctx);
+    if ["01_geometry","02_mesh","03_project"].iter().any(|d| path.starts_with(base.join(d))) {
+        let lower = content.to_ascii_lowercase();
+        if lower.contains(".png") && (lower.contains("ihdr") || lower.contains("image.open(")
+            || lower.contains("idat") || lower.contains("getpixel(")) {
+            bail!("未写入：验图脚本会改变上游输入指纹。export_slice 已自动验图；如确需额外检查，请放在 04_results/。");
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn tool_write_file(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
     let path = get_str(args, "path").ok_or_else(|| anyhow::anyhow!("缺少参数 path"))?;
     let content = args
@@ -409,6 +426,7 @@ pub(super) fn tool_write_file(args: &Value, ctx: &mut ToolCtx) -> Result<String>
         );
     }
     let full = resolve_write_path(ctx, &path)?;
+    guard_post_check(ctx, &full, content)?;
     if let Some(parent) = full.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -452,6 +470,7 @@ pub(super) fn tool_write_files(args: &Value, ctx: &mut ToolCtx) -> Result<String
             );
         }
         let full = resolve_write_path(ctx, path)?;
+        guard_post_check(ctx, &full, content)?;
         if let Some(parent) = full.parent() {
             std::fs::create_dir_all(parent)?;
         }

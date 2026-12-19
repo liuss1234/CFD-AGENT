@@ -67,11 +67,17 @@ fn report() -> String {
         "qflux_report",
         json!({}),
         &[],
-        "仅用户要求且尚缺报告或复现卡时；已有图不重复导出；仅缺独立复现卡则传 card_only=true",
+        "默认同时交付 HTML 和配套复现卡，按回执给出路径；已通过验图的原图不再重导",
     )
 }
 
 fn post(wf: &Workflow) -> String {
+    // 旧版将空白 PNG 算作成功。恢复时按当前工程与实际像素检查，不能径直复用旧报告。
+    if !wf.case_dir.is_empty() {
+        if let Some(args) = crate::report::native::blank_chart_slice(Path::new(&wf.case_dir)) {
+            return gui("export_slice", args, &[], "仅在需要曲线时重新导图一次：上次曲线为空或失效，已知截面参数可沿用。无需查 API 或写验图脚本，不重算");
+        }
+    }
     if wf.post_done {
         return report();
     }
@@ -284,6 +290,10 @@ fn guide(wf: &Workflow, ready: fn() -> String) -> Option<String> {
         return Some(post(wf));
     }
     if let Some(reason) = project::prior_work(root) {
+        if reason == status() && crate::report::native::blank_chart_slice(root).is_some() {
+            return Some(call("qflux_verify", json!({}), &[],
+                "旧曲线为空或失效，当前 QFX、末场与导图回执一致。若仅续做后处理，先独立回读末场，不提交求解；不据此恢复几何或网格验收"));
+        }
         return Some(reason);
     }
     let mesh = only(files(root, "02_mesh", ".cgns")?)?;

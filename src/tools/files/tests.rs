@@ -621,3 +621,28 @@ fn log_tail_reads_last_complete_lines_without_scanning_the_prefix() {
     assert!(!out.content.contains("共 "));
     std::fs::remove_dir_all(&cfg.workspace).unwrap();
 }
+
+/// 图片诊断不应改写上游输入基线；明确的几何变更仍走原失效机制。
+#[test]
+fn post_png_checks_cannot_invalidate_accepted_geometry_by_accident() {
+    let (mut cfg, mut wf, cancel) = ctx_setup();
+    wf.geometry_done = true;
+    wf.mesh_done = true;
+    wf.solve_done = true;
+    let root = PathBuf::from(&wf.case_dir);
+    let mut emit = |_: ToolEv| {};
+    let mut ctx = ToolCtx { cfg: &mut cfg, wf: &mut wf, cancel: &cancel, emit: &mut emit };
+    let script = "from PIL import Image\nImage.open('chart.png')";
+    let mut item = serde_json::json!({"path":"01_geometry/check.py","content":script});
+    assert!(tool_write_file(&item, &mut ctx).is_err());
+    assert!(tool_write_files(&serde_json::json!({"files":[item]}), &mut ctx).is_err());
+    assert!(!root.join("01_geometry/check.py").exists());
+    item["path"] = serde_json::json!("04_results/check.py");
+    tool_write_file(&item, &mut ctx).unwrap();
+    assert!(ctx.wf.geometry_done && ctx.wf.solve_done);
+    item["path"] = serde_json::json!("01_geometry/model.py");
+    item["content"] = serde_json::json!("import FreeCAD");
+    tool_write_file(&item, &mut ctx).unwrap();
+    assert!(!ctx.wf.geometry_done && !ctx.wf.solve_done);
+    let _ = std::fs::remove_dir_all(root);
+}

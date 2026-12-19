@@ -145,7 +145,7 @@ def _qfa_png(target, source, **meta):
                 sha256=_qfa_hash(target), **meta)
 
 
-def _qfa_chart(dest):
+def _qfa_chart(dest, post_window):
     """只认本工程唯一的残差窗口，不能用其他监测图或数据文件替代。"""
     names = [n for n in _qfa_cmd.getChartWindowNames()
              if n.strip().casefold() in ("residual", "residuals", "残差", "残差曲线")]
@@ -154,8 +154,14 @@ def _qfa_chart(dest):
     p = _qfa_cmd.ChartWindowImageExportParameter()
     p.WindowName, p.FilePath, p.Overwrite = names[0], str(target), False
     p.Width = p.Height = 0
-    _qfa_cmd.ICmdExportChartWindowImage(p)
-    return _qfa_png(target, "ICmdExportChartWindowImage", window=names[0])
+    # 新求解从未显示过的标签可能只有 100×30 的空白控件。先让 UI 创建并布局，
+    # 原尺寸导出后切回本次后处理窗口；不重建曲线、不读数列绘图。
+    try:
+        _qfa_cmd.ICmdOpenChartWindow(names[0])
+        _qfa_cmd.ICmdExportChartWindowImage(p)
+        return _qfa_png(target, "ICmdExportChartWindowImage", window=names[0])
+    finally:
+        _qfa_cmd.ICmdOpenPostWindow(post_window)
 
 
 def _qfa_window_png(target, window_id):
@@ -257,7 +263,7 @@ def _qfa_slice(a, model):
     # 曲线窗口关闭时保留已经成功的原生云图，并向报告明确返回缺图状态。
     chart, note = None, ""
     try:
-        chart = _qfa_chart(dest)
+        chart = _qfa_chart(dest, viewport[0].WindowId)
     except Exception as exc:
         note = "残差窗口未导出，未重绘：" + str(exc)[:180]
     active = _qfa_active(a)

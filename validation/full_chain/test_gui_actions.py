@@ -36,20 +36,29 @@ class ActionsTest(unittest.TestCase):
         for names in ([], ["mass_inlet"], ["Residual", "残差"]):
             self.cmd.getChartWindowNames = lambda: names
             with self.assertRaisesRegex(RuntimeError, "唯一"):
-                self.actions._qfa_chart(self.folder)
+                self.actions._qfa_chart(self.folder, 2)
         self.cmd.getChartWindowNames = lambda: ["mass_inlet", "Residual"]
+        trace = []
+        self.cmd.ICmdOpenChartWindow = lambda name: trace.append(("activate", name))
+        self.cmd.ICmdOpenPostWindow = lambda window: trace.append(("restore", window))
         self.cmd.ChartWindowImageExportParameter = NS
         fixture = (MODULE.parents[3] / "assets/user.png").read_bytes()
 
         def export(p):
+            trace.append(("export", p.WindowName))
             self.assertEqual((p.WindowName, p.Width, p.Height, p.Overwrite),
                              ("Residual", 0, 0, False))
             Path(p.FilePath).write_bytes(fixture)
 
         self.cmd.ICmdExportChartWindowImage = export
-        chart = self.actions._qfa_chart(self.folder)
+        chart = self.actions._qfa_chart(self.folder, 2)
         self.assertEqual(chart["source"], "ICmdExportChartWindowImage")
         self.assertEqual(Path(chart["path"]).read_bytes(), fixture)
+        self.assertEqual(trace, [("activate", "Residual"), ("export", "Residual"), ("restore", 2)])
+        self.cmd.ICmdExportChartWindowImage = lambda _: (_ for _ in ()).throw(RuntimeError("故障"))
+        with self.assertRaisesRegex(RuntimeError, "故障"):
+            self.actions._qfa_chart(self.folder, 2)
+        self.assertEqual(trace[-2:], [("activate", "Residual"), ("restore", 2)])
 
     def test_closed_post_window_does_not_add_a_slice(self):
         """控件不可用时在改动模型之前停止。"""

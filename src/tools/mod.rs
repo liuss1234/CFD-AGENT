@@ -183,7 +183,7 @@ pub fn defs() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "qflux_execute".into(),
-            description: "实时 GUI 首选固定 action。单区等温层流新工程：qflux_validate 后 init_project（空窗口、input=米制 CGNS，自带导入）→ set_material → convert_boundary → save_project（自动生成 QFX 和 setup），不要另写脚本。init_project 可附带已知物性和速度/表压供下一步使用，不代为设置。inspect 查询工程/网格/边界/状态；import_mesh 按 setup 向空白窗口导入 CGNS；open_project 打开已保存 QFX（已打开则复用）；set_boundary 改已有常量入口或压力出口，仅内存；start_solver 首次求解；solver_status 查询状态；export_slice 从后处理窗口按轴和位置导出压力、速度图及 Residual 窗口曲线。缺图不重绘。变更须 operation_id，省略参数的查询不要带编号。只有未覆盖操作才用 code 或 script。".into(),
+            description: "实时 GUI 首选固定 action。单区等温层流新工程：qflux_validate 后 init_project（空窗口、input=米制 CGNS，自带导入）→ set_material → convert_boundary → save_project（自动生成 QFX 和 setup），不要另写脚本。init_project 可附带已知物性和速度/表压供下一步使用，不代为设置。inspect 查询工程/网格/边界/状态；import_mesh 按 setup 向空白窗口导入 CGNS；open_project 打开已保存 QFX（已打开则复用）；set_boundary 改已有常量入口或压力出口，仅内存；start_solver 首次求解；solver_status 查询状态；export_slice 按轴和位置导出压力、速度图，激活 Residual 窗口导出曲线，并检查 PNG 内容。缺图不重绘。变更须 operation_id，省略参数的查询不要带编号。只有未覆盖操作才用 code 或 script。".into(),
             parameters: solver::recipe::schema(),
         },
         ToolDef {
@@ -211,7 +211,7 @@ pub fn defs() -> Vec<ToolDef> {
 
         ToolDef {
             name: "qflux_report".into(),
-            description: "证据报告与复现卡（v0.1.59 A3/A4）：只读案例落盘证据，生成自包含离线 HTML 到 04_results/reports/，内含概览、工况设置、网格质量、残差数值、经核验的 export_slice 原生窗口图（无图不重绘）、验收证据哈希、复现卡、预检与诊断结论、限制声明；card_only=true 时只导出 00_agent/repro/card.json（确定性哈希，同案例重复生成一致）。不启动求解、不联网、不改写工程。".into(),
+            description: "证据报告与复现卡（v0.1.59 A3/A4）：只读案例落盘证据，一次生成自包含离线 HTML 与同名 .card.json 到 04_results/reports/，内含概览、工况设置、网格质量、单区工况同末步质量不平衡与静压差、四项残差、经核验的 export_slice 原生窗口图（无图不重绘）、验收证据哈希、复现卡、预检与诊断结论、限制声明；card_only=true 时只导出 00_agent/repro/card.json（确定性哈希，同案例重复生成一致）。不启动求解、不联网、不改写工程。".into(),
             parameters: json!({"type":"object","properties":{
                 "card_only":{"type":"boolean","description":"只导出复现卡 JSON，不生成 HTML 报告"}
             }}),

@@ -72,6 +72,8 @@ fn twenty_cases_generate_with_consistent_numbers() {
         let case = make(&format!("case{index}"), cells, sicn, rpm, index % 2 == 0);
         let report = build(&case.root, &cfg).unwrap();
         assert!(report.path.is_file(), "案例 {index} 未生成报告");
+        let snapshot: Value = serde_json::from_slice(&std::fs::read(report.path.with_extension("card.json")).unwrap()).unwrap();
+        assert_eq!(snapshot["deterministic_hash"], report.card.deterministic_hash);
         for expected in [cells.to_string(), format!("{sicn:.6}"), format!("{rpm:.1}")] {
             assert!(report.html.contains(&expected), "案例 {index} 报告缺少数值 {expected}");
         }
@@ -152,7 +154,7 @@ fn only_intact_window_exports_from_the_current_run_are_embedded() {
     fs::write(run.join("tmp/fan.memory"), b"memory").unwrap();
     fs::write(&dat, b"field").unwrap();
     fs::write(run.join("solver.log"), "Save data to: fan-00002.dat\nsolver finished, code = 0\n").unwrap();
-    let png = include_bytes!("../../assets/user.png");
+    let png = include_bytes!("../../assets/QFlux.png");
     let file = dest.join("speed.png");
     let chart = dest.join("residual.png");
     fs::write(&file, png).unwrap();
@@ -178,7 +180,19 @@ fn only_intact_window_exports_from_the_current_run_are_embedded() {
     publish(&batch);
     let report = build(root, &crate::config::Config::default()).unwrap();
     assert_eq!(report.html.matches(&STANDARD.encode(png)).count(), 2);
+    assert!(native::check_export(root,"post1",&batch.to_string()).is_ok());
     assert!(!report.html.contains("<svg"));
+    assert!(native::blank_chart_slice(root).is_none());
+    fs::write(&chart,b"invalid").unwrap();
+    let retry = native::blank_chart_slice(root).unwrap();
+    assert_eq!(retry, json!({"axis":"z","position_m":0.0,"field":"speed"}));
+    let mut workflow = crate::workflow::Workflow::default();
+    workflow.case_dir = root.to_string_lossy().into_owned();
+    workflow.solve_done = true;
+    workflow.post_done = true;
+    let hint = crate::handoff::verified(&workflow).unwrap();
+    assert!(hint.contains("export_slice") && !hint.contains("post1"));
+    fs::write(&chart, png).unwrap();
     batch["chart"]["window"] = json!("mass_inlet");
     publish(&batch);
     assert_eq!(page().matches("<img").count(), 1);
@@ -193,7 +207,66 @@ fn only_intact_window_exports_from_the_current_run_are_embedded() {
     batch["source"] = json!("qflux_ui_v1");
     publish(&batch);
     fs::write(&file, b"changed").unwrap();
+    assert!(native::check_export(root,"post1",&batch.to_string()).is_err());
     assert_eq!(page().matches("<img").count(), 1);
     fs::write(dat, b"new field").unwrap();
     assert!(!page().contains("<img"), "末场变更后整组图片失效");
+}
+
+/// 报告从同一工况、同一迭代的实际列读数；错步、过期回读或设置被替换时不出数字。
+#[test]
+fn native_monitor_table_rejects_mixed_evidence() {
+    use crate::validation::sha256;
+    use std::fs;
+    let case = make("native-monitor", 1000, 0.25, 50.0, false);
+    let root = &case.root;
+    let project = root.join("03_project");
+    let qfx = project.join("fan.qfx");
+    let dat = project.join("fan-00002.dat");
+    let paths = project.join("fan_data");
+    let monitor = paths.join("monitor");
+    let check = project.join("00_agent/validation/check");
+    let stamps = root.join("00_agent/checks");
+    for dir in [paths.join("tmp"), monitor.clone(), check.clone(), stamps.clone()] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let settings = project.join("fan.setup.json");
+    let setup = json!({
+        "files":{"QFlux":"03_project/fan.qfx"}, "model":"steady_laminar",
+        "mesh":{"sha256":"test-mesh"}, "solver":{"residual_limit":1e-5},
+        "roles":{"inlet":"inlet","outlet":"outlet"},
+        "boundary_monitors":{
+            "mass_inlet":{"boundary":"inlet","variable":"rho","method":6},
+            "mass_outlet":{"boundary":"outlet","variable":"rho","method":6},
+            "pressure_inlet":{"boundary":"inlet","variable":"p","method":0},
+            "pressure_outlet":{"boundary":"outlet","variable":"p","method":0}
+        }
+    });
+    fs::write(&settings,setup.to_string()).unwrap();
+    fs::write(stamps.join("accepted-project.json"),json!({"mesh":"test-mesh","setup":sha256(&settings).unwrap()}).to_string()).unwrap();
+    fs::write(paths.join("tmp/fan.memory"),b"memory").unwrap();
+    fs::write(&dat,b"field").unwrap();
+    fs::write(paths.join("solver.log"),"Save data to: fan-00002.dat\nsolver finished, code = 0\n").unwrap();
+    fs::write(check.join("check.result.json"),json!({"kind":"field","valid":true,
+        "input_sha256":sha256(&dat).unwrap(),"qfx_sha256":sha256(&qfx).unwrap()}).to_string()).unwrap();
+    fs::write(monitor.join("zone-Residual.dat"),"#iter continuity U.x U.y U.z\n2 1e-6 2e-6 3e-6 4e-6\n").unwrap();
+    for (file,col,value) in [("mass_inlet","massFlowRate","-10"),("mass_outlet","massFlowRate","9.8"),
+                              ("pressure_inlet","p","7"),("pressure_outlet","p","2")] {
+        fs::write(monitor.join(format!("zone-{file}.dat")),format!("#iter {col}\n2 {value}\n")).unwrap();
+    }
+    let read = || crate::tools::solver::monitors::for_report(root,&setup);
+    let values = read().unwrap();
+    assert_eq!(values["pressure_drop"], 5.0);
+    assert!((values["imbalance_pct"].as_f64().unwrap()-2.0).abs() < 1e-10);
+    let body = monitor_rows(&json!({"setup":setup,"monitors":values}),&[]);
+    assert!(body.contains("四项末步残差均达到") && body.contains("静压差") && body.contains("相对质量不平衡"));
+    let outlet = monitor.join("zone-pressure_outlet.dat");
+    fs::write(&outlet, "#iter p\n3 8\n").unwrap();
+    assert!(read().is_none());
+    fs::write(&outlet, "#iter p\n2 2\n").unwrap();
+    fs::write(&dat,b"changed").unwrap();
+    assert!(read().is_none());
+    fs::write(&dat,b"field").unwrap();
+    fs::write(&settings,b"{}").unwrap();
+    assert!(read().is_none());
 }
