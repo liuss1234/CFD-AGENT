@@ -108,6 +108,10 @@ fn qflux_live_script_validates_sources_and_avoids_reinitializing_gui() {
     assert!(qflux_script_source(r#"{"code":"print(1)","script":"a.py"}"#, &ctx).is_err());
     assert!(qflux_script_source(r#"{"code":"from qfxPyApi import qxapp; qxapp.initialize()"}"#, &ctx).is_err());
     assert!(qflux_script_source(r#"{"script":"../../outside.py"}"#, &ctx).is_err());
+    for api in ["ICmdGetPostSceneJsonOffscreen", "ICmdExportPostImageOffScreen", "offscreen_renderer.exe"] {
+        assert!(validate_qflux_gui_code(&format!("cmd.{api}()")).is_err());
+    }
+    assert!(validate_qflux_gui_code("cmd.ICmdExportPostImage(p); cmd.ICmdExportChartWindowImage(c)").is_ok());
 }
 
 /// 残差文件解析：跳过 iter/walltime/lefttime，只保留物理量残差

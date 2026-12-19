@@ -22,7 +22,7 @@ pub(super) fn summarize_call(call: &llm::ToolCall) -> String {
             Some("set_boundary") => "设置边界并回读",
             Some("start_solver") => "在当前窗口提交首次求解",
             Some("solver_status") => "查询求解状态",
-            Some("export_slice") => "创建切片并导出原生云图",
+            Some("export_slice") => "从原生窗口导出切片与残差曲线",
             _ => "在绑定的 QFLUX GUI 中执行；无后台回退",
         }.into(),
         "qflux_job" => format!("{} · {}", args["action"].as_str().unwrap_or(""), args["job_id"].as_str().unwrap_or("最近任务")),

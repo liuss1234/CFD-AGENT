@@ -19,7 +19,7 @@
 
 圆管内流新增[五块 O 型网格参考](assets/skills/freecad-gmsh-qflux/assets/pipe_ogrid.geo)。网格回读列出实际单元类型和数量，QFLUX 的总单元数不再误标为四面体。每轮耗时账本增加 Token、固定动作成败及失败次数。**v0.1.64 真实模型对照未通过全流程**，两组均未进入 GUI 求解；[测试数据和限制](validation/README.md#v0165)。
 
-实时 GUI 的 11 项高频操作改为选择动作、填写参数，无需每次编写 Python。比如已通过 `qflux_verify` 的当前工程，用 `qflux_execute` 传入 `{"action":"export_slice","axis":"z","operation_id":"mid_z_01"}`，即可一次导出中截面速度和压力图。见[固定动作及前置条件](validation/windows/qflux-mcp.md#固定动作)。
+实时 GUI 的 11 项高频操作改为选择动作、填写参数，无需每次编写 Python。比如已通过 `qflux_verify` 的当前工程，用 `qflux_execute` 传入 `{"action":"export_slice","axis":"z","operation_id":"mid_z_01"}`，即可从已打开的 TF-QFLUX 后处理窗口导出中截面速度和压力图，并从唯一的 Residual 窗口导出收敛曲线。见[固定动作及前置条件](validation/windows/qflux-mcp.md#固定动作)。
 
 查询 API 索引时，Agent 按本机 MCP 清单校验同一安装目录内的声明。随包索引过期时自动重建用户副本，不需要改写安装目录。详见[索引核对](validation/windows/qflux-mcp.md#索引核对)。
 
@@ -270,7 +270,7 @@ Windows 下可在 **设置 → 环境诊断 → 打开管理员 PowerShell** 查
 - **A0 边界面命名表**：随包示例与技能统一到 `inlet`、`outlet`、`interface_inlet_stationary/rotating`、`interface_outlet_stationary/rotating`、`Wall`；旋转参考系按网格区声明（`reference_frames[].zone`），不再用 `Wall_rotating` 之类的壁面名区分；QFLUX 参考系接口只接受边界名，同名 `Wall` 跨区无法表达，适配器与预检在 V-1 回读前直接拒绝（不再静默跳过），并按「待裁定」记录；命名表只保留唯一例外 `interface_rotor_stator_stationary/rotating`（内部交界面，默认不启用，须 V-1 真机回读后显式启用）。旧名（`wall_*`、`if_rotor_*`）只读兼容并提示迁移，新示例/模板/报告不再出现逐面壁面名。命名表以 `assets/skills/*/references/boundary-names.json` 为单一来源，脚本在运行时读取，Rust 侧 `src/boundary_names.rs` 编译期内嵌并用测试保证两份副本一致。
 - **A1 求解前预检**：`qflux_precheck` 按 8 类规则（单位/量纲、边界与交界面配对、材料物性、初始场、网格-物理匹配含 y+ 与边界层、流量/能量守恒与检测面、求解器与 MRF 参考系、文件与命名口径版本）只读检查，输出 blocker/warning/info、证据路径与可执行建议；缺少某类证据时如实降级为 info，证据字段存在但无法解析时以 `R5_YPLUS_UNKNOWN`/`R6_CONSERVATION_EVIDENCE_UNKNOWN` 明示，并把证据指针指向实际命中的 JSON 字段。存在未豁免 blocker 时程序在进入 Solve 前强制拦截。所有能启动求解的入口共用同一闸门：`qflux_run solve`、`qflux_job start`、GUI `qflux_execute`、MCP `run_qfx_python` 中的求解脚本，以及 `run_command` 直接调用求解器/`mpiexec` 或 `03_project/qflux_runs` 脚本，均先过预检与重跑额度，没有旁路。豁免按 `code` 校验、理由与操作者必填，带作用域与有效期（默认 7 天、最多 30 天），追加写入 `00_agent/precheck/waivers.json` 且可撤销；空案例没有任何证据时以 `R0_NO_EVIDENCE` 阻断。结果页「预检与证据」卡片支持运行预检、一键跳到证据文件、查看/撤销生效豁免、生成报告与导出复现卡。
 - **A2 失败诊断（beta）**：`qflux_diagnose` 基于日志、残差序列与任务状态给出最多 3 条根因候选、证据片段、最小修复建议与置信度，覆盖输入路径、许可、MPI、内存、网格、边界、发散、版本、GUI 宿主等类别。没有正式错误码，因此结论按「诊断助手」口径，不宣称已定位根因。证据行按字符边界截断，用户目录/邮箱/IP/长令牌在进入模型前脱敏，原始 `source.log` 仅留本地。出现运行期失败诊断后，任何重跑都必须由用户在界面确认；申请文件写入应用配置目录（不在案例内，`write_file` 对所有路径拒绝写入该控制文件），模型自签 `confirm_rerun=true` 无效。授权一次后仍失败即停下，额度按归一后的真实阶段（solve/partition 等）约束。
-- **A3 证据报告**：`qflux_report` 生成自包含离线 HTML（概览、工况设置、网格质量、残差曲线、验收证据哈希、复现卡、预检与诊断结论、限制声明），写到 `04_results/reports/`，不联网、不启动求解，数值全部来自案例落盘文件。
+- **A3 证据报告**：`qflux_report` 生成自包含离线 HTML（概览、工况设置、网格质量、残差数值及原生窗口图片、验收证据哈希、复现卡、预检与诊断结论、限制声明），写到 `04_results/reports/`，不联网、不启动求解，数值全部来自案例落盘文件。只嵌入能核对当前工程及末场的窗口 PNG；缺图明确标注，不离屏导出或重绘。
 - **A4 复现卡**：同一命令的 `card_only=true` 导出 `00_agent/repro/card.json`，记录版本、输入哈希、环境、阶段状态与命名口径；易变字段不参与确定性哈希，同一案例重复生成哈希一致。
 - **A5 Bench v0**：一条命令跑完 mock/契约层 12 个任务，另 12 个真实层任务明确记为 `not_run`（规划 24 / 已实现 12 / 未运行 12），输出 JSON + HTML：
 

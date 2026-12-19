@@ -1,6 +1,8 @@
 //! v0.1.59 A3 证据报告：自包含离线 HTML，数值全部来自案例落盘文件。
 //!
-//! 生成过程只读案例与配置，不启动求解、不写求解目录；不联网，样式与曲线内联。
+//! 生成过程只读案例与配置，不启动求解、不写求解目录；不联网，样式与已核验的窗口原图内联。
+
+mod native;
 
 use crate::repro::{self, Card};
 use anyhow::{bail, Result};
@@ -38,35 +40,14 @@ fn number(value: &Value, digits: usize) -> String {
     }
 }
 
-/// 残差曲线：内联 SVG，X 为迭代号，Y 为对数残差；无数据时不画曲线也不编造。
-fn residual_svg(residuals: &[(u64, f64)]) -> String {
-    let finite = residuals.iter().filter(|(_, value)| value.is_finite() && *value > 0.0).copied().collect::<Vec<_>>();
-    if finite.len() < 2 {
-        return "<p class=\"muted\">未记录可绘制的残差序列（不绘制曲线，也不推测收敛）。</p>".into();
+/// 监测数据只做数值摘要。缺少 GUI 图时也不从数列重绘曲线。
+fn residual_summary(residuals: &[(u64, f64)]) -> String {
+    match (residuals.first(), residuals.last()) {
+        (Some((start, _)), Some((end, value))) => format!(
+            "<p>监测记录：迭代 {start} → {end}，末步最大残差 {value:.6e}。</p>"
+        ),
+        _ => "<p class=\"muted\">未记录残差数值。</p>".into(),
     }
-    let min_y = finite.iter().map(|(_, value)| *value).fold(f64::INFINITY, f64::min).log10();
-    let max_y = finite.iter().map(|(_, value)| *value).fold(f64::NEG_INFINITY, f64::max).log10();
-    let span_y = (max_y - min_y).max(1.0e-6);
-    let first_x = finite.first().map(|(iter, _)| *iter as f64).unwrap_or(0.0);
-    let last_x = finite.last().map(|(iter, _)| *iter as f64).unwrap_or(1.0);
-    let span_x = (last_x - first_x).max(1.0);
-    let points = finite
-        .iter()
-        .map(|(iter, value)| {
-            let x = 40.0 + (*iter as f64 - first_x) / span_x * 560.0;
-            let y = 20.0 + (max_y - value.log10()) / span_y * 160.0;
-            format!("{x:.1},{y:.1}")
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
-    format!(
-        "<svg viewBox=\"0 0 640 200\" width=\"100%\" height=\"200\" role=\"img\" aria-label=\"残差曲线\">\
-         <rect x=\"0\" y=\"0\" width=\"640\" height=\"200\" fill=\"#fff\"/>\
-         <polyline fill=\"none\" stroke=\"#1f6feb\" stroke-width=\"1.6\" points=\"{points}\"/>\
-         <text x=\"40\" y=\"196\" font-size=\"10\" fill=\"#666\">迭代 {first_x:.0} → {last_x:.0}</text>\
-         <text x=\"40\" y=\"14\" font-size=\"10\" fill=\"#666\">最大残差 log10: {min_y:.2} … {max_y:.2}</text>\
-         </svg>"
-    )
 }
 
 /// 收集报告数据快照；同一份快照同时用于 HTML 与一致性核对。
@@ -207,7 +188,7 @@ fn card_rows(card: &Card) -> String {
     format!("<table><thead><tr><th>字段</th><th>值</th></tr></thead><tbody>{rows}</tbody></table><h3>未记录项</h3>{missing}")
 }
 
-fn html(card: &Card, data: &Value, generated_at: &str) -> String {
+fn html(card: &Card, data: &Value, generated_at: &str, images: &native::Images) -> String {
     let setup = &data["setup"];
     let mesh = &data["mesh"];
     let residuals = data["residuals"]
@@ -278,7 +259,7 @@ fn html(card: &Card, data: &Value, generated_at: &str) -> String {
          <tr><td>包围盒（m）</td><td><code>{bbox}</code></td></tr>\
          <tr><td>分区单元数</td><td><code>{zones}</code></td></tr>\
          </tbody></table></section>\
-         <section><h2>4 残差与监控</h2>{svg}</section>\
+         <section><h2>4 残差与原生窗口图</h2>{summary}{pictures}</section>\
          <section><h2>5 验收证据</h2>{artifacts}</section>\
          <section><h2>6 复现卡</h2>{card}</section>\
          <section><h2>7 预检与诊断</h2><h3>预检结论</h3>{precheck_rows}<h3>失败诊断</h3>{diagnosis_rows}</section>\
@@ -314,7 +295,8 @@ fn html(card: &Card, data: &Value, generated_at: &str) -> String {
         sicn = number(&mesh["min_sicn"], 6),
         bbox = escape(&text(&mesh["bbox"])),
         zones = escape(&text(&setup["mesh"]["zone_cells"])),
-        svg = residual_svg(&residuals),
+        summary = residual_summary(&residuals),
+        pictures = images.html(),
         artifacts = artifact_rows(&data["stages"]),
         card = card_rows(card),
         precheck_rows = findings_rows(precheck),
@@ -330,6 +312,7 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:24px 0 8px;border-bott
 table{border-collapse:collapse;width:100%;font-size:13px}td,th{border:1px solid #d0d7de;padding:6px 8px;text-align:left;vertical-align:top}\
 th{background:#f6f8fa}code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;word-break:break-all}\
 .muted{color:#57606a}.ok{color:#1a7f37;font-weight:600}.bad{color:#cf222e;font-weight:600}\
+figure{margin:12px 0;break-inside:avoid}img{max-width:100%;height:auto}figcaption{font-size:12px;color:#57606a}\
 section{margin-bottom:8px}footer{margin-top:24px;border-top:1px solid #d0d7de;padding-top:8px;font-size:12px}";
 
 /// 生成报告并写入 `04_results/reports/`；返回路径与快照。
@@ -338,9 +321,11 @@ pub fn build(root: &Path, cfg: &crate::config::Config) -> Result<Report> {
         bail!("案例目录不存在：{}", root.display());
     }
     let card = repro::build(root, cfg)?;
-    let data = facts(root, &card);
+    let mut data = facts(root, &card);
+    let images = native::Images::read(root);
+    data["native_summary"] = json!(images.summary());
     let generated_at = crate::store::now_text();
-    let html = html(&card, &data, &generated_at);
+    let html = html(&card, &data, &generated_at, &images);
     let directory = root.join(crate::tools::DIR_RESULTS).join("reports");
     std::fs::create_dir_all(&directory)?;
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
@@ -367,13 +352,14 @@ pub fn tool(args: &Value, ctx: &mut crate::tools::ToolCtx) -> Result<String> {
     let relative = report.path.strip_prefix(&root).unwrap_or(&report.path).to_string_lossy().replace('\\', "/");
     let precheck = report.data["precheck"]["gate"]["passed"].as_bool();
     Ok(format!(
-        "证据报告已生成：{relative}\n- 复现卡哈希：{}\n- 预检闸门：{}\n- 离线自包含（无外部资源）；数值来自案例落盘文件，生成未启动求解。",
+        "证据报告已生成：{relative}\n- 复现卡哈希：{}\n- 预检闸门：{}\n- {}\n- 离线自包含（无外部资源）；数值来自案例落盘文件，生成未启动求解。",
         report.card.deterministic_hash,
         match precheck {
             Some(true) => "通过",
             Some(false) => "未通过",
             None => "未运行",
-        }
+        },
+        text(&report.data["native_summary"])
     ))
 }
 

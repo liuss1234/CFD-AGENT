@@ -199,69 +199,6 @@ fn to_csv(compare: &Compare) -> String {
     lines.join("\n") + "\n"
 }
 
-/// 残差收敛曲线（内联 SVG，离线可打开）；无历史时给出明确说明。
-fn curve_svg(compare: &Compare) -> String {
-    let series = compare
-        .rows
-        .iter()
-        .filter(|row| row.history.len() >= 2 && row.history.iter().all(|value| *value > 0.0))
-        .collect::<Vec<_>>();
-    if series.is_empty() {
-        return "<p class=\"muted\">未记录残差历史：无法绘制曲线，请先运行带监控输出的求解。</p>".into();
-    }
-    let max_len = series.iter().map(|row| row.history.len()).max().unwrap_or(2);
-    let mut low = f64::INFINITY;
-    let mut high = f64::NEG_INFINITY;
-    for row in &series {
-        for value in &row.history {
-            let log = value.log10();
-            low = low.min(log);
-            high = high.max(log);
-        }
-    }
-    if !(low.is_finite() && high.is_finite()) || (high - low).abs() < 1e-9 {
-        low -= 0.5;
-        high += 0.5;
-    }
-    let width = 960.0;
-    let height = 260.0;
-    let pad = 48.0;
-    let colors = ["#0969da", "#cf222e", "#1a7f37", "#8250df", "#bf3989"];
-    let mut paths = String::new();
-    let mut legend = String::new();
-    for (index, row) in series.iter().enumerate() {
-        let color = colors[index % colors.len()];
-        let points = row
-            .history
-            .iter()
-            .enumerate()
-            .map(|(step, value)| {
-                let x = pad + (width - pad * 1.5) * step as f64 / (max_len.max(2) - 1) as f64;
-                let y = pad + (height - pad * 1.6) * (high - value.log10()) / (high - low);
-                format!("{x:.1},{y:.1}")
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        paths.push_str(&format!(
-            "<polyline fill=\"none\" stroke=\"{color}\" stroke-width=\"2\" points=\"{points}\"/>"
-        ));
-        legend.push_str(&format!(
-            "<span style=\"display:inline-block;margin-right:16px\"><i style=\"display:inline-block;width:18px;height:3px;background:{color};vertical-align:middle;margin-right:6px\"></i>{}</span>",
-            crate::report::escape(&row.case)
-        ));
-    }
-    let axis_bottom = height - pad * 0.6;
-    let axis_right = width - pad * 0.5;
-    format!(
-        "<svg viewBox=\"0 0 {width:.0} {height:.0}\" width=\"100%\" height=\"260\" role=\"img\" aria-label=\"残差收敛曲线\">\
-         <rect x=\"0\" y=\"0\" width=\"{width:.0}\" height=\"{height:.0}\" fill=\"#ffffff\"/>\
-         <text x=\"{pad:.0}\" y=\"20\" font-size=\"12\" fill=\"#57606a\">log10(残差)：上={high:.2}，下={low:.2}</text>\
-         <line x1=\"{pad:.0}\" y1=\"{axis_bottom:.0}\" x2=\"{axis_right:.0}\" y2=\"{axis_bottom:.0}\" stroke=\"#d0d7de\"/>\
-         <line x1=\"{pad:.0}\" y1=\"{pad:.0}\" x2=\"{pad:.0}\" y2=\"{axis_bottom:.0}\" stroke=\"#d0d7de\"/>\
-         {paths}</svg><p>{legend}</p>"
-    )
-}
-
 fn html(compare: &Compare, generated_at: &str) -> String {
     let settings = compare.rows.iter().flat_map(|row| row.settings.keys().cloned()).collect::<Vec<_>>();
     let metrics = compare.rows.iter().flat_map(|row| row.metrics.keys().cloned()).collect::<Vec<_>>();
@@ -312,7 +249,7 @@ fn html(compare: &Compare, generated_at: &str) -> String {
          .muted{{color:#57606a}}</style></head><body>\
          <h1>多方案对比</h1><p class=\"muted\">扫描 {} · 生成 {} · {}</p>\
          <h2>对比表</h2><table><thead><tr><th>case</th><th>status</th><th>acceptance</th><th>residual</th>{}<th>delta.residual</th></tr></thead><tbody>{}</tbody></table>\
-         <h2>残差曲线</h2>{}\
+         <h2>残差曲线</h2><p>扫描记录只提供数值，不从历史数列重绘曲线。请在各工况的证据报告中查看 TF-QFLUX 原生窗口图。</p>\
          <h2>差异定位</h2><table><thead><tr><th>case</th><th>类别</th><th>字段</th><th>baseline</th><th>当前</th></tr></thead><tbody>{}</tbody></table>\
          <p class=\"muted\">离线自包含；数值来自扫描状态文件，生成过程未启动求解。</p></body></html>",
         crate::report::escape(&compare.sweep_id),
@@ -320,7 +257,6 @@ fn html(compare: &Compare, generated_at: &str) -> String {
         crate::report::escape(&compare.note),
         header,
         rows,
-        curve_svg(compare),
         diffs
     )
 }
@@ -459,7 +395,7 @@ mod tests {
         let (html_path, csv_path) = export(&case.root, &compare).unwrap();
         let page = std::fs::read_to_string(html_path).unwrap();
         assert!(page.contains("多方案对比"));
-        assert!(page.contains("残差曲线") && page.contains("<svg") && page.contains("<polyline"));
+        assert!(page.contains("不从历史数列重绘") && !page.contains("<svg") && !page.contains("<polyline"));
         assert!(!page.contains("http://") && !page.contains("https://"));
         let csv = std::fs::read_to_string(csv_path).unwrap();
         assert!(csv.starts_with("case,status,acceptance,residual"));

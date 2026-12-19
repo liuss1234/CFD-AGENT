@@ -133,8 +133,99 @@ def _qfa_boundary(a, model):
                 next="同步 setup、保存新工程并重新预检；未启动求解")
 
 
+def _qfa_png(target, source, **meta):
+    """只验收原生窗口实际写出的 PNG；不对像素或图例做二次加工。"""
+    with target.open("rb") as stream:
+        header = stream.read(24)
+    _qfa_require(len(header) == 24 and header[:8] == b"\x89PNG\r\n\x1a\n"
+                 and header[12:16] == b"IHDR", "窗口未导出 PNG")
+    width, height = struct.unpack(">II", header[16:24])
+    _qfa_require(width > 0 and height > 0, "窗口图片尺寸无效")
+    return dict(path=str(target), source=source, width=width, height=height,
+                sha256=_qfa_hash(target), **meta)
+
+
+def _qfa_chart(dest):
+    """只认本工程唯一的残差窗口，不能用其他监测图或数据文件替代。"""
+    names = [n for n in _qfa_cmd.getChartWindowNames()
+             if n.strip().casefold() in ("residual", "residuals", "残差", "残差曲线")]
+    _qfa_require(len(names) == 1, "未找到唯一的残差窗口，请在 TF-QFLUX 打开 Residual")
+    target = dest / "residual.png"
+    p = _qfa_cmd.ChartWindowImageExportParameter()
+    p.WindowName, p.FilePath, p.Overwrite = names[0], str(target), False
+    p.Width = p.Height = 0
+    _qfa_cmd.ICmdExportChartWindowImage(p)
+    return _qfa_png(target, "ICmdExportChartWindowImage", window=names[0])
+
+
+def _qfa_window_png(target, window_id):
+    """导出已打开的后处理控件，使用控件原始大小。"""
+    _qfa_require(not target.exists(), "拒绝覆盖已导出的窗口图片")
+    p = _qfa_cmd.PostImageExportParameter()
+    p.FilePath, p.WindowId = str(target), window_id
+    p.ResolutionMode = p.CustomWidth = p.CustomHeight = 0
+    p.UseOriginalScale = True
+    _qfa_cmd.ICmdExportPostImage(p)
+    return _qfa_png(target, "ICmdExportPostImage", window=window_id)
+
+
+def _qfa_viewport():
+    """先确认原生控件能导出，再建切片，避免无窗口时改动工程。"""
+    original = _qfa_cmd.getPostCamera(-1)
+    window = original.WindowId
+    # 原尺寸导出一次测量当前控件宽高比，不按固定屏幕比例裁切。
+    with tempfile.TemporaryDirectory(prefix="qfa-view-") as tmp:
+        size = _qfa_window_png(Path(tmp) / "viewport.png", window)
+    return original, size
+
+
+def _qfa_window_fields(model, face, requested, available, index, center, sizes, dest, viewport):
+    """在同一个 UI 窗口里正对切片，临时隐藏遮挡面。失败时也恢复视角和原有显隐。"""
+    original, size = viewport
+    window = original.WindowId
+    wide, up = sorted([i for i in range(3) if i != index], key=lambda k: -sizes[k])
+    view = center.copy()
+    view[index] += max(sizes) * 2
+    cam = _qfa_cmd.PostCameraParameter()
+    cam.WindowId, cam.Position, cam.FocalPoint = window, view, center
+    cam.Projection, cam.ViewUp = 1, [float(i == up) for i in range(3)]
+    cam.ParallelScale = max(sizes[up], sizes[wide] * size["height"] / size["width"]) * .79
+    hide = []
+    for mgr in (model.zoneFaceMng, model.sliceFaceMng, model.isoFaceMng,
+                model.thresholdFaceMng, model.turbFaceMng):
+        for i in range(len(mgr)):
+            other = mgr[i]
+            if other.name != face.name and other.attribute.visible:
+                hide.append(other.name)
+    results = []
+    try:
+        if hide:
+            _qfa_cmd.ICmdSetPostVisible(hide, False)
+        _qfa_cmd.ICmdSetPostCamera(cam)
+        for key in requested:
+            scalar = available[key]
+            _qfa_cmd.ICmdSetPostFaceResultScalar([face.name], scalar.id)
+            face.attribute.highlight = False
+            face.buildField()
+            _qfa_require(face.attribute.scalarParamId == scalar.id and face.attribute.visible,
+                         "切片标量或可见性不匹配")
+            path = dest / ("speed.png" if key == "U.mag" else "pressure.png")
+            item = _qfa_window_png(path, window)
+            item["field"] = key
+            _qfa_require(not any(prev["sha256"] == item["sha256"] for prev in results),
+                         "切换变量后窗口画面未更新，不采用重复图片")
+            results.append(item)
+    finally:
+        try:
+            if hide:
+                _qfa_cmd.ICmdSetPostVisible(hide, True)
+        finally:
+            _qfa_cmd.ICmdSetPostCamera(original)
+    return results
+
+
 def _qfa_slice(a, model):
-    """按真实包围盒创建切片。取 GUI 当前结果，按目标切片过滤场景，用厂商离屏命令导图。"""
+    """绑定当前工程与验收末场；仅从 TF-QFLUX 原生窗口导出，不补画缺图。"""
     from qfxPyApi.qxmod.post import txSliceUIParam
     _qfa_require(_qfa_path(model.currentResult, a["dat"]) and _qfa_hash(Path(a["dat"])) == a["digest"],
                  "当前窗口末场与验收文件不一致，请重新核验")
@@ -150,60 +241,30 @@ def _qfa_slice(a, model):
     pos = a.get("position_m", center[index])
     _qfa_require(low[index] < pos < high[index], "切片坐标超出流体域内部，请检查米制范围")
     center[index] = pos
-    # 让较长的尺寸沿图像水平方向显示，视口上下左右预留图例空间。
-    sizes = [high[i]-low[i] for i in range(3)]
-    wide, up = sorted([i for i in range(3) if i != index], key=lambda k: -sizes[k])
-    view = center.copy()
-    view[index] += max(sizes) * 2
-    width, height = 1600, 850
-    scale = max(sizes[up], sizes[wide]*height/width) * .79
+    sizes = [high[i] - low[i] for i in range(3)]
     dest = Path(a["dest"])
     label = "qfa-" + hashlib.sha256(a["operation_id"].encode()).hexdigest()[:12]
     _qfa_require(not model.sliceFaceMng.find(label) and not dest.exists(), "已有同名切片或输出，请读取原操作记录")
+    viewport = _qfa_viewport()
     dest.mkdir(exist_ok=False, parents=True)
     param = txSliceUIParam()
     param.name, param.sliceType, param.normal, param.position = label, 0, normal, pos
     _qfa_cmd.ICmdAddSliceFace(param)
     face = model.sliceFaceMng.find(label)
-    _qfa_require(face is not None, "切片创建后无法回读")
-    results = []
-    for key in requested:
-        scalar = available[key]
-        _qfa_cmd.ICmdSetPostFaceResultScalar([label], scalar.id)
-        face.attribute.highlight = False
-        face.buildField()
-        _qfa_require(face.attribute.scalarParamId == scalar.id and face.attribute.visible, "切片标量或可见性不匹配")
-        filename, title = ("speed", "Speed [m/s]") if key == "U.mag" else ("pressure", "Pressure [Pa]")
-        target = dest / (filename + ".png")
-        with tempfile.TemporaryDirectory(prefix="qfa-render-") as tmp:
-            scene_path = Path(tmp) / "source.json"
-            _qfa_cmd.ICmdGetPostSceneJsonOffscreen(str(scene_path), -1)
-            scene = _qfa_read(scene_path)
-            pick = [x for x in scene["qflux_object_map"] if x.get("object_name") == label]
-            _qfa_require(len(pick)==1 and pick[0]["scalar_id"]==scalar.id, "场景与切片来源不符")
-            meta = pick[0]
-            item = scene["inputs"][meta["input_index"]]
-            asset = (Path(scene["workdir"]) / item["file"]).resolve()
-            _qfa_require(Path(tmp).resolve() in asset.parents, "切片资产不在本次场景目录")
-            values = _qfa_read(asset)["scalars"]
-            _qfa_require(values and all(math.isfinite(v) for v in values), "切片无有效数据")
-            limits = [min(values), max(values)]
-            scene["inputs"] = [item]
-            for entry in ("points", "lines", "qflux_object_map"):
-                scene.pop(entry, None)
-            scene.setdefault("legend", {}).update(visible=True, title=title, range=limits,
-                color_map=meta["legend_color_map"], number_of_labels=5)
-            scene["camera"] = dict(mode="custom", position=view, focal_point=center, projection="parallel",
-                parallel_scale=scale, view_up=[float(i==up) for i in range(3)])
-            filtered = Path(tmp) / "slice.json"
-            filtered.write_text(json.dumps(scene, ensure_ascii=False, allow_nan=False), encoding="utf8")
-            _qfa_cmd.ICmdExportPostImageOffScreen(str(target), str(filtered), width, height, -1)
-        with target.open("rb") as stream:
-            header = stream.read(24)
-        _qfa_require(header[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", header[16:24]) == (width,height),
-                     "原生图片类型或分辨率异常")
-        results.append(dict(path=str(target), field=key, range=limits, points=len(values), sha256=_qfa_hash(target)))
-    return dict(slice=label, axis=a["axis"], position_m=pos, dat_sha256=a["digest"], images=results)
+    _qfa_require(face is not None and math.isclose(face.position, pos, rel_tol=1e-6, abs_tol=1e-9)
+                 and list(face.normal) == normal, "切片创建后回读位置或法向不匹配")
+    images = _qfa_window_fields(model, face, requested, available, index, center, sizes, dest, viewport)
+    # 曲线窗口关闭时保留已经成功的原生云图，并向报告明确返回缺图状态。
+    chart, note = None, ""
+    try:
+        chart = _qfa_chart(dest)
+    except Exception as exc:
+        note = "残差窗口未导出，未重绘：" + str(exc)[:180]
+    active = _qfa_active(a)
+    _qfa_require(_qfa_path(active.currentResult, a["dat"]), "导图期间切换了末场，拒绝使用")
+    return dict(source="qflux_ui_v1", slice=label, axis=a["axis"], position_m=pos,
+                qfx=a["qfx"], qfx_sha256=_qfa_hash(Path(a["qfx"])),
+                dat=a["dat"], dat_sha256=a["digest"], images=images, chart=chart, chart_note=note)
 
 
 def _qfa_action(a):

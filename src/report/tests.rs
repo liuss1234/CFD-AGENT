@@ -112,9 +112,9 @@ fn missing_evidence_is_marked_not_invented() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// 残差序列进入报告并影响曲线点数，不产生凭空数值。
+/// 只有残差数据时保留摘要，不能把数据序列重绘为图。
 #[test]
-fn residual_series_is_rendered_from_source() {
+fn residual_series_does_not_synthesize_chart() {
     let cfg = crate::config::Config::default();
     let case = make("residual", 210_000, 0.31, 120.0, false);
     let file = case.root.join("04_results/monitor-residual.dat");
@@ -126,7 +126,74 @@ fn residual_series_is_rendered_from_source() {
     }
     std::fs::write(&file, text).unwrap();
     let report = build(&case.root, &cfg).unwrap();
-    assert!(report.html.contains("<polyline"));
+    assert!(!report.html.contains("<polyline") && !report.html.contains("<svg"));
+    assert!(report.html.contains("残差曲线缺图"));
     assert!(report.html.contains("迭代 1 → 50"));
     assert_eq!(report.data["residuals"].as_array().unwrap().len(), 50);
+}
+
+/// 存量 PNG 只在单测中当作二进制夹具；验证原样嵌入、窗口类型和来源绑定。
+#[test]
+fn only_intact_window_exports_from_the_current_run_are_embedded() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use crate::validation::sha256;
+    use std::fs;
+    let case = make("native", 1000, 0.25, 50.0, false);
+    let root = &case.root;
+    let project = root.join("03_project");
+    let qfx = project.join("fan.qfx");
+    let dat = project.join("fan-00002.dat");
+    let run = project.join("fan_data");
+    let jobs = root.join("00_agent/gui_operations");
+    let dest = root.join("04_results/slices/post1");
+    for dir in [run.join("tmp"), run.join("monitor"), jobs.clone(), dest.clone()] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    fs::write(run.join("tmp/fan.memory"), b"memory").unwrap();
+    fs::write(&dat, b"field").unwrap();
+    fs::write(run.join("solver.log"), "Save data to: fan-00002.dat\nsolver finished, code = 0\n").unwrap();
+    let png = include_bytes!("../../assets/user.png");
+    let file = dest.join("speed.png");
+    let chart = dest.join("residual.png");
+    fs::write(&file, png).unwrap();
+    fs::write(&chart, png).unwrap();
+    let width = u32::from_be_bytes(png[16..20].try_into().unwrap());
+    let height = u32::from_be_bytes(png[20..24].try_into().unwrap());
+    let hash = sha256(&file).unwrap();
+    let mut batch = json!({
+        "source":"qflux_ui_v1", "axis":"z", "position_m":0.0,
+        "qfx":qfx, "dat":dat, "qfx_sha256":sha256(&qfx).unwrap(), "dat_sha256":sha256(&dat).unwrap(),
+        "images":[{"source":"ICmdExportPostImage","field":"U.mag","window":0,
+                   "path":file, "sha256":hash, "width":width, "height":height}],
+        "chart":{"source":"ICmdExportChartWindowImage", "window":"Residual",
+                 "path":chart, "sha256":hash,"width":width,"height":height}
+    });
+    let publish = |b: &Value| {
+        let rec = json!({"state":"done","action":"export_slice","id":"post1","host":"gui-1",
+                         "token":"001","output":b.to_string()});
+        fs::write(jobs.join("op-post1.json"), rec.to_string()).unwrap();
+    };
+    let page = || native::Images::read(root).html();
+    assert!(!page().contains("<img"), "无回执时不能按文件名猜图");
+    publish(&batch);
+    let report = build(root, &crate::config::Config::default()).unwrap();
+    assert_eq!(report.html.matches(&STANDARD.encode(png)).count(), 2);
+    assert!(!report.html.contains("<svg"));
+    batch["chart"]["window"] = json!("mass_inlet");
+    publish(&batch);
+    assert_eq!(page().matches("<img").count(), 1);
+    batch["images"][0]["path"] = json!(chart);
+    publish(&batch);
+    assert!(!page().contains("<img"), "同摘要的其他文件也不能替代指定路径");
+    batch["images"][0]["path"] = json!(file);
+    batch["chart"]["window"] = json!("Residual");
+    batch["source"] = Value::Null;
+    publish(&batch);
+    assert!(!page().contains("<img"), "旧版回执没有窗口来源");
+    batch["source"] = json!("qflux_ui_v1");
+    publish(&batch);
+    fs::write(&file, b"changed").unwrap();
+    assert_eq!(page().matches("<img").count(), 1);
+    fs::write(dat, b"new field").unwrap();
+    assert!(!page().contains("<img"), "末场变更后整组图片失效");
 }

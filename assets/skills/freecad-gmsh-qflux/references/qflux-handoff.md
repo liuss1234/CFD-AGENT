@@ -1,7 +1,7 @@
 # 米制转换、QFlux 命名与原生工程交付
 
 > **官方技能优先**：QFLUX 安装目录自带 `qflux-skill`（`SKILL.md` + 7 份 references），可用 MCP 工具
-> `get_qflux_skill("references/02-post-recipes.md")` 直接读取。切片、云图变量、色带值域、离屏/UI 导图、
+> `get_qflux_skill("references/02-post-recipes.md")` 直接读取。切片、云图变量、色带值域、原生窗口导图、
 > 求解控制、边界与材料设置**一律以官方配方为准**；本文件只保留官方未覆盖的实测补充
 > （CGNS 转换、MSH 丢物理组、命名表、单位写入、axis 写法、case JSON 回灌）。
 
@@ -148,7 +148,7 @@ $handoffScript = 'skills/freecad-gmsh-qflux/scripts/qflux_handoff.py'
 | 切片创建与位置语义（`n·x = position`）、显式命名 | `02-post-recipes.md` R2、`05-pitfalls.md` 2/3 |
 | 云图变量设置后必须 `buildField()` | `02-post-recipes.md` R3、`05-pitfalls.md` 6.2 |
 | 色带值域是变量级、`ICmdSetPostScalarLegendRange` | `02-post-recipes.md` R5 |
-| 离屏导图（场景 JSON 是输入）、UI 导图 | `02-post-recipes.md` R9/R12 |
+| 原生残差窗口 / 后处理窗口 PNG（报告禁止离屏和重绘） | `02-post-recipes.md` R11/R12 |
 | 求解启动、网格导入、结果文件打开 | `00-quickstart.md`、`03-solver-recipes.md` R7/R8 |
 | 失败弹模态框、`ShadowDialog` 恢复 | `05-pitfalls.md` 6 |
 
@@ -157,8 +157,8 @@ $handoffScript = 'skills/freecad-gmsh-qflux/scripts/qflux_handoff.py'
 1. **带单位的量不要直接写 `.value`**：`.value` 读写的是标准单位原始值（角速度 rad/s、体积流量 m³/s），写 1800 会变成 17189 RPM。优先用 `variant.setValue(值, "单位名")`，如 `rot.velocity.setValue(1800, "RPM")`、`pri.volumeRate.setValue(60, "CFM")`；本机 `.pyi` 未声明该方法（属反射动态成员），若运行期报 `AttributeError` 再回退 `.value = 换算值`（RPM→rad/s 乘 π/30，CFM→m³/s 乘 0.0004719474432）。写入后用 `par.getUnitTypeCategory` / `getUnitNameList` 反查单位并换算回读，不以 `ok` 代替回读。
 2. **导出云图前先置 `attribute.highlight = False`**，否则叶片型线与切面边缘会带红橙描边。
 3. **取景必须手设 `ParallelScale`**：软件自动适配按整模型包围盒计算，单个切面会缩到看不清；按切面半径比例给值，不要保留兜底最小值。
-4. **曲线窗口每次导出前先删再建**：对同一窗口重复 `Update`，数据还在但曲线会变空白。
-5. **后处理对象不随工程保存**：切面、曲线窗口都由脚本重建，重开工程不要指望它们还在。
+4. **直接导出当前工程的 Residual 窗口**：不删除、不重建、不从监测数据重画。没有唯一的原生控件则标记缺图。
+5. **后处理对象不随工程保存**：重开工程后先核对末场及原生窗口，不能拿旧图补缺。
 
 6. **旋转区转速与轴必须成对写入**：`axis` 直接传 `list[float]`，`velocity` 只能走 `setValue(值, "单位名")`，两者改完后同一次提交：
 

@@ -79,7 +79,7 @@ fn post(wf: &Workflow) -> String {
         "export_slice",
         json!({}),
         &["axis"],
-        "仅用户要求切片时；按需求补 position_m、field，否则按需 qflux_report",
+        "需要附图时先打开后处理与 Residual 窗口，按需求补 position_m、field；缺图不重绘，仅数值报告可直接 qflux_report",
     )
 }
 

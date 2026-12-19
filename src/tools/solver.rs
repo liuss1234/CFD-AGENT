@@ -575,6 +575,12 @@ pub(crate) fn validate_qflux_gui_code(code: &str) -> Result<()> {
         bail!("QFLUX GUI 代码为空或超过 2 MiB，请拆分为短步骤");
     }
     let compact: String = code.to_ascii_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
+    // 实时脚本与固定动作执行同一规则；缺少 UI 控件时不改走场景或外部绘图。
+    if ["icmdexportpostimageoffscreen", "icmdgetpostscenejsonoffscreen", "offscreen_renderer",
+        "matplotlib", "pyvista", "vtkrenderwindow", "paraview.simple"]
+        .iter().any(|name| compact.contains(name)) {
+        bail!("报告图片仅从 TF-QFLUX 后处理窗口和 Residual 窗口直接导出，请用 export_slice；没有窗口时标记缺图，不离屏绘制。");
+    }
     if ["qxapp.initialize(", "qxapp.finalize(", "os._exit(", "sys.exit("].iter().any(|name| compact.contains(name)) {
         bail!("这是独立进程的初始化/退出代码，不能直接放进当前 GUI。请去掉生命周期命令，使用 qflux_execute 操作已初始化的当前工程；离线回读由独立验收入口执行。");
     }

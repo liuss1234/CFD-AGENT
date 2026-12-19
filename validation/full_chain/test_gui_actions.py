@@ -30,6 +30,78 @@ class ActionsTest(unittest.TestCase):
         with patch.dict(sys.modules, {"qfxPyApi": NS(qxcmd=self.cmd), "qfxPyApi.qxmod": NS(runtime=runtime)}):
             spec.loader.exec_module(self.actions)
 
+    def test_only_one_residual_widget_can_supply_a_chart(self):
+        """窗口不明确时不猜；用既有二进制夹具验证原尺寸导出参数，不生成图形。"""
+        self.assertNotIn("offscreen", MODULE.read_text(encoding="utf8").lower())
+        for names in ([], ["mass_inlet"], ["Residual", "残差"]):
+            self.cmd.getChartWindowNames = lambda: names
+            with self.assertRaisesRegex(RuntimeError, "唯一"):
+                self.actions._qfa_chart(self.folder)
+        self.cmd.getChartWindowNames = lambda: ["mass_inlet", "Residual"]
+        self.cmd.ChartWindowImageExportParameter = NS
+        fixture = (MODULE.parents[3] / "assets/user.png").read_bytes()
+
+        def export(p):
+            self.assertEqual((p.WindowName, p.Width, p.Height, p.Overwrite),
+                             ("Residual", 0, 0, False))
+            Path(p.FilePath).write_bytes(fixture)
+
+        self.cmd.ICmdExportChartWindowImage = export
+        chart = self.actions._qfa_chart(self.folder)
+        self.assertEqual(chart["source"], "ICmdExportChartWindowImage")
+        self.assertEqual(Path(chart["path"]).read_bytes(), fixture)
+
+    def test_closed_post_window_does_not_add_a_slice(self):
+        """控件不可用时在改动模型之前停止。"""
+        self.cmd.getPostCamera = lambda _: NS(WindowId=3)
+        self.cmd.PostImageExportParameter = NS
+
+        def closed(p):
+            self.assertEqual((p.WindowId, p.ResolutionMode, p.UseOriginalScale), (3, 0, True))
+            raise RuntimeError("窗口已关闭")
+
+        self.cmd.ICmdExportPostImage = closed
+        self.cmd.ICmdAddSliceFace = lambda _: self.fail("不应创建切片")
+        dat = self.folder / "duct-89.dat"
+        dat.write_bytes(b"field")
+        self.model.currentResult = str(dat)
+        self.model.scalarMng = [NS(fieldName="p")]
+        self.model.qxZoneMng = [NS(aabb=(0, 1, 0, 1, 0, 1))]
+        self.model.sliceFaceMng = NS(find=lambda _: None)
+        args = dict(self.args, action="export_slice", dat=str(dat),
+                    digest=self.actions._qfa_hash(dat), field="pressure",
+                    operation_id="test", dest=str(self.folder / "images"), axis="x")
+        with patch.dict(sys.modules, {"qfxPyApi.qxmod.post": NS(txSliceUIParam=NS)}):
+            with self.assertRaisesRegex(RuntimeError, "窗口已关闭"):
+                self.actions._qfa_action(args)
+        self.assertFalse((self.folder / "images").exists())
+
+    def test_failed_window_export_restores_view(self):
+        """第二次 UI 导出失败时仍恢复相机及可见面，不显示原本隐藏的面。"""
+        original = NS(WindowId=2)
+        self.cmd.PostCameraParameter = NS
+        self.cmd.PostImageExportParameter = NS
+        self.cmd.ICmdSetPostFaceResultScalar = lambda names, number: None
+        cameras, visible = [], []
+        self.cmd.ICmdSetPostCamera = cameras.append
+        self.cmd.ICmdSetPostVisible = lambda names, show: visible.append((names, show))
+        face = NS(name="cut", attribute=NS(visible=True, scalarParamId=9), buildField=lambda: None)
+        model = NS(zoneFaceMng=[NS(name="wall", attribute=NS(visible=True)),
+                                NS(name="inlet", attribute=NS(visible=False))],
+                   sliceFaceMng=[face], isoFaceMng=[], thresholdFaceMng=[], turbFaceMng=[])
+
+        def failed(p):
+            raise RuntimeError("窗口导出失败")
+
+        self.cmd.ICmdExportPostImage = failed
+        with self.assertRaisesRegex(RuntimeError, "窗口导出失败"):
+            self.actions._qfa_window_fields(model, face, ["p"], {"p": NS(id=9)},
+                                           2, [0, 0, 0], [1, 1, 1], self.folder,
+                                           (original, {"height": 800, "width": 1200}))
+        self.assertEqual(visible, [(["wall"], False), (["wall"], True)])
+        self.assertIs(cameras[-1], original)
+        self.assertFalse((self.folder / "pressure.png").exists())
+
     def test_previous_success_is_not_a_new_result(self):
         status = self.actions._qfa_status()
         self.assertIsNone(status["step"])

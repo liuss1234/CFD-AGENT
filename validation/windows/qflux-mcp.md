@@ -79,7 +79,7 @@ Select-String -LiteralPath "$root\qfxPyApi\qxcmd.pyi" -Pattern 'def ICmdOpenCase
 | 修改边界 | `{"action":"set_boundary","boundary":"inlet","speed_m_s":0.01,"operation_id":"in_01"}` | 仅修改已有的常量法向速度入口。出口用 `"boundary":"outlet","gauge_pa":0`，二选一。回读不一致时尝试恢复。**仅改内存**，按用户要求另存工程、同步 setup、重新验证和预检 |
 | 首次求解 | `{"action":"start_solver","operation_id":"solve_01"}` | 验证 CGNS、保存并核对工程、通过预检后，确认需要计算再提交一次。不覆盖旧任务、不续算；提交不等于完成 |
 | 查进度 | `{"action":"solver_status"}` | 最近任务状态可能来自之前的工程。检查 `project`、`current_result` 和本次日志，等待完成后用 `qflux_verify` 独立读场 |
-| 导出截面 | `{"action":"export_slice","operation_id":"mid_z_01","axis":"z"}` | 当前窗口已载入核验通过的末场。`axis` 可选 x/y/z，`position_m` 默认为该轴包围盒中点，`field` 为 speed、pressure 或 both（默认）。用 GUI 场景和厂商 R9 原生离屏接口导出，不是窗口截图 |
+| 导出截面 | `{"action":"export_slice","operation_id":"mid_z_01","axis":"z"}` | 当前窗口已载入核验通过的末场。`axis` 可选 x/y/z，`position_m` 默认为该轴包围盒中点，`field` 为 speed、pressure 或 both（默认）。仅从已打开的后处理窗口直接导出 PNG，另从唯一的 Residual 窗口导出收敛曲线；若缺曲线则报告缺图，不重画 |
 
 - `inspect`、`solver_status` 不带编号。其余动作要求 1–96 位字母、数字、下划线或短横线组成的 `operation_id`。状态不明先查看 `00_agent/gui_operations/op-编号.json`；同一操作不要换编号重复发送。新操作使用新编号。
 - 默认双图输出位置为 `04_results/slices/mid_z_01/speed.png`、`pressure.png`，分辨率 1600 × 850。单次返回两张图的变量、范围、采样点数、文件摘要与同一 DAT 摘要。
@@ -140,7 +140,7 @@ print(json.dumps({"zones": len(m.qxZoneMng), "boundaries": len(m.boundaryMng)}, 
 |---|---|
 | `qflux-skill/references/00-quickstart.md` | 高频命令、如何定位类型和参数 |
 | `qflux-skill/references/01-workflow.md` | 宿主选择、执行、回读和异常状态 |
-| `qflux-skill/references/02-post-recipes.md` | R2 创建切片；R3 切换变量；R9 离屏输出；R10–R12 曲线及窗口导出 |
+| `qflux-skill/references/02-post-recipes.md` | R2 创建切片；R3 切换变量；R11 曲线窗口导出；R12 后处理窗口导出 |
 | `qflux-skill/references/03-solver-recipes.md` | R1–R4 边界、材料和区域；R5 打开 QFX/DAT；R6 监控；R7 导网格；R8 启动求解 |
 | `qflux-skill/references/04-api-index.md` | 索引和类型名。最终签名以本机 .pyi 为准 |
 | `qflux-skill/references/05-pitfalls.md` | 自动命名、单位、空字段、模态错误与渲染更新 |
@@ -153,7 +153,7 @@ print(json.dumps({"zones": len(m.qxZoneMng), "boundaries": len(m.boundaryMng)}, 
 4. **生成预检证据**：在 `03_project` 写入真实 `*.setup.json`，来源包括 CGNS 路径和 SHA256、单元统计、物性、边界、核数及模型。层流明确写 `physics.turbulence = "Laminar"`；不填虚构 k/ε。`qflux_precheck` 调用参数可为 `{"stage":"solve"}`；从 `00_agent/precheck/latest.json` 读取 `gate.passed`、`gate.blockers` 与 `gate.waived`。
 5. **求解**：离线顺序为 preprocess → partition → solve → recombine。实时模式下，GUI 接收启动请求不代表求解完成。不要并行向同一工程重复提交。
 6. **末场**：只读非零迭代 DAT，核对最新运行、QFX 来源、逐方程残差、质量守恒与监测稳定性。v0.1.61 内置检查支持单区 ASCII 及本机导出的 appended Base64 + zlib VTU；每个网格区单独导出。没有可用回读证据时，求解和后处理不得标记完成。
-7. **后处理**：给切片显式命名，核对平面位置、标量编号和单位，切换变量后重建场。中截面云图使用切片范围；压差用原生监测值，不用色标极差。用 `qflux_report` 生成离线报告，`{"card_only":true}` 另存复现卡。
+7. **后处理**：给切片显式命名，核对平面位置、标量编号和单位，切换变量后重建场。中截面云图保留界面色标；压差用原生监测值，不用色标极差。报告仅接受最新完成操作中与 QFX、末场、图片路径和 SHA-256 一致的原生 PNG，不使用离屏导出或从监测数据重绘。用 `qflux_report` 生成离线报告，`{"card_only":true}` 另存复现卡。
 
 ## 6. 区分宿主缺失、权限与命令拦截
 
