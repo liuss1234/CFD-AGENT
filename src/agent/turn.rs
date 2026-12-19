@@ -83,6 +83,14 @@ impl Agent {
             if self.cancel.load(Ordering::SeqCst) {
                 break;
             }
+            // 独立于 UI 的测试预算闸门；收起窗口或点击未生效也不会多发下一轮。
+            if let Some(reason) = crate::TEST_TURN_LIMIT.get().and_then(|n| timer.budget_stop(*n)) {
+                terminal_error = true;
+                self.history.push(Msg::assistant(reason.clone()));
+                final_text = Some(reason.clone());
+                let _ = self.ev.send(AgentEv::Error(reason));
+                break;
+            }
             // 每轮工具调用都会向 history 追加 assistant + tool 消息，而裁剪此前只在
             // 进入循环前执行一次，长任务因此必然撑爆上下文。trim_messages 会把落点
             // 推到非 tool 角色，不会切断 tool_call 与结果的配对。
@@ -648,10 +656,16 @@ impl Agent {
                 timer.outcome(&call.name, &exec_args, result.ok);
                 timer.host(std::time::Duration::from_millis(host_ms));
                 // 统一做控制字符清洗与 8 KB 上限，避免超长结果污染上下文
-                let result = tools::ToolOut {
+                let mut result = tools::ToolOut {
                     ok: result.ok,
                     content: sanitize_tool_output(&result.content),
                 };
+                // 动态工作流只在用户发言时注入；同一轮中重建几何后必须同步告知验收已失效。
+                if before_flags[1] || (call.name == "run_geometry" && result.ok) {
+                    if let Some(hint) = prompt::mesh_recheck_hint(&self.cfg, &self.wf) {
+                        result.content.push_str(hint);
+                    }
+                }
                 // 失败证据：仅当工具把工作流真正置为 Failed 时，记录失败发生的有效阶段与一行摘要；
                 // 普通工具报错（可重试）不冒充阶段失败。任一成功即清除旧记录。
                 if result.ok {

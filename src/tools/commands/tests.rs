@@ -37,6 +37,17 @@ fn exec_scope_switches_between_workspace_and_case() {
 }
 
 #[test]
+fn markdown_is_not_a_python_entry_point() {
+    let (mut cfg, mut wf, cancel) = ctx_setup();
+    cfg.exec_scope = ExecScope::Case;
+    let mut emit = |_e: ToolEv| {};
+    let mut ctx = ToolCtx { cfg: &mut cfg, wf: &mut wf, cancel: &cancel, emit: &mut emit };
+    let out = execute("run_command", r#"{"program":"python","args":["guide.MD"]}"#, &mut ctx);
+    assert!(!out.ok && out.content.contains("read_file"), "{}", out.content);
+    assert!(ctx.wf.steps.is_empty());
+}
+
+#[test]
 fn qflux_live_cancelled_external_command_does_not_start() {
     let (mut cfg,mut wf,cancel) = ctx_setup();
     let marker = PathBuf::from(&cfg.workspace).join(format!("must-not-run-{}", crate::run_store::unique_id()));

@@ -65,6 +65,15 @@ try:
     qualities=gmsh.model.mesh.getElementQualities([int(tag) for values in tags for tag in values],'minSICN')
     if len(qualities)!=cells or any(not math.isfinite(value) or value<=0 for value in qualities):
         raise ValueError('存在非正质量/退化/倒置单元或质量无法读取；需要检查网格')
+    # 一阶全六面体：直接交付正体积与雅可比证据，不让模型额外编写 Gmsh 脚本。
+    # 无单位的 MSH 只能报告坐标单位的三次方，不冒称 m³。
+    if dimension == 3 and elements == {'Hexahedron 8': cells}:
+        ids = next(group for group in tags if len(group))
+        for metric, field in (('volume', 'min_volume'), ('minDetJac', 'min_det_jac')):
+            values = gmsh.model.mesh.getElementQualities(ids, metric)
+            if len(values) != cells or any(not math.isfinite(v) or v <= 0 for v in values):
+                raise ValueError('HEX8 存在非正或无效的 ' + metric)
+            result[field] = float(min(values))
     result.update(valid=True,dimension=dimension,cells=cells,nodes=len(node_ids),bbox=bbox,min_sicn=float(min(qualities)),
         physical_groups=[{'dimension':dim,'name':name} for dim,name in sorted(groups)],gmsh_version=gmsh.__version__)
 except Exception as error:

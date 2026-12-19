@@ -517,7 +517,7 @@ fn infer_stage(program: &str, args: &[String]) -> Option<Stage> {
         Stage::Mesh
     } else if joined.contains("01_geometry/") || joined.contains("geometry.py") || joined.contains("geo.py") {
         Stage::Geometry
-    } else if joined.contains("03_project/") || joined.contains("solve.py") || joined.contains("qfx") {
+    } else if joined.contains("03_project/") || joined.contains("solve.py") || joined.contains(".qfx") {
         Stage::Solve
     } else {
         return None;
@@ -543,12 +543,28 @@ pub(crate) fn advance_command(wf: &mut Workflow, program: &str, args: &[String])
 /// 只允许向前推进，重跑前序环节不会把阶段条退回去；返回是否真的发生了变化。
 pub(crate) fn advance_tool(wf: &mut Workflow, tool: &str, arguments: &str) -> bool {
     let name = tool.strip_prefix("mcp__").unwrap_or(tool).to_lowercase();
-    let args = arguments.replace('\\', "/");
     let stage = match name.as_str() {
         "run_geometry" => Some(Stage::Geometry),
         "run_mesh" => Some(Stage::Mesh),
-        // 通用命令按命令行内容识别几何、网格、求解或结果目录
-        "run_command" => infer_stage(&args, &[]),
+        // 只推断程序与文件参数，不把内联文本、用途、API 名等当成阶段证据。
+        "run_command" => {
+            let parsed = serde_json::from_str::<Value>(arguments).unwrap_or_default();
+            let mut parts = Vec::new();
+            if let Some(program) = parsed["program"].as_str() {
+                parts.push(program.to_owned());
+            }
+            let raw = parsed.get("args").unwrap_or(&parsed["command"]);
+            if let Some(text) = raw.as_str() {
+                parts.extend(crate::adapters::split_args(text));
+            } else if let Some(args) = raw.as_array() {
+                parts.extend(args.iter().filter_map(Value::as_str).map(str::to_owned));
+            }
+            if parts.iter().any(|s| matches!(s.as_str(), "-c" | "-m" | "--eval")) {
+                None
+            } else {
+                infer_stage("", &parts)
+            }
+        }
         // 只有真正发起 QFLUX 计算的调用才代表进入求解环节。
         // 宿主绑定、宿主查询、API 列表等只读/控制工具不得推进阶段，
         // 否则宽泛的 contains("qflux") 会让门禁被自己的调用绕过。

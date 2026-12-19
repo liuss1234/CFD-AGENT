@@ -1405,6 +1405,6 @@ impl eframe::App for App {
             View::Results => "results",
             View::Settings => "settings",
         };
-        crate::harness::frame_end(ctx, view, true);
+        crate::harness::frame_end(ctx, view, true, self.busy, self.collapsed);
     }
 }

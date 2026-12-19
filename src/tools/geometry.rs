@@ -137,11 +137,12 @@ pub(super) fn tool_run_geometry(_args: &Value, ctx: &mut ToolCtx, outcome: &mut 
         for path in changed {
             match check_artifact(ctx, &root, &path, "geometry", 3, outcome) {
                 Ok(report) => rep.content.push_str(&format!(
-                    "\n几何独立回读：{}；面数={}，实体数={}，闭合={}；尺寸={}",
+                    "\n几何独立回读：{}；面数={}，实体数={}，闭合={}；包围盒（{}）={}",
                     path.display(),
                     report["faces"],
                     report["solids"],
                     report["closed"],
+                    report["units"].as_str().unwrap_or("单位未声明"),
                     report["bbox"]
                 )),
                 Err(error) => {

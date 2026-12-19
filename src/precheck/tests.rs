@@ -461,3 +461,36 @@ fn laminar_skips_only_turbulence_initial_conditions() {
     let invalid = make("invalid-temp", Some(base_mesh()), Some(setup), Some(4096));
     assert!(codes(&run_case(&invalid)).contains(&"R4_INITIAL_TEMPERATURE"));
 }
+
+#[test]
+fn step_scale_requires_current_step_and_consistent_three_axis_evidence() {
+    let case = make("cad-mm", None, None, None);
+    let root = &case.root;
+    let step = root.join("pipe.step");
+    std::fs::write(&step, b"sample").unwrap();
+    let hash = crate::validation::sha256(&step).unwrap();
+    let receipt = |path: &str, k: f64| json!({
+        "kind":"geometry","input":path,"accepted":true,
+        "report":{"valid":true,"units":"mm","input_sha256":hash,"solids":1,
+                  "bbox":[0.0,-5.0*k,-5.0*k,120.0*k,5.0*k,5.0*k]}
+    });
+    let save = |items: Value| crate::run_store::write_json(
+        &root.join("00_agent/runs/cad/stages/geometry/result.json"),
+        &json!({"status":"Succeeded","metrics":{"validation_reports":items}})
+    ).unwrap();
+    let mesh = [0.12, 0.01, 0.01];
+    save(json!([receipt("pipe.step", 0.001), receipt("copy.brep", 1.0)]));
+    assert!(step_scale_issue(root, mesh).unwrap().contains("1000"));
+    for other in [[0.12, 0.01, 0.012], [0.12, 0.01, 0.0], [0.12, f64::NAN, 0.01]] {
+        assert!(step_scale_issue(root, other).is_none());
+    }
+    save(json!([receipt("pipe.step", 1.0)]));
+    assert!(step_scale_issue(root, mesh).is_none());
+    std::fs::write(root.join("good.stp"), b"sample").unwrap();
+    save(json!([receipt("good.stp", 1.0), receipt("pipe.step", 0.001)]));
+    assert!(step_scale_issue(root, mesh).is_none());
+    save(json!([receipt("pipe.step", 1000.0)]));
+    assert!(step_scale_issue(root, mesh).unwrap().contains("0.001"));
+    std::fs::write(&step, b"updated").unwrap();
+    assert!(step_scale_issue(root, mesh).is_none());
+}

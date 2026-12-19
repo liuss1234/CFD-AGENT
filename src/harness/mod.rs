@@ -198,14 +198,14 @@ pub fn frame_begin() {
 }
 
 /// App::update 末尾调用：生成状态树、处理延迟回执与截图。
-pub fn frame_end(ctx: &egui::Context, view: &str, alive: bool) {
+pub fn frame_end(ctx: &egui::Context, view: &str, alive: bool, busy: bool, collapsed: bool) {
     if !active() {
         return;
     }
     if UI_CTX.get().is_none() {
         let _ = UI_CTX.set(ctx.clone());
     }
-    let snapshot = snapshot(ctx, view, alive);
+    let snapshot = snapshot(ctx, view, alive, busy, collapsed);
     for req in STATES.with(|s| s.borrow_mut().drain(..).collect::<Vec<_>>()) {
         let _ = req.reply.send(Ok(snapshot.clone()));
     }
@@ -304,7 +304,7 @@ fn save_shot(
     }))
 }
 
-fn snapshot(ctx: &egui::Context, view: &str, alive: bool) -> Value {
+fn snapshot(ctx: &egui::Context, view: &str, alive: bool, busy: bool, collapsed: bool) -> Value {
     let size = ctx.screen_rect().size();
     BUF.with(|buf| {
         let b = buf.borrow();
@@ -327,6 +327,9 @@ fn snapshot(ctx: &egui::Context, view: &str, alive: bool) -> Value {
             "frame": b.frame,
             "view": view,
             "alive": alive,
+            // 运行状态与布局无关：收起、切换页签后输入栏和停止按钮都不在节点树中。
+            "busy": busy,
+            "collapsed": collapsed,
             "window": {"w": size.x, "h": size.y, "scale": ctx.pixels_per_point()},
             "duplicate_ids": b.dup,
             "nodes": nodes,
@@ -657,6 +660,21 @@ mod tests {
             value: None,
             egui_id: egui::Id::new(id),
         }
+    }
+
+    #[test]
+    fn busy_is_independent_of_window_and_composer_visibility() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            for (view, busy, collapsed) in [
+                ("chat", true, true), ("settings", true, false), ("chat", false, true),
+            ] {
+                let state = snapshot(ctx, view, true, busy, collapsed);
+                assert_eq!(state["busy"], busy);
+                assert_eq!(state["collapsed"], collapsed);
+                assert!(state["nodes"].as_array().unwrap().is_empty());
+            }
+        });
     }
 
     /// 同帧重复 ID 只报告一次，且不影响节点本身保留。

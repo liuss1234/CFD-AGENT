@@ -92,6 +92,9 @@ class PipeCheck(unittest.TestCase):
             self.assertTrue(result["valid"], result)
             self.assertEqual(result["nodes"], NODES)
             self.assertEqual(result["element_types"], {"Hexahedron 8": SECTION * LAYERS})
+            self.assertAlmostEqual(result["min_volume"], float(min(volumes)), delta=1e-19)
+            self.assertGreater(result["min_det_jac"], 0)
+            self.assertNotIn("units", result)  # 没有 manifest，不能推断原始长度单位。
 
     def test_handoff_never_guesses_tetrahedra_from_cell_count(self):
         """无拓扑类型的 QFLUX 回执仅说明单元总数，且边界数量不符仍须拒绝。"""

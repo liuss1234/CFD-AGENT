@@ -793,6 +793,11 @@ fn host_control_requires_solve_evidence() {
     );
     wf.stage = Stage::Solve;
     assert!(qflux_host_allowed(&wf, false), "已进入求解后保持放行");
+    wf.acceptance[1] = crate::reuse::Acceptance::Invalidated;
+    assert!(!qflux_host_allowed(&wf, false), "网格失效后不能只凭进度条放行");
+    assert!(qflux_host_allowed(&wf, true), "打开已有工程的路径仍可用");
+    wf.mesh_done = true;
+    assert!(qflux_host_allowed(&wf, false), "独立回读通过后恢复放行");
 }
 
 /// 构造带 ustar 头的占位 tar（仅用于门禁取证测试，不代表真实工程内容）。

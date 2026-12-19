@@ -61,6 +61,22 @@ pub(super) fn tool_run_mesh(args: &Value, ctx: &mut ToolCtx, outcome: &mut super
         }
         match check_artifact(ctx, &root, &output, "mesh", dimension, outcome) {
             Ok(report) => {
+                if let (Some(volume), Some(det)) = (report["min_volume"].as_f64(), report["min_det_jac"].as_f64()) {
+                    rep.content.push_str(&format!(
+                        "\n已独立核实全部 HEX8 为正体积：最小体积={volume:.8e}，最小雅可比行列式={det:.8e}（原坐标单位³），无需另写检查脚本。"
+                    ));
+                }
+                // MSH 本身不声明单位，不能把与 STEP 数值相等直接判为错误。
+                if report["dimension"] == 3 && report["units"].as_str().is_none_or(|u| u == "m") {
+                    let bbox = &report["bbox"];
+                    let size = std::array::from_fn(|i| match (bbox[0][i].as_f64(), bbox[1][i].as_f64()) {
+                        (Some(lo), Some(hi)) => hi - lo,
+                        _ => f64::NAN,
+                    });
+                    if let Some(issue) = crate::precheck::step_scale_issue(&root, size) {
+                        rep.content.push_str(&format!("\n单位提示（仅当原坐标为 m 时）：{issue}"));
+                    }
+                }
                 // 仅提示与实际回读相符的交接路径，是否导出、采用什么单位由调用方决定。
                 if ctx.cfg.enabled_skills.iter().any(|name| name == "freecad-gmsh-qflux")
                     && output.extension().is_some_and(|s| s.eq_ignore_ascii_case("msh"))

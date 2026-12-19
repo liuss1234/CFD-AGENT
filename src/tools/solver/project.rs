@@ -30,7 +30,14 @@ fn receipt(root: &Path, hash: &str) -> Result<std::path::PathBuf> {
 
 /// 在 qflux_validate 独立进程成功、输入前后摘要相等之后才登记。不代替求解预检。
 pub(super) fn register(root: &Path, input: &Path, hash: &str, report: &Value) -> Result<bool> {
-    if input.canonicalize()?.parent() != root.join("02_mesh").canonicalize().ok().as_deref()
+    let zone = &report["zones"][0];
+    if input.canonicalize()?.parent() != Some(root.canonicalize()?.join("02_mesh").as_path())
+        || !input.extension().is_some_and(|s| s.eq_ignore_ascii_case("cgns"))
+        || report["zones"].as_array().map(Vec::len) != Some(1)
+        || zone["cells"].as_u64().unwrap_or(0) == 0
+        || zone["nodes"].as_u64().unwrap_or(0) == 0
+        || zone["cells"] != report["validation"]["cells"]
+        || zone["surfaces"].as_array().map(Vec::len) != Some(3)
         || report["validation"]["units"] != "m"
         || report["validation"]["passed"] != true
         || report["validation"]["zone_count"] != 1
@@ -49,6 +56,16 @@ pub(super) fn register(root: &Path, input: &Path, hash: &str, report: &Value) ->
         }),
     )?;
     Ok(true)
+}
+
+/// QFLUX 与 FreeCAD 包围盒轴顺序不同；这里只使用已验证为米制的单区。
+pub(super) fn scale_issue(root: &Path, zone: &Value) -> Option<String> {
+    let b = zone["bbox"].as_array()?;
+    let mut lengths = [0.0; 3];
+    for (i, d) in lengths.iter_mut().enumerate() {
+        *d = b.get(2 * i + 1)?.as_f64()? - b.get(2 * i)?.as_f64()?;
+    }
+    crate::precheck::step_scale_issue(root, lengths)
 }
 
 pub(super) fn bind(root: &Path, args: &Value, data: &mut Value) -> Result<()> {
@@ -126,6 +143,12 @@ pub(super) fn bind(root: &Path, args: &Value, data: &mut Value) -> Result<()> {
             && z["nodes"].as_u64().unwrap_or(0) > 0,
         "只支持已验收、无运动和接口的单区三边界米制 CGNS"
     );
+    // 不在 GUI 已有草稿上中途拦截保存；只在新工程导入前检查，包括旧版本的回执。
+    if action == "init_project" {
+        if let Some(issue) = scale_issue(root, z) {
+            anyhow::bail!("尚未导入 GUI：{issue}");
+        }
+    }
     let surfaces = z["surfaces"].as_array().context("缺少边界回读")?;
     let mut roles = json!({});
     let mut seen = std::collections::HashSet::new();

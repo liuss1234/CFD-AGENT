@@ -384,6 +384,30 @@ fn validated_setup_mesh(root: &Path, input: &Path, digest: &str) -> bool {
         && setup.pointer("/mesh/sha256").and_then(Value::as_str) == Some(digest)
 }
 
+/// 仅在独立回读通过、CGNS 读前读后摘要一致时调用；既有 setup 仍严格按路径与摘要绑定。
+fn accept_checked_cgns(
+    ctx: &mut ToolCtx, input: &Path, digest: &str, report: &Value, outcome: &mut super::outcome::ToolOutcome,
+) -> Result<String> {
+    let root = case_root(ctx);
+    let can_init = project::register(&root, input, digest, report)?;
+    let mut hint = String::new();
+    let fresh = can_init && ctx.cfg.qflux.live_gui && crate::precheck::latest_setup(&root).is_none();
+    // 写入网格检查脚本会撤销旧验收；独立回读后重建当前网格基线。
+    // 新工程的 setup 由 save_project 生成，不能要求 init_project 之前已存在。
+    if ctx.wf.geometry_done && (fresh || validated_setup_mesh(&root, input, digest)) {
+        ctx.wf.mesh_done = true;
+        let metric = if fresh { "validated_init_mesh" } else { "validated_setup_mesh" };
+        outcome.metrics.insert(metric.into(), json!(true));
+    }
+    if fresh && ctx.wf.mesh_done {
+        hint = match project::scale_issue(&root, &report["zones"][0]) {
+            Some(issue) => format!("\n网格本身已验收，但工程初始化前必须校正尺寸：{issue}"),
+            None => "\n若为新建单区稳态等温液体层流，请直接用 qflux_execute 的 init_project(input=本次 CGNS, operation_id)。无需手写 setup、先行导入或重复选择宿主。".into(),
+        };
+    }
+    Ok(hint)
+}
+
 /// 独立回读只能执行固定验收脚本，不能由模型借此提交任意后台 API 代码。
 pub(super) fn tool_qflux_validate(args: &Value, ctx: &mut ToolCtx, outcome: &mut super::outcome::ToolOutcome) -> Result<String> {
     outcome.stage = Some(ctx.wf.stage);
@@ -464,18 +488,9 @@ pub(super) fn tool_qflux_validate(args: &Value, ctx: &mut ToolCtx, outcome: &mut
     outcome.report(&input, "qflux_input", &report, report["validation"]["passed"].as_bool()==Some(true));
     if report["validation"]["passed"].as_bool()!=Some(true) { bail!("验收脚本未提供通过证据：{}",report_path.display()); }
     outcome.artifact(&case_root(ctx), &input, "qflux_input", None, false, Some(&before));
-    let can_init = extension == "cgns" && project::register(&case_root(ctx), &input, &before, &report)?;
-    let hint = if can_init && ctx.cfg.qflux.live_gui && ctx.wf.mesh_done
-        && crate::precheck::latest_setup(&case_root(ctx)).is_none()
-    {
-        "\n若为新建单区稳态等温液体层流，请直接用 qflux_execute 的 init_project(input=本次 CGNS, operation_id)。无需手写 setup、先行导入或重复选择宿主。"
-    } else { "" };
-    if extension == "cgns" && ctx.wf.geometry_done
-        && validated_setup_mesh(&case_root(ctx), &input, &before)
-    {
-        ctx.wf.mesh_done = true;
-        outcome.metrics.insert("validated_setup_mesh".into(), json!(true));
-    }
+    let hint = if extension == "cgns" {
+        accept_checked_cgns(ctx, &input, &before, &report, outcome)?
+    } else { String::new() };
     Ok(format!("{label}\n独立验收通过：{}\n报告：{}\n本结果不证明接口耦合、收敛或当前 GUI 已更新。{hint}",report["validation"],report_path.display()))
 }
 

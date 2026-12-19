@@ -42,6 +42,8 @@ Select-String -LiteralPath "$root\qfxPyApi\qxcmd.pyi" -Pattern 'def ICmdOpenCase
 {"action":"save_project","operation_id":"pipe_save"}
 ```
 
+- 对于几何已通过、没有 setup 的新工程，独立验收当前 `02_mesh` 内单区、三边界、无运动与接口的米制 CGNS 后才恢复网格标志。更新几何或网格输入使验收失效时，先确认物理域一致，再用当前网格和配套清单重新验收。已存在 setup 时仍按其绑定校验。
+- FreeCAD 的 STEP 包围盒按 mm 回读，QFLUX 的单区包围盒按 m 回读。最新一轮有效 STEP 的三轴尺寸全部相差约 1,000 倍（相对容差 2%）时，阻止初始化并提示复核。仅凭无单位 MSH 不判错；这项检查不能替代完整几何匹配。
 - `init_project` 校验来源路径、SHA-256、尺寸、体单元数、节点数、边界及分区。内含导入，不再先调用 `import_mesh`。默认边界名为 `inlet`、`outlet`、`Wall`；其他命名用 `inlet`、`outlet`、`wall` 三个参数显式对应。默认 1 核、300 步、连续性和动量阈值 1e-6。
 - `set_material` 要求正的密度和动力黏度（不是运动黏度）。仅设置等温液体；温度和参考压力从实际工程回读，热物性不用于传热计算。
 - `convert_boundary` 同时设置法向速度入口、表压出口和无滑移壁面，允许将网格导入后的总压入口转为速度入口；回读验证类型、值和单位。不同于仅修改已有常量值的 `set_boundary`。

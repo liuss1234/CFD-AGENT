@@ -14,12 +14,13 @@ metadata:
 - 首次运行或换电脑：读 [环境与软件职责](references/environment.md)，复制 `assets/environment.example.json` 到仓库外，填写目标电脑路径后执行 `scripts/probe_environment.py --profile <配置文件> --check-imports`。不要把一台机器的路径或 Python ABI 当作其他电脑的默认值。
 - 建模、几何清理、流体域或网格生成：读 [几何与网格流程](references/geometry-meshing.md)。涉及真实工况的网格策略时，结合可用的 `cfd-preprocessing` 技能；本技能自身包含必要的几何和命名验收约束。
 - 米制导出、QFlux 中只显示一个区或边界缺失：读 [QFlux 交付与检查](references/qflux-handoff.md)，使用通用检查工具 `scripts/qflux_handoff.py`；调用 QFlux API 前先读该文档末尾的「调用高频坑点」。
+- FreeCAD 的 Part 长度以 mm 给出，不能将以 m 表示的长度直接传给 Part。独立回读 STEP 的毫米包围盒，与米制 CGNS 换算后比较。
 - 圆管内流的结构化六面体网格：参考 [参数化五块 O 型模板](assets/pipe_ogrid.geo)，按实际长度、半径与分段数调整，不用四面体导出器处理 HEX8。Transfinite Curve 填“单元数 + 1”；挤出四边形的返回顺序是顶面、体、侧面，不能把顶面编号当作体。按各块单元数、边界名/面数、共形性和最小质量独立回读。不能把仅含面、无命名的诊断网格当作交付网格。
 - 该模板需交付 CGNS 时，先用 run_mesh 生成 02_mesh 内的 MSH；不要假设 Gmsh 支持 CGNS 或保留原物理组。Windows x64、FreeCAD bin 含 vtkcgns-9.3.dll 时，在案例根用 run_command 调用技能内 [单区 HEX8 导出器](scripts/export_hex_cgns.py)。参数示例见[说明](references/qflux-handoff.md#单区结构化圆管)。返回的 input、expected 交给 qflux_validate，通过后才能按工程配置导入 GUI。
 - 复现本次风扇或适配脚本：读 [七叶风扇示例与运行方法](references/fan-example.md)。`run_fan_example.py` 是这份特定风扇的运行器；其他零件需要重建零件映射、流体域方案及边界清单。
 - 小案例回归、验收口径或耗时对比：读 [圆柱绕流 2D 标准案例](references/standard-case-cylinder2d.md)，按其参数基线与后处理固定动作执行，并用 `write_files` 一次落盘脚本与参数文件。
 - 排查宿主连接、MCP 工具缺失、脚本执行链路或 API 声明不一致：读 [qflux-mcp 调用链与数据流](assets/qflux-mcp-architecture.md)，按其中的分层职责与失败分支定位，不凭工具名猜实现。
-- 实时 GUI：优先使用 `qflux_execute` 已声明的固定动作，参数按本机 schema。材料配置、边界类型转换、保存工程等未覆盖操作才用脚本；不重复查询已取得的证据。需要厂商配方时按需读 `get_qflux_skill` 的 `references/02-post-recipes.md`、`03-solver-recipes.md`、`05-pitfalls.md`；本技能只补官方未覆盖的实测项（CGNS 转换、MSH 丢组、单位写入、axis 写法、case JSON 回灌）。
+- 实时 GUI：优先使用 `qflux_execute` 已声明的固定动作，参数按本机 schema。新建单区、无运动和接口的稳态等温不可压层流工程时，米制 CGNS 验收通过后用 `init_project`（已包含导入，无需先写 setup）；物性用 `set_material`，入口/出口/壁面类型用 `convert_boundary`，保存用 `save_project`。只有固定动作确实不覆盖的操作才用脚本；不重复查询已取得的证据。需要厂商配方时按需读 `get_qflux_skill` 的 `references/02-post-recipes.md`、`03-solver-recipes.md`、`05-pitfalls.md`；本技能只补官方未覆盖的实测项（CGNS 转换、MSH 丢组、单位写入、axis 写法、case JSON 回灌）。
 
 ## 工作约定
 

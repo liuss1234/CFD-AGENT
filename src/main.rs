@@ -62,6 +62,9 @@ mod validation;
 mod workflow;
 mod workflow_config;
 
+/// 仅测试入口设置，按一次用户消息累计服务端用量，普通桌面会话不启用。
+static TEST_TURN_LIMIT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+
 fn main() -> eframe::Result<()> {
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "--qflux-worker") {
         if let Err(error) = solver_job::worker() {
@@ -132,6 +135,13 @@ fn main() -> eframe::Result<()> {
     let harness_mode = std::env::args_os().any(|arg| arg == "--test-harness");
     let harness_hidden = std::env::args_os().any(|arg| arg == "--hidden");
     if harness_mode {
+        if std::env::args_os().any(|a| a == "--test-token-limit") {
+            let Some(n) = arg_value("--test-token-limit").and_then(|s| s.parse::<u64>().ok()).filter(|n| *n > 0) else {
+                eprintln!("--test-token-limit 需要正整数；未启动测试");
+                std::process::exit(2);
+            };
+            let _ = TEST_TURN_LIMIT.set(n);
+        }
         let profile = arg_value("--profile").unwrap_or_else(|| "ui".to_string());
         if profile != "ui" && profile != "e2e" {
             eprintln!("--profile 只支持 ui 或 e2e，收到 {profile}");

@@ -201,6 +201,12 @@ pub(super) fn tool_run_command(args: &Value, ctx: &mut ToolCtx) -> Result<String
     if !ctx.cfg.exec_scope.unrestricted() {
         let base = program_basename(&program);
         if matches!(base.as_str(), "python" | "python3" | "py") {
+            // 文档可能是后续参数；只阻止把 Markdown 本身当作 Python 入口。
+            if parts.first().is_some_and(|arg| Path::new(arg).extension().is_some_and(|e| e.eq_ignore_ascii_case("md"))) {
+                return Err(anyhow::Error::new(PolicyReject(
+                    "Markdown 是说明文档，不是 Python 脚本；请用 read_file 读取，长文档用 offset_lines/max_lines 分段。".into(),
+                )));
+            }
             let inline = parts.iter().any(|arg| {
                 matches!(arg.as_str(), "-c" | "--eval" | "-m")
                     // 兼容 -c"..." 与 -c后直接跟代码 的紧贴写法

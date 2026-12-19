@@ -16,7 +16,7 @@ const BASE: &str = r#"你是「仿真助手」，一个常驻桌面的 CFD 全�
 8. Unknown option 只说明工具不识别该选项；必须核对原始 argv、参数来源及工具版本后才能归因，不能直接断言是仿真助手拼接错误。进程失败不证明没有残留或部分产物；未列目录/回读前，不断言“文件不存在”或“网格未生成”。
 
 9. 用户后续消息可能是对进行中任务的补充或纠正。保留原目标与已验证进展，以最新明确指令调整后续操作；不要将已中断、未验收的半成品当作完成结果，也不要无条件从头重做。
-10. FreeCAD 脚本宜使用文档对象展示关键几何，并保留面域体域语义名称；只有内核 Shape 变量时不会自动出现在视图。关键步骤输出真实日志，不使用 sleep 或假百分比伪装进度。
+10. FreeCAD 脚本中 Part 的长度数值按 mm，不能直接照抄米制 GEO 坐标；如 120 mm 应传 120 而非 0.12。分别核对 STEP(mm) 和交付网格(m) 的三轴尺寸，换算只做一次。宜使用文档对象展示关键几何，并保留面域体域语义名称；只有内核 Shape 变量时不会自动出现在视图。关键步骤输出真实日志，不使用 sleep 或假百分比伪装进度。
 11. 是否显示工具窗口由界面和工具设置决定。需要可视化时使用 run_geometry/run_mesh 专用入口，不绕到 run_command 重复启动软件；FreeCAD 在脚本关键步骤刷新，Gmsh 显示真实分维网格与日志，不能承诺每个布尔运算或单元都有连续动画。
 
 # QFLUX 流程知识
@@ -189,6 +189,21 @@ fn case_digest(case_dir: &str) -> Option<String> {
     Some(lines.join("\n"))
 }
 
+/// 仅在真实案例已有 CGNS 且当前网格失效时提示；既不替模型执行也不恢复旧验收。
+pub(crate) fn mesh_recheck_hint(cfg: &Config, wf: &Workflow) -> Option<&'static str> {
+    if !cfg.qflux.live_gui || wf.case_dir.trim().is_empty() || !wf.geometry_done || wf.mesh_done {
+        return None;
+    }
+    let dir = std::path::Path::new(&wf.case_dir).join(crate::tools::DIR_MESH);
+    if !crate::case_history::plain_directory(&dir) {
+        return None;
+    }
+    std::fs::read_dir(dir).ok()?.flatten().any(|e| {
+        e.file_type().is_ok_and(|ty| ty.is_file()) &&
+            e.path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cgns"))
+    }).then_some("\n几何或网格输入已变化，原网格验收失效。若仅修正 STEP 单位且现有米制网格仍匹配，使用 qflux_validate(input=当前 CGNS, expected=配套清单) 重新验收；否则先重新划分并导出。未验收前不要选宿主或查 GUI API。")
+}
+
 /// 动态段：当前环境、工作流状态与最近步骤
 ///
 /// 由调用方拼到本轮用户消息前，不写入系统消息，避免破坏前缀缓存。
@@ -206,7 +221,11 @@ pub fn context(cfg: &Config, wf: &Workflow) -> String {
         if let Some(digest) = case_digest(&wf.case_dir) {
             s.push_str("\n\n# 案例产物摘要（磁盘现状）\n");
             s.push_str(&digest);
-            s.push_str("\n提示：已有 .qfx 工程与网格时直接续算；历史 case-*.json 仅作参考，不代表当前工程设置。");
+            if let Some(hint) = mesh_recheck_hint(cfg, wf) {
+                s.push_str(hint);
+            } else {
+                s.push_str("\n提示：已有 .qfx 工程与网格时直接续算；历史 case-*.json 仅作参考，不代表当前工程设置。");
+            }
         }
     }
     s.push_str("\n\n# 最近步骤\n");
@@ -223,6 +242,26 @@ pub fn build(cfg: &Config, wf: &Workflow) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_mesh_hint_only_with_real_cgns_and_accepted_geometry() {
+        let (mut cfg, mut wf) = (Config::default(), Workflow::default());
+        let root = std::env::temp_dir().join(crate::run_store::unique_id());
+        let dir = root.join("02_mesh");
+        std::fs::create_dir_all(&dir).unwrap();
+        wf.case_dir = root.to_string_lossy().into_owned();
+        cfg.qflux.live_gui = true;
+        wf.geometry_done = true;
+        assert!(mesh_recheck_hint(&cfg, &wf).is_none());
+        std::fs::write(dir.join("pipe.CGNS"), b"grid").unwrap();
+        assert!(mesh_recheck_hint(&cfg, &wf).unwrap().contains("qflux_validate"));
+        wf.mesh_done = true;
+        assert!(mesh_recheck_hint(&cfg, &wf).is_none());
+        wf.mesh_done = false;
+        wf.geometry_done = false;
+        assert!(mesh_recheck_hint(&cfg, &wf).is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     /// 核心原则编号必须连续：模型按编号理解分层优先级。
     #[test]

@@ -163,6 +163,12 @@ fn relative(root: &Path, path: &Path) -> String {
 
 /// 读取案例内最近一次被接受的外部回读报告；返回 `(案例内相对路径, 报告)`。
 pub(crate) fn latest_report(root: &Path, kind: &str) -> Option<(String, Value)> {
+    let (path, items) = latest_reports(root, kind)?;
+    Some((path, items.last()?["report"].clone()))
+}
+
+/// 同一轮可同时生成 STEP、辅助 BREP 等；不能依赖文件枚举顺序选择物理尺寸。
+fn latest_reports(root: &Path, kind: &str) -> Option<(String, Vec<Value>)> {
     let runs = root.join(crate::store::DIR_AGENT).join("runs");
     let mut entries = std::fs::read_dir(runs).ok()?.flatten().collect::<Vec<_>>();
     entries.sort_by_key(|entry| entry.file_name());
@@ -174,13 +180,58 @@ pub(crate) fn latest_report(root: &Path, kind: &str) -> Option<(String, Value)> 
             continue;
         }
         let Some(reports) = value["metrics"]["validation_reports"].as_array() else { continue };
-        for item in reports.iter().rev() {
-            if item["kind"] == kind && item["accepted"] == true {
-                return Some((format!("{}#/metrics/validation_reports", relative(root, &file)), item["report"].clone()));
-            }
+        let items: Vec<_> = reports.iter()
+            .filter(|item| item["kind"] == kind && item["accepted"] == true)
+            .cloned().collect();
+        if !items.is_empty() {
+            return Some((format!("{}#/metrics/validation_reports", relative(root, &file)), items));
         }
     }
     None
+}
+
+/// 比较实际的单体 STEP(mm) 与单区网格(m)。只认三轴同时接近千倍的错误；
+/// 若同一批有多个 STEP，必须全部同向失配。忽略辅助 BREP、旧文件、二维及证据不足的情况。
+pub(crate) fn step_scale_issue(root: &Path, mesh_m: [f64; 3]) -> Option<String> {
+    const REL_TOL: f64 = 0.02;
+    let (_, items) = latest_reports(root, "geometry")?;
+    let mut mismatch = None;
+    for item in items {
+        let raw = item["input"].as_str()?;
+        if !Path::new(raw).extension().is_some_and(|s| {
+            s.eq_ignore_ascii_case("step") || s.eq_ignore_ascii_case("stp")
+        }) {
+            continue;
+        }
+        let cad = &item["report"];
+        if cad["units"] != "mm" || cad["solids"] != 1 || cad["valid"] != true {
+            return None;
+        }
+        let path = crate::tools::common::paths::resolve_case_path(root, raw).ok()?;
+        if !path.is_file() || crate::validation::sha256(&path).ok()? != cad["input_sha256"].as_str()? {
+            return None;
+        }
+        // FreeCAD 回读按 [xmin,ymin,zmin,xmax,ymax,zmax] 排列。
+        let bbox = cad["bbox"].as_array()?;
+        let mut mm = [0.0; 3];
+        for (i, d) in mm.iter_mut().enumerate() {
+            *d = bbox.get(i + 3)?.as_f64()? - bbox.get(i)?.as_f64()?;
+            if !d.is_finite() || *d <= 0.0 || !mesh_m[i].is_finite() || mesh_m[i] <= 0.0 {
+                return None;
+            }
+        }
+        let factor = [1000.0, 0.001].into_iter().find(|f| {
+            (0..3).all(|i| (mesh_m[i] * 1000.0 / mm[i] / f - 1.0).abs() <= REL_TOL)
+        })?;
+        if mismatch.is_some_and(|(previous, _)| previous != factor) {
+            return None;
+        }
+        mismatch = Some((factor, mm));
+    }
+    let (factor, mm) = mismatch?;
+    Some(format!(
+        "STEP 三轴尺寸 {mm:?} mm，网格 {mesh_m:?} m；网格实际尺寸约为 STEP 的 {factor} 倍。核对设计尺寸，FreeCAD Part 长度传 mm，只修正错误的一侧，再独立回读。"
+    ))
 }
 
 /// setup 配置来自案例内 `*.setup.json`（技能脚本生成的 QFLUX 设置）。

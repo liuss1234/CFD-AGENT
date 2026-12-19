@@ -606,12 +606,11 @@ pub(super) fn qflux_requires_host(name: &str) -> bool {
 /// 新建任务在几何建模、网格划分阶段不满足以上任何一条，宿主工具因此既不
 /// 下发给模型，也会在调用入口被拒绝。
 pub(super) fn qflux_host_allowed(wf: &Workflow, has_project: bool) -> bool {
-    wf.mesh_done
-        || matches!(
-            wf.stage,
-            Stage::Preprocess | Stage::Partition | Stage::Solve | Stage::Post | Stage::Done
-        )
-        || has_project
+    // 通用命令可改变进度条，但阶段名称不能使已失效的网格重新通过验收。
+    wf.mesh_done || has_project || (
+        matches!(wf.acceptance[1], crate::reuse::Acceptance::Pending)
+        && matches!(wf.stage, Stage::Preprocess | Stage::Partition | Stage::Solve | Stage::Post | Stage::Done)
+    )
 }
 
 /// 门禁放行依据：把内存标志、阶段与工程文件证据写成可审计的一句话。

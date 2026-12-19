@@ -393,7 +393,11 @@ fn host_control_whitelist_matches_exact_names_only() {
 }
 
 #[test]
-fn advance_tool_recognizes_workspace_directories() {    let mut wf = Workflow::default();
+fn advance_tool_recognizes_workspace_directories() {
+    let mut wf = Workflow::default();
+    assert!(!advance_tool(&mut wf, "run_command", r#"{"program":"python","args":["00_agent/grep_qfx_api.py"],"purpose":"查 03_project/p.qfx"}"#));
+    assert!(!advance_tool(&mut wf, "run_command", r#"{"program":"python","args":["-c","print('03_project/p.qfx')"]}"#));
+    assert_eq!(wf.stage, Stage::Idle);
     assert!(advance_tool(&mut wf, "run_command", r#"{"command":["python","01_geometry/wing.py"]}"#));
     assert_eq!(wf.stage, Stage::Geometry);
     assert!(advance_tool(&mut wf, "run_command", r#"{"command":["python","02_mesh/build.py"]}"#));

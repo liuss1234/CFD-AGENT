@@ -80,6 +80,15 @@ impl TurnTimer {
         }
     }
 
+    /// 已完成当前响应的工具后，在下一次请求之前判断；缺失用量时也暂停，不能当零消耗。
+    pub fn budget_stop(&self, limit: u64) -> Option<String> {
+        if self.reported_rounds < self.rounds {
+            return Some("模型未返回本次用量，已暂停测试，未继续发送请求。".into());
+        }
+        let used = self.usage.input.saturating_add(self.usage.cached).saturating_add(self.usage.output);
+        (used >= limit).then(|| format!("测试用量 {used} Token 已达到单轮软上限 {limit}，未继续发送请求。"))
+    }
+
     /// 只统计已返回结果的调用（含门禁拒绝）；没有执行的取消项不算试错。
     pub fn outcome(&mut self, tool: &str, args: &str, ok: bool) {
         self.failed_attempts += usize::from(!ok);
@@ -191,6 +200,20 @@ impl TurnTimer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stop_before_next_request_counts_cache_once_and_pauses_on_missing_usage() {
+        let mut t = TurnTimer::new();
+        assert!(t.budget_stop(35).is_none());
+        t.round();
+        t.usage(&crate::llm::Usage { input: 22, cached: 9, output: 4 });
+        assert!(t.budget_stop(36).is_none());
+        assert!(t.budget_stop(35).unwrap().contains("35 Token"));
+        assert!(t.budget_stop(34).is_some());
+        t.round();
+        t.usage(&Default::default());
+        assert!(t.budget_stop(100).unwrap().contains("未返回"));
+    }
 
     #[test]
     fn action_counts_do_not_leak_arguments_or_double_count_cache() {

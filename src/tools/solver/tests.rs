@@ -656,3 +656,45 @@ fn verified_cgns_must_match_its_setup_and_case() {
     assert!(!validated_setup_mesh(&root, &other, &hash));
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// 真实故障：MSH 通过后写检查脚本使网格失效，新工程又没有 setup，导致无法初始化。
+#[test]
+fn checked_fresh_cgns_restores_invalidated_mesh_without_relaxing_setup_gate() {
+    let (mut cfg, mut wf, cancel) = crate::tools::context::ctx_setup();
+    cfg.qflux.live_gui = true;
+    let root = PathBuf::from(&wf.case_dir);
+    let folder = root.join("02_mesh");
+    std::fs::create_dir_all(&folder).unwrap();
+    let input = folder.join("pipe.cgns");
+    std::fs::write(&input, b"grid").unwrap();
+    let digest = crate::validation::sha256(&input).unwrap();
+    let report = json!({
+        "validation":{"passed":true,"units":"m","cells":5280,"zone_count":1,"boundary_count":3},
+        "zones":[{"name":"fluid_main","cells":5280,"nodes":5945,"bbox":[0,0.12,-0.005,0.005,-0.005,0.005],
+        "surfaces":[{"name":"inlet","faces":132},{"name":"outlet","faces":132},{"name":"Wall","faces":960}]}],
+        "explicit_interface_group_count":0,"motion_count":0
+    });
+    let mut emit = |_| {};
+    let mut ctx = ToolCtx { cfg: &mut cfg, wf: &mut wf, cancel: &cancel, emit: &mut emit };
+    let mut outcome = super::super::outcome::ToolOutcome::new(None);
+    let mut accept = |ctx: &mut ToolCtx, report: &Value| {
+        accept_checked_cgns(ctx, &input, &digest, report, &mut outcome).unwrap()
+    };
+    assert!(accept(&mut ctx, &report).is_empty() && !ctx.wf.mesh_done);
+    ctx.wf.geometry_done = true;
+    ctx.wf.mesh_done = true;
+    crate::reuse::written(ctx.wf, &folder.join("audit.py"));
+    assert!(!ctx.wf.mesh_done);
+    let mut wrong = report.clone();
+    wrong["validation"]["units"] = json!("mm");
+    assert!(accept(&mut ctx, &wrong).is_empty() && !ctx.wf.mesh_done);
+    ctx.cfg.qflux.live_gui = false;
+    assert!(accept(&mut ctx, &report).is_empty() && !ctx.wf.mesh_done);
+    ctx.cfg.qflux.live_gui = true;
+    assert!(accept(&mut ctx, &report).contains("init_project") && ctx.wf.mesh_done);
+    ctx.wf.mesh_done = false;
+    crate::run_store::write_json(&root.join("03_project/a.setup.json"),
+        &json!({"mesh":{"source_cgns":"02_mesh/pipe.cgns","sha256":"old"}})).unwrap();
+    assert!(accept(&mut ctx, &report).is_empty() && !ctx.wf.mesh_done);
+    std::fs::remove_dir_all(root).unwrap();
+}
