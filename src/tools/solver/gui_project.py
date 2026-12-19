@@ -290,6 +290,9 @@ def _qfa_project(a):
     if action == "init_project":
         _qfa_require(not draft.exists(), "已有初始化草稿，请使用原 operation_id 读取回执")
         state = _qfa_init(a, model)
+        # 只暂存模型按用户要求给出的后续参数，不在初始化步骤应用或标记为已验收。
+        state["suggested"] = {k: a[k] for k in ("density_kg_m3", "viscosity_pa_s", "speed_m_s", "gauge_pa")
+                              if k in a}
     else:
         state = _qfa_read(draft)
         _qfa_require(state["next"] == action, "请按顺序执行 " + state["next"])

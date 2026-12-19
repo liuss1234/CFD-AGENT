@@ -249,13 +249,21 @@ pub(super) fn tool_run_command(args: &Value, ctx: &mut ToolCtx) -> Result<String
     // 通用命令（如直接跑 python 脚本）也要推进进度条：按程序/参数特征推断环节
     crate::workflow_config::advance_command(ctx.wf,&spec.program,&spec.args);
     let cur_stage = ctx.wf.stage;
-    let rep = run_and_report(
+    let mut rep = run_and_report(
         ctx,
         &spec,
         "执行命令",
         cur_stage,
         ctx.cfg.command_timeout_mins,
     )?;
+    if rep.ok && ctx.cfg.qflux.live_gui && !ctx.wf.case_dir.is_empty()
+        && spec.args.first().is_some_and(|p| p.ends_with("export_hex_cgns.py"))
+    {
+        let script = crate::skill::skills_root().join("freecad-gmsh-qflux/scripts/export_hex_cgns.py");
+        if let Some(next) = crate::handoff::exported(Path::new(&ctx.wf.case_dir), &spec.args, &script) {
+            rep.content.push_str(&format!("\n{next}"));
+        }
+    }
     rep.into_result()
 }
 

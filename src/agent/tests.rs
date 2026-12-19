@@ -1096,3 +1096,28 @@ fn verified_host_receipt_only_for_completed_gui_management() {
 #[cfg(windows)]
 #[path = "../../validation/windows/project_live.rs"]
 mod project_live;
+
+#[cfg(windows)]
+#[path = "../../validation/windows/handoff_live.rs"]
+mod handoff_live;
+
+#[test]
+fn only_compact_verified_clean_process_logs() {
+    for (name, kind) in [("run_geometry", "几何"), ("run_mesh", "网格")] {
+        let raw = format!(
+            "命令：测试\n--- 输出末尾 ---\n{}\n{kind}独立回读：通过\n下一步：固定动作",
+            "progress\n".repeat(180)
+        );
+        let brief = context::model_receipt(name, true, &raw);
+        assert!(estimate_tokens(&brief) < estimate_tokens(&raw));
+        assert!(brief.ends_with("独立回读：通过\n下一步：固定动作"));
+        assert_eq!(context::model_receipt(name, false, &raw), raw);
+        assert_eq!(context::model_receipt("run_command", true, &raw), raw);
+        for marker in ["Warning", "ERROR", "Traceback", "警告", "失败"] {
+            let noisy = raw.replacen("progress", marker, 1);
+            assert_eq!(context::model_receipt(name, true, &noisy), noisy);
+        }
+        let no_check = raw.replace("独立回读", "文件生成");
+        assert_eq!(context::model_receipt(name, true, &no_check), no_check);
+    }
+}

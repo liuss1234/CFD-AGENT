@@ -2,6 +2,21 @@
 
 这些脚本用于区分 Agent 调度/解析缺陷、参数传递错误和外部 CFD 工具限制。Agent 不原生实现 CAD、网格或 CFD 算法。
 
+## v0.1.68
+
+**目标**：用已验收的工件和回执生成下一步工具参数，减少模型回看长日志、查目录和查 API。生产路径只建议，不自动执行。验证为本地工具测试，不是 DeepSeek 自主选工具的对照试验。
+
+- 回归：Rust 483 项通过，默认跳过 5 项，另行运行其中的 [Windows 阶段衔接验收](windows/handoff_live.rs) 通过；Python full_chain 20 项通过。覆盖工况缺项、表压为零、旧清单、跨窗口、重复提交、未知状态及失败日志保留。
+- 新建副本：FreeCAD 1.1 建模、Gmsh 五块 O 型网格、随包导出器、pyQFlux 独立回读。圆管内径 10 mm、长 120 mm，5,945 个节点、5,280 个 HEX8、单区三边界。用回执作为下一工具的输入；夹具 GEO 明确为米，MSH 本身不声明单位。另核对 `get_state` 恢复的导出参数一致。
+- 独立恢复副本：用上轮配套的 CGNS、QFX 和 setup，不替换其绑定摘要。实际回读 CGNS 和 QFX，求解前预检 0 阻断、0 警告、1 信息。生成并校验 `init_project`、`open_project` 和条件性 `start_solver` 的脚本，未向 GUI 下发、未运行求解。其余 GUI 动作由单元测试覆盖，不据此声称闭环求解或收敛。
+- 同一次真机测试中，对比含相同验收摘要与下一步参数的两条回执。按 Agent 的 `estimate_tokens` 启发式估算，几何 673 → 233，网格 791 → 312，合计 1,464 → 545（减少 919，约 62.8%）。仅比较成功进程日志折叠前后，非版本间整轮比较。未发付费请求，未计量模型思考时间、实际账单或自主试错次数。
+
+复测：Windows 指定 `QFA_HANDOFF_ROOT` 为不存在的新目录、`QFA_HANDOFF_SOURCE` 为含相同圆管脚本、网格、工程和清单的受信任案例目录，配置 `QFA_FREECAD_BIN`、`QFA_GMSH`、`QFLUX_HOME` 和隔离的 `APPDATA`，在该配置下安装仓库随包的 `freecad-gmsh-qflux` 技能。测试只在新目录内生成案例，使用 PATH 中带 Gmsh 依赖的 Python。
+
+```powershell
+cargo test --locked --offline live_handoff -- --ignored --nocapture --test-threads=1
+```
+
 ## v0.1.67
 
 **目标**：减少真实模型从已验收的 CGNS 到已保存 QFX 之间的 API 查找和脚本试错。v0.1.66 同任务真实复测到达 180 万 Token 软上限时，已经导入网格，入口仍为总压类型，尚未求解。v0.1.67 增加[四个工程动作](windows/qflux-mcp.md#固定动作)，不改变原七项动作和求解准入条件。

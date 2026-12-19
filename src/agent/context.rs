@@ -396,3 +396,59 @@ pub(super) fn summarize_dropped(msgs: &[Msg]) -> String {
     }
     lines.join("\n")
 }
+
+/// 仅压缩已独立验收的 CAD/网格命令输出；原始日志、报告和用户界面完全保留。
+/// 工具失败、缺失验收摘要或带警告/异常时不折叠，避免掩盖诊断信息。
+pub(super) fn model_receipt<'a>(name: &str, ok: bool, text: &'a str) -> std::borrow::Cow<'a, str> {
+    use std::borrow::Cow;
+    if !ok || text.len() < 900 || !matches!(name, "run_geometry" | "run_mesh") {
+        return Cow::Borrowed(text);
+    }
+    let Some((header, tail)) = text.split_once("\n--- 输出末尾 ---\n") else {
+        return Cow::Borrowed(text);
+    };
+    let required = if name == "run_mesh" {
+        "\n网格独立回读："
+    } else {
+        "\n几何独立回读："
+    };
+    let Some(end) = tail.rfind(required) else {
+        return Cow::Borrowed(text);
+    };
+    let prefix = &tail[..end];
+    let start = [
+        "\n已归集几何产物到 ",
+        "\n几何独立回读：",
+        "\n已独立核实全部 HEX8",
+        "\n单位提示",
+        "\n下一步：",
+        "\n米制 CGNS：",
+        "\n如需米制 CGNS：",
+    ]
+    .iter()
+    .filter_map(|marker| prefix.find(marker))
+    .min()
+    .unwrap_or(end);
+    let log = tail[..start].to_lowercase();
+    if start < 500
+        || [
+            "warning",
+            "error",
+            "exception",
+            "traceback",
+            "failed",
+            "警告",
+            "异常",
+            "失败",
+            "错误",
+        ]
+        .iter()
+        .any(|key| log.contains(key))
+    {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(format!(
+        "{header}\n已折叠成功日志，必要时用 get_output。{}",
+        &tail[start..]
+    ))
+}

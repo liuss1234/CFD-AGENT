@@ -5,7 +5,11 @@
 
 测试入口、实际覆盖和未完成的验收项见[验证说明](validation/README.md)。
 
-## 1. 当前源码版本 v0.1.67
+## 1. 当前源码版本 v0.1.68
+
+**验收通过后，Agent 直接给下一步工具和参数。** 例如，导出 CGNS 后带上回读路径，网格验收通过后给出 `init_project`；已保存的工程不重新初始化。工况缺失时只列缺项，遇到旧提交或宿主状态不明则先核对，不自动执行。见[阶段衔接](validation/windows/qflux-mcp.md#阶段衔接)和[验证范围](validation/README.md#v0168)。
+
+几何、网格工具成功且无警告时，只对发给模型的长日志做折叠，保留回读指标和下一步参数。失败信息、界面输出与本地记录不折叠。
 
 单区稳态等温液体层流的新建工程可直接使用 `init_project` → `set_material` → `convert_boundary` → `save_project`。从验收通过的米制 CGNS 生成原生 QFX 与工况清单，支持转换默认总压入口。已核验的 GUI 不再重复请求启动。见[调用示例与适用范围](validation/windows/qflux-mcp.md#固定动作)和[真机验证](validation/README.md#v0167)。
 

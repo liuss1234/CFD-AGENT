@@ -668,7 +668,11 @@ fn checked_fresh_cgns_restores_invalidated_mesh_without_relaxing_setup_gate() {
     let input = folder.join("pipe.cgns");
     std::fs::write(&input, b"grid").unwrap();
     let digest = crate::validation::sha256(&input).unwrap();
+    std::fs::create_dir_all(root.join("03_project")).unwrap();
+    let expected = folder.join("pipe.expected.json");
+    crate::run_store::write_json(&expected, &json!({"units":"m","sha256":digest})).unwrap();
     let report = json!({
+        "expected":expected,
         "validation":{"passed":true,"units":"m","cells":5280,"zone_count":1,"boundary_count":3},
         "zones":[{"name":"fluid_main","cells":5280,"nodes":5945,"bbox":[0,0.12,-0.005,0.005,-0.005,0.005],
         "surfaces":[{"name":"inlet","faces":132},{"name":"outlet","faces":132},{"name":"Wall","faces":960}]}],

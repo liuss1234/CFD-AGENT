@@ -463,7 +463,7 @@ impl Agent {
                                         code
                                     };
                                     let args: serde_json::Value = serde_json::from_str(&call.arguments).unwrap_or_default();
-                                    serde_json::json!({"code":code, "operation_id":args["operation_id"]}).to_string()
+                                    serde_json::json!({"code":code, "operation_id":args["operation_id"], "action":args["action"]}).to_string()
                                 }
                                 Err(error) => {
                                     return tools::ToolOut {
@@ -660,12 +660,6 @@ impl Agent {
                     ok: result.ok,
                     content: sanitize_tool_output(&result.content),
                 };
-                // 动态工作流只在用户发言时注入；同一轮中重建几何后必须同步告知验收已失效。
-                if before_flags[1] || (call.name == "run_geometry" && result.ok) {
-                    if let Some(hint) = prompt::mesh_recheck_hint(&self.cfg, &self.wf) {
-                        result.content.push_str(hint);
-                    }
-                }
                 // 失败证据：仅当工具把工作流真正置为 Failed 时，记录失败发生的有效阶段与一行摘要；
                 // 普通工具报错（可重试）不冒充阶段失败。任一成功即清除旧记录。
                 if result.ok {
@@ -726,6 +720,26 @@ impl Agent {
                         "无法记录验收指纹，需重新验证：{error:#}"
                     )));
                 }
+                // 在 checkpoint 之后使用实际验收状态；不排队、不执行、不重发任何动作。
+                if self.cfg.qflux.live_gui && result.ok && !self.wf.case_dir.is_empty() {
+                    let next = match call.name.as_str() {
+                        "qflux_execute" => crate::handoff::gui_result(&self.wf, &exec_args, &result.content),
+                        "qflux_verify" => crate::handoff::verified(&self.wf),
+                        "run_geometry" => crate::handoff::geometry(&self.wf),
+                        "write_file" if serde_json::from_str::<serde_json::Value>(&exec_args).ok()
+                            .and_then(|a| a["path"].as_str().map(|s| s.to_lowercase().ends_with(".geo")))
+                            .unwrap_or(false) => crate::handoff::geometry(&self.wf),
+                        _ if before_flags[1] && !self.wf.mesh_done => crate::handoff::resume(&self.wf),
+                        _ => None,
+                    };
+                    if let Some(hint) = next {
+                        result.content.push_str(&format!("\n{hint}"));
+                    } else if before_flags[1] || call.name == "run_geometry" {
+                        if let Some(hint) = prompt::mesh_recheck_hint(&self.cfg, &self.wf) {
+                            result.content.push_str(hint);
+                        }
+                    }
+                }
                 timer.artifact(artifact_started.elapsed());
                 let _ = self.ev.send(AgentEv::Stage(self.wf.stage.label().into()));
                 self.publish_progress();
@@ -782,7 +796,8 @@ impl Agent {
                     .send(AgentEv::Stage(self.wf.stage.label().to_string()));
                 self.publish_progress();
 
-                self.history.push(Msg::tool(call, result.content.clone()));
+                let receipt = context::model_receipt(&call.name, result.ok, &result.content);
+                self.history.push(Msg::tool(call, receipt.as_ref()));
                 if live_target_failed {
                     live_failure = Some(result.content.clone());
                     abort_from = Some((idx + 1, "实时 GUI 尚未就绪，后续操作未执行；不回退后台"));

@@ -6,7 +6,7 @@ use std::path::Path;
 
 pub(super) const SOURCE: &str = include_str!("gui_project.py");
 
-pub(super) fn fields(action: &str) -> Option<&'static [&'static str]> {
+pub(crate) fn fields(action: &str) -> Option<&'static [&'static str]> {
     Some(match action {
         "init_project" => &[
             "input",
@@ -16,6 +16,10 @@ pub(super) fn fields(action: &str) -> Option<&'static [&'static str]> {
             "cores",
             "max_iterations",
             "residual_limit",
+            "density_kg_m3",
+            "viscosity_pa_s",
+            "speed_m_s",
+            "gauge_pa",
         ],
         "set_material" => &["density_kg_m3", "viscosity_pa_s"],
         "convert_boundary" => &["speed_m_s", "gauge_pa"],
@@ -47,19 +51,24 @@ pub(super) fn register(root: &Path, input: &Path, hash: &str, report: &Value) ->
     {
         return Ok(false);
     }
+    // 旧案例没有清单指纹仍可读取；新回执在恢复时能识别只改了边界或尺寸的清单。
+    let expected_sha256 = report["expected"].as_str()
+        .and_then(|raw| resolve_case_path(root, raw).ok())
+        .filter(|p| p.is_file())
+        .and_then(|p| crate::validation::sha256(&p).ok());
     crate::run_store::write_json(
         &receipt(root, hash)?,
         &json!({
             "input":input,"sha256":hash,"zone":report["zones"][0],
             "validation":report["validation"],"expected":report["expected"],
-            "motion":report["motion_count"],"interfaces":report["explicit_interface_group_count"]
+            "expected_sha256":expected_sha256, "motion":report["motion_count"],"interfaces":report["explicit_interface_group_count"]
         }),
     )?;
     Ok(true)
 }
 
 /// QFLUX 与 FreeCAD 包围盒轴顺序不同；这里只使用已验证为米制的单区。
-pub(super) fn scale_issue(root: &Path, zone: &Value) -> Option<String> {
+pub(crate) fn scale_issue(root: &Path, zone: &Value) -> Option<String> {
     let b = zone["bbox"].as_array()?;
     let mut lengths = [0.0; 3];
     for (i, d) in lengths.iter_mut().enumerate() {
@@ -68,7 +77,7 @@ pub(super) fn scale_issue(root: &Path, zone: &Value) -> Option<String> {
     crate::precheck::step_scale_issue(root, lengths)
 }
 
-pub(super) fn bind(root: &Path, args: &Value, data: &mut Value) -> Result<()> {
+pub(crate) fn bind(root: &Path, args: &Value, data: &mut Value) -> Result<()> {
     let action = args["action"].as_str().context("缺少动作")?;
     let draft = resolve_case_path(root, "00_agent/gui-project.json")?;
     let base = resolve_case_path(root, ".")?;

@@ -1547,7 +1547,14 @@ pub fn tool(args: &Value, ctx: &mut crate::tools::ToolCtx) -> Result<String> {
         )));
     }
     let report = if changed { run_for(&root, ctx.cfg, &stage)? } else { first };
-    Ok(render(&report, args["include_info"].as_bool().unwrap_or(false)))
+    let mut text = render(&report, args["include_info"].as_bool().unwrap_or(false));
+    if ctx.cfg.qflux.live_gui && stage == "solve" && !changed && !ctx.wf.case_dir.is_empty() {
+        if let Some(next) = crate::handoff::prechecked(ctx.wf, report.gate.passed) {
+            text.push('\n');
+            text.push_str(&next);
+        }
+    }
+    Ok(text)
 }
 
 #[allow(dead_code)]

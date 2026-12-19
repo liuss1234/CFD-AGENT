@@ -222,6 +222,9 @@ pub(super) fn tool_get_state(ctx: &mut ToolCtx) -> Result<String> {
         if installed.is_empty() { "无".into() } else { installed.join("、") }));
     out.push_str("\n\n# 工作流状态\n");
     out.push_str(&ctx.wf.status_text());
+    if let Some(next) = crate::handoff::current(ctx.cfg, ctx.wf) {
+        out.push_str(&format!("\n{next}\n"));
+    }
     if let Some(note) = &ctx.wf.reuse_note {
         out.push_str("\n\n# 案例复用判定\n");
         out.push_str(note);

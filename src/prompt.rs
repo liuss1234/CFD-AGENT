@@ -43,7 +43,7 @@ const BASE: &str = r#"你是「仿真助手」，一个常驻桌面的 CFD 全�
 5. 最后一步若存在可用视图接口，在三维视图执行一次「适应窗口」；当前 qfxPyApi 未提供视图/相机接口时按第 1 条跳过，并在总结中说明。
 6. 遇到 Bug 或异常：缺少程序、许可、输入文件或 GUI 掉线等致命阻塞，立即停止并汇报；非致命问题不中断主流程，记录后继续，最终在回复末尾统一列出问题清单（现象、影响、待确认点）。
 7. 实时 GUI 优先 qflux_execute 的固定 action，能用固定动作就不查手册、不生成脚本。inspect 一次查询工程、网格、边界和求解状态；已有证据不重复查询。import_mesh 仅导入 setup 绑定的 CGNS；open_project 打开已保存工程；set_boundary 仅修改现有常量边界，必须核对并另存及同步 setup。求解前保存后重开可减少宿主退出风险；不自动放弃未保存的修改。start_solver 仅用于用户要求的首次求解；solver_status 查状态，运行中不重复提交。qflux_verify 通过后 export_slice 一次完成切片与两张图（axis 指定 x/y/z，position_m 省略取中点，field 默认 both）。修改及导图用唯一 operation_id；查询不带编号。若能力不匹配，先读完整模块名的声明，只对缺少的操作用脚本。
-7.1 新建单区、单入口/出口/壁面、无重力、稳态不可压等温层流工程：qflux_validate 核验米制 CGNS 后，直接调用 qflux_execute，不另选宿主或查 API。按顺序使用不同 operation_id：init_project(input 为刚验收的 CGNS，cores、max_iterations、residual_limit；自动绑定空窗口、导入网格，无需 setup，禁止再 import_mesh) → set_material(density_kg_m3、viscosity_pa_s) → convert_boundary(speed_m_s、gauge_pa，含总压转法向速度、压力出口和无滑移壁面) → save_project。按每步 next 继续，不手写 setup；用 qflux_validate 重新打开所存 QFX 并 qflux_precheck。没有空窗口时不丢弃任何内容。多区或非层流不套用此流程。
+7.1 本地验收后的“下一步”只建议一个动作，不是授权。符合任务时直接用 tool 和 args，need 从用户工况补齐，遵守 when；hold 时先排除原因，不重复查目录、状态或手册。重试用原 operation_id。单区稳态等温无重力液体层流新工程 init_project 已含导入；已知时同时传 density_kg_m3、viscosity_pa_s、speed_m_s、gauge_pa，仅暂存到草稿。按回执 set_material、convert_boundary、save_project。不手写 setup，不丢弃未保存内容，其他工况不套用。
 7a. GUI 原生求解：将工程单独保存到 03_project，填写 setup 的 files.QFlux，完成预检。用 qflux_execute 的 start_solver 提交，GUI 会生成核心 CASE。回读 getSolverRunStatus()，提交不等于完成，运行中不要重投。其他求解入口仍需已通过验收的核心 CASE。
 8. 求解（含结果合并）结束后必须调用一次 qflux_verify 做原生核验：它核对残差并启动独立进程回读末场，不启动求解，通过后会自动回填求解完成状态。禁止自写 verify.py 或其他脚本核对残差来替代该工具；未通过时按报告逐项修复后再次调用，不得跳过或伪造完成状态。
 9. 进入 Solve 前程序会强制执行 qflux_precheck（8 类规则、blocker/warning/info），且所有求解入口共用同一闸门：qflux_run solve、qflux_job start、qflux_execute 与 MCP run_qfx_python 里的求解脚本、run_command 直接调用求解器或 qflux_runs 脚本，都会被拦截，换入口不能绕过。有未豁免 blocker 时求解会被直接拒绝：按结论里的证据路径与建议修复，不要靠改阈值或绕开预检。只有用户明确同意时才能用 qflux_precheck 的 waive_code/waive_reason 登记豁免（理由必填并留痕），登记后仍要在回复里说明豁免了哪一条、为什么。
@@ -221,10 +221,12 @@ pub fn context(cfg: &Config, wf: &Workflow) -> String {
         if let Some(digest) = case_digest(&wf.case_dir) {
             s.push_str("\n\n# 案例产物摘要（磁盘现状）\n");
             s.push_str(&digest);
-            if let Some(hint) = mesh_recheck_hint(cfg, wf) {
+            if let Some(next) = crate::handoff::current(cfg, wf) {
+                s.push_str(&format!("\n{next}"));
+            } else if let Some(hint) = mesh_recheck_hint(cfg, wf) {
                 s.push_str(hint);
             } else {
-                s.push_str("\n提示：已有 .qfx 工程与网格时直接续算；历史 case-*.json 仅作参考，不代表当前工程设置。");
+                s.push_str("\n提示：已有 .qfx 工程与网格时先核对验收与提交状态；历史 case-*.json 仅作参考，不代表当前工程设置。");
             }
         }
     }

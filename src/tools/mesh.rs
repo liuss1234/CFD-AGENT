@@ -2,6 +2,7 @@
 
 use crate::workflow::{Stage};
 use anyhow::Result;
+use std::path::Path;
 use serde_json::{Value};
 use crate::tools::{DIR_MESH, ToolCtx};
 use crate::tools::common::{check_artifact, artifact_failure, run_and_report_with_outcome as run_and_report, get_str};
@@ -84,11 +85,12 @@ pub(super) fn tool_run_mesh(args: &Value, ctx: &mut ToolCtx, outcome: &mut super
                 {
                     let script = crate::skill::skills_root()
                         .join("freecad-gmsh-qflux/scripts/export_hex_cgns.py");
-                    if script.is_file() {
-                        rep.content.push_str(&format!(
-                            "\n如需米制 CGNS：Windows x64 可用 run_command 在案例根以普通 Python 执行 {}，参数依次为 MSH 路径、--units、实际单位 m 或 mm、--freecad-bin、含 vtkcgns-9.3.dll 的 FreeCAD bin 目录。返回 input、expected 后调用 qflux_validate。",
-                            script.display()
-                        ));
+                    if let Some(next) = Path::new(ctx.cfg.geometry.exe.trim()).parent()
+                        .and_then(|bin| crate::handoff::exporter(&root, &output, &script, bin, report["units"].as_str()))
+                    {
+                        rep.content.push_str(&format!("\n{next}"));
+                    } else if script.is_file() {
+                        rep.content.push_str(&format!("\n米制 CGNS：先确认含 vtkcgns-9.3.dll 的 FreeCAD bin 和实际坐标单位；用 Python 执行 {}，参数 MSH、--units m 或 mm、--freecad-bin 目录。", script.display()));
                     }
                 }
                 rep.content.push_str(&format!(
@@ -119,7 +121,7 @@ pub(super) fn tool_run_mesh(args: &Value, ctx: &mut ToolCtx, outcome: &mut super
 }
 
 /// 不向混合单元、多区或未知命名的网格推荐单区导出器。
-fn is_named_hex_pipe(report: &Value) -> bool {
+pub(crate) fn is_named_hex_pipe(report: &Value) -> bool {
     let Some(groups) = report["physical_groups"].as_array() else {
         return false;
     };

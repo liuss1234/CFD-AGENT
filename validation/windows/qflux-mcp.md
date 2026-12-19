@@ -1,6 +1,6 @@
 # QFLUX MCP 与 Python 脚本说明书
 
-适用于 QFLUX Agent v0.1.67。以下名称以本次 Windows 安装的服务工具表和 Python 声明为准，其他版本先查本机。示例中的调用名是 MCP 工具名，不是 PowerShell 命令；在 Agent 内部，工具名带 `mcp__qflux-mcp__` 前缀。
+适用于 QFLUX Agent v0.1.68。以下名称以本次 Windows 安装的服务工具表和 Python 声明为准，其他版本先查本机。示例中的调用名是 MCP 工具名，不是 PowerShell 命令；在 Agent 内部，工具名带 `mcp__qflux-mcp__` 前缀。
 
 ## 1. 先区分三个入口
 
@@ -26,6 +26,19 @@ Select-String -LiteralPath "$root\qfxPyApi\qxcmd.pyi" -Pattern 'def ICmdOpenCase
 - **操作正在打开的工程**：用实时模式。先检查宿主，再选定窗口，回读工程路径和区域；如果与目标不符就停下。不要在另一个进程里修改当前工程的副本后，把它当作窗口中的操作。
 - **独立计算**：关闭实时模式，使用 `qflux_run`。QFX 建立和回读可以在独立 Python 进程中完成。脚本生成设置与实际启动求解是两件事。
 - **检查结果**：`qflux_verify` 不启动求解。它会启动独立回读进程，核对当前 QFX、DAT、残差和场变量。截图或残差单独达标不能替代读场。
+
+### 阶段衔接
+
+实时 GUI 模式下，优先读取工具回执末尾由 Agent 生成的 **下一步**，无需先查目录、读手册或重复调用 `get_state`。示例：
+
+```json
+{"tool":"qflux_validate","args":{"input":"02_mesh/pipe.cgns","expected":"02_mesh/pipe.expected.json"},"when":"独立验收，不用自编回读脚本"}
+```
+
+- `tool` 是工具名，`args` 是它的参数；不要把整个建议包当作参数。`need` 列出缺项，例如 MSH 没有坐标单位时要按实际输入补 `--units m` 或 `--units mm`。`when` 须与用户目标、当前窗口和工况相符；`hold` 表示停止并核对原因。无可靠唯一候选时可不返回建议。
+- 只把已知的 `density_kg_m3`、`viscosity_pa_s`、`speed_m_s`、`gauge_pa` 随 `init_project` 传入。草稿保留它们供下一步使用，表压 0 不会被当成空值。以用户最新要求为准，暂存不代表已经写入求解器。
+- 保存后独立回读 QFX，核对目标窗口并打开或复用，再做预检。仅用户明确要求首次求解且当前已验收工程空闲才提交。遇到旧任务先查状态；提交、成功码和收敛验收是三件不同的事。重试原操作沿用原 `operation_id`，不要拿新建议的编号重投。
+- 本轮中断后按磁盘证据重新推导，不保存待执行队列。网格变化、清单变化、重复候选、尺寸相差千倍、原窗口与草稿不符等情况先复验或核对，不凭进度条推断完成。
 
 ### 固定动作
 

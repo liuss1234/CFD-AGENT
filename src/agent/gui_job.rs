@@ -42,7 +42,14 @@ pub(super) struct Job {
 }
 
 impl Job {
+    #[cfg(test)]
     fn prepare(dir: &Path, code: &str, host: &str, key: Option<&str>) -> Result<Self> {
+        Self::prepare_action(dir, code, host, key, None)
+    }
+
+    fn prepare_action(
+        dir: &Path, code: &str, host: &str, key: Option<&str>, action: Option<&str>,
+    ) -> Result<Self> {
         let token = crate::run_store::unique_id();
         let id = key.unwrap_or(&token).to_owned();
         let path = operation_path(dir, &id)?;
@@ -71,7 +78,11 @@ impl Job {
             }
             Err(e) => return Err(e.into()),
         };
-        let meta = json!({"id":id,"token":token,"host":host,"sha256":digest,"state":"submitted"});
+        // 只登记白名单动作名，便于断点恢复区分提交和只读查询，不存脚本或模型参数。
+        let mut meta = json!({"id":id,"token":token,"host":host,"sha256":digest,"state":"submitted"});
+        if let Some(name) = action.filter(|a| crate::tools::GUI_ACTIONS.contains(a)) {
+            meta["action"] = json!(name);
+        }
         file.write_all(&serde_json::to_vec(&meta)?)?;
         file.sync_all()?;
         let script = format!(
@@ -189,7 +200,7 @@ pub(super) fn execute(
     let args: Value = serde_json::from_str(raw)?;
     let code = args["code"].as_str().context("缺少 GUI 代码")?;
     let key = args["operation_id"].as_str();
-    let job = Job::prepare(directory, code, host, key)?;
+    let job = Job::prepare_action(directory, code, host, key, args["action"].as_str())?;
     let start = Instant::now();
     log(format!(
         "QFLUX 操作 {}，记录 {}",
@@ -229,10 +240,13 @@ mod tests {
     fn timeout_after_completion_and_duplicate_submit() {
         let dir = test_dir();
         let raw =
-            json!({"operation_id":"save-1","code":"print('OK',qagent.si(60,'CFM'))"}).to_string();
+            json!({"action":"save_project","operation_id":"save-1","code":"print('OK',qagent.si(60,'CFM'))"}).to_string();
         let cancel = AtomicBool::new(false);
         let first = execute(&dir, &raw, "gui", 4, &cancel, |_| {}, run_py).unwrap();
         assert!(first.0.contains("OK 0.02831684659"));
+        let meta = record(&operation_path(&dir, "save-1").unwrap()).unwrap();
+        assert_eq!(meta["action"], "save_project");
+        assert!(meta.get("code").is_none());
         let again = execute(
             &dir,
             &raw,

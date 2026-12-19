@@ -1,6 +1,6 @@
 # qflux-agent 模块依赖与调用关系清单
 
-> 版本基准：v0.1.67（HEAD 实测，`wc -l` 过滤空行）　｜　统计口径：`src/**/*.rs`，行数为非空行
+> 版本基准：v0.1.68（HEAD 实测，`wc -l` 过滤空行）　｜　统计口径：`src/**/*.rs`，行数为非空行
 > 生成方式：扫描全部 `mod` 声明与 `use crate::` 依赖，并抽取关键函数调用点核对
 
 ---
@@ -9,9 +9,9 @@
 
 | 指标 | 数值 |
 |---|---|
-| Rust 源文件 | 106 个（含测试文件） |
-| 非空代码行 | 49,480 |
-| 顶层模块 | 41 个（main.rs 声明） |
+| Rust 源文件 | 109 个（含测试文件） |
+| 非空代码行 | 50,566 |
+| 顶层模块 | 42 个（main.rs 声明） |
 | 对外工具 | 27 个（`tools::defs()`；`qflux_job` 7 个、`qflux_execute` 11 个固定动作） |
 | 界面视图 | 4 个（Chat / History / Results / Settings） |
 | 工作流阶段 | 4 个（几何 → 网格 → 求解 → 后处理） |
@@ -69,7 +69,7 @@
 
 | 文件 | 非空行 | 职责 |
 |---|---:|---|
-| `main.rs` | 275 | 参数解析（`--fake-mcp` / `--preview-job` / `--check-config` / `--test-harness` 等）、自动探测接线、窗口构建 |
+| `main.rs` | 276 | 参数解析（`--fake-mcp` / `--preview-job` / `--check-config` / `--test-harness` 等）、自动探测接线、窗口构建 |
 | `config.rs` | 989 | `Config` 及子结构、加载/保存/恢复、模型列表缓存、漂移告警 |
 | `credentials.rs` | 152 | Windows 凭据管理器封装（API Key 加密存储） |
 | `builtin_skill.rs` | 5 | 内嵌技能清单的编译期引用 |
@@ -79,29 +79,32 @@
 | 文件 | 非空行 | 职责 |
 |---|---:|---|
 | `agent.rs` | 447 | Agent 线程外壳：命令/事件通道、`run` 循环、字段定义、`spawn` 接线 |
-| `agent/turn.rs` | 907 | `turn` 主循环：LLM 调用编排、工具调度、历史裁剪、失败熔断 |
+| `agent/turn.rs` | 922 | `turn` 主循环：LLM 调用编排、工具调度、历史裁剪、失败熔断 |
 | `agent/host.rs` | 1,043 | QFLUX 宿主预检、窗口绑定、重连、进程存活探测 |
-| `agent/context.rs` | 379 | 消息组装：附件导入、PDF 预览、上下文摘要 |
+| `agent/context.rs` | 434 | 消息组装：附件导入、PDF 预览、上下文摘要、模型成功日志折叠 |
 | `agent/tools_ui.rs` | 275 | 工具卡片摘要与默认目的（含 `read_pdf`） |
-| `agent/gui_job.rs` | 448 | 实时 GUI 单次执行任务与宿主会话 |
+| `agent/gui_job.rs` | 461 | 实时 GUI 单次执行任务与宿主会话 |
 | `agent/recovery.rs` | 71 | 宿主恢复状态机 |
 | `llm/mod.rs` | 162 | `Msg` / `ToolCall` 定义，按 `Provider` 分发 |
 | `llm/openai.rs` | 441 | OpenAI 兼容协议（SSE 流式、工具调用、用量归一化） |
 | `llm/ollama.rs` | 150 | Ollama 协议适配 |
 | `llm/transport.rs` | 128 | HTTP 传输与取消令牌 |
-| `prompt.rs` | 295 | 系统提示词三段拼装：`stable`（稳定前缀）/ `context`（动态上下文）/ `build` |
+| `prompt.rs` | 297 | 系统提示词三段拼装：`stable`（稳定前缀）/ `context`（动态上下文）/ `build` |
 
 ### 3.3 工具与工作流
 
 | 文件 | 非空行 | 职责 |
 |---|---:|---|
+| `handoff.rs` | 340 | 生成单步建议；GEO、MSH、CGNS 与复验路径、动作回执分派 |
+| `handoff/project.rs` | 277 | 工程与清单绑定、草稿参数、已有任务和首次求解判定 |
+| `handoff/tests.rs` | 325 | 验收失效、工况、窗口、提交与恢复回归 |
 | `tools/mod.rs` | 546 | 工具注册表 `defs()`、`execute` / `execute_configured` 入口、`dispatch` 路由、结果持久化包装 |
-| `tools/commands.rs` | 572 | `run_command`、程序白名单、超时、策略拒绝判定 |
-| `tools/files.rs` | 615 | `write_file` / `write_files` / `read_file` / `list_files` |
+| `tools/commands.rs` | 580 | `run_command`、程序白名单、超时、策略拒绝判定 |
+| `tools/files.rs` | 618 | `write_file` / `write_files` / `read_file` / `list_files` |
 | `tools/geometry.rs` | 153 | `run_geometry`（FreeCAD 驱动） |
-| `tools/mesh.rs` | 157 | `run_mesh`（Gmsh 驱动、HEX8 交接提示） |
-| `tools/solver.rs` | 686 | `qflux_validate` / `qflux_run` / `qflux_verify` |
-| `tools/solver/project.rs` | 275 | 验收绑定与新建工程动作；内嵌 `tools/solver/gui_project.py` |
+| `tools/mesh.rs` | 159 | `run_mesh`（Gmsh 驱动、HEX8 交接提示） |
+| `tools/solver.rs` | 688 | `qflux_validate` / `qflux_run` / `qflux_verify` |
+| `tools/solver/project.rs` | 284 | 验收绑定与新建工程动作；内嵌 `tools/solver/gui_project.py` |
 | `tools/solver/recipe.rs` | 262 | GUI 固定动作参数、工程和末场绑定；内嵌 `tools/solver/gui_actions.py`（Python 不计入 Rust 行数） |
 | `tools/solver/validation.rs` | 691 | 求解前置与收敛判据 |
 | `tools/knowledge.rs` | 73 | `search_kb` / `read_kb`（PDF 走抽取文本） |
@@ -140,7 +143,7 @@
 | `atomic_file.rs` | 49 | 原子写：同目录临时文件 + 替换；不保留 `.bak`（状态备份由运行目录自行管理） |
 | `diagnostics.rs` | 174 | 运行环境诊断汇总（工具探测、路径与版本） |
 | `boundary_names.rs` | 463 | v0.1.59 边界面命名表（编译期内嵌 JSON、旧名迁移与审计） |
-| `precheck.rs` | 1,491 | 求解前预检：8 类规则、三级结论、豁免留痕与阶段闸门 |
+| `precheck.rs` | 1,498 | 求解前预检：8 类规则、三级结论、豁免留痕与阶段闸门 |
 | `precheck/samples.rs` | 244 | 预检与 Bench 共用的 20 个缺陷、10 个正常与 20 个诊断样本构造器 |
 | `precheck/tests.rs` | 470 | 预检召回/误报回归（20 缺陷 + 10 正常样本） |
 | `diagnosis.rs` | 900 | 失败诊断：模式库 + 残差趋势、top-3 候选与重跑额度 |
@@ -204,15 +207,19 @@
 | `ui/experience_ui` | experience |
 | `tools` | adapters, llm, pdf, workflow |
 | `tools/common` | adapters, process, workflow |
-| `tools/commands` | config, process |
-| `tools/solver` | adapters, workflow |
+| `handoff` | config, workflow, tools, validation, precheck, run_store, case_history, skill |
+| `handoff/project` | tools, validation, precheck, run_store |
+| `agent/turn` | handoff, tools, prompt, reuse |
+| `tools/files` | handoff, workflow |
+| `tools/commands` | config, process, handoff |
+| `tools/solver` | adapters, workflow, handoff |
 | `tools/solver/validation` | adapters, workflow |
 | `tools/geometry` | workflow |
-| `tools/mesh` | workflow, precheck |
+| `tools/mesh` | workflow, precheck, handoff |
 | `tools/outcome` | workflow |
 | `workflow_config` | tools |
 | `progress` | workflow, workflow_config |
-| `prompt` | config, workflow |
+| `prompt` | config, workflow, handoff |
 | `store` | workflow |
 | `run_store` | validation |
 | `validation` | adapters, config, process, tools |
@@ -316,6 +323,8 @@ call.name 判断（agent.rs:1273）
 `qflux_execute` 不在 `dispatch` 分支中，这是「GUI 求解唯一入口」在代码层面的落点。
 
 ### 5.4 工作流阶段推进链
+
+`handoff` 读取工具已验收的状态，每次只返回一条建议，不修改阶段标志、不自行执行。回执、`get_state` 和续聊上下文使用同一套证据；`precheck` 仅在当次求解预检通过且没有既有提交时才可能建议首次启动。
 
 ```
 工具执行前：workflow_config::prepare
@@ -439,6 +448,6 @@ MCP 工具 → harness
 1. **`config` 是最大公约数**：14 个模块引用。改字段名建议保留 serde 默认值，避免旧 `config.json` 读取失败。
 2. **`tools` ↔ `workflow_config` 循环**：新增阶段或工具时必须两边同步，否则出现「工具能调用但不推进阶段」或反之。
 3. **`qflux_execute` 旁路**：它不经过 `workflow_config`，因此阶段推进依赖 `agent.rs` 内的宿主结果处理；新增宿主工具需评估是否也要旁路。
-4. **`agent/turn.rs` 907 行**：`turn` 函数承担编排、重试、裁剪、落盘、经验归档，是改动风险最高的单点。
+4. **`agent/turn.rs` 922 行**：`turn` 函数承担编排、重试、裁剪、落盘、经验归档，是改动风险最高的单点。
 5. **`ui.rs` 约 120 个字段**：新增界面状态优先放入对应子模块的结构体，避免 `App` 继续膨胀。
 6. **语义 ID 覆盖**：约 100 个交互控件已挂 ID（v0.1.58 新增任务面板 9 类）；新增控件未挂 ID 时测试桩不可见，且不会报错（静默缺口）。

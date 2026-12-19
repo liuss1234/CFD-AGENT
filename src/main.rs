@@ -33,6 +33,7 @@ fn test_python() -> String {
 #[cfg(windows)]
 mod credentials;
 mod experience;
+mod handoff;
 mod harness;
 mod kb;
 mod llm;

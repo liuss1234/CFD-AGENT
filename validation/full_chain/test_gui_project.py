@@ -42,6 +42,18 @@ class ProjectTest(unittest.TestCase):
     def save_state(self, **changes):
         self.draft.write_text(json.dumps(dict(self.state, **changes)), encoding="utf8")
 
+    def test_init_only_remembers_known_values_until_separate_actions(self):
+        self.scope["_qfa_init"] = lambda args, model: dict(self.state)
+        values = dict(density_kg_m3=997, viscosity_pa_s=0.00089, speed_m_s=0.01, gauge_pa=0)
+        result = self.run_action(dict(self.a, action="init_project", **values))
+        draft = json.loads(self.draft.read_text(encoding="utf8"))
+        self.assertEqual(draft["suggested"], values)
+        self.assertEqual(result["next"], "set_material")
+        self.assertFalse(result["saved"])
+        for key in values:
+            self.assertNotIn(key, draft)
+            self.assertNotIn(key, result)
+
     def test_foreign_pid_region_order_and_grid_are_refused(self):
         for delta in (dict(pid=-1), dict(region="another"), dict(next="save_project"), dict(digest="other")):
             self.save_state(**delta)

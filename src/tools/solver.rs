@@ -13,7 +13,7 @@ use crate::tools::solver::validation::{apply_solve_check, read_residuals, verify
 
 pub(super) mod validation;
 pub(super) mod recipe;
-mod project;
+pub(crate) mod project;
 
 /// 求解核验统一入口。
 ///
@@ -399,11 +399,10 @@ fn accept_checked_cgns(
         let metric = if fresh { "validated_init_mesh" } else { "validated_setup_mesh" };
         outcome.metrics.insert(metric.into(), json!(true));
     }
-    if fresh && ctx.wf.mesh_done {
-        hint = match project::scale_issue(&root, &report["zones"][0]) {
-            Some(issue) => format!("\n网格本身已验收，但工程初始化前必须校正尺寸：{issue}"),
-            None => "\n若为新建单区稳态等温液体层流，请直接用 qflux_execute 的 init_project(input=本次 CGNS, operation_id)。无需手写 setup、先行导入或重复选择宿主。".into(),
-        };
+    if can_init && ctx.cfg.qflux.live_gui && ctx.wf.mesh_done {
+        if let Some(next) = crate::handoff::resume(ctx.wf) {
+            hint = format!("\n{next}");
+        }
     }
     Ok(hint)
 }
@@ -490,6 +489,9 @@ pub(super) fn tool_qflux_validate(args: &Value, ctx: &mut ToolCtx, outcome: &mut
     outcome.artifact(&case_root(ctx), &input, "qflux_input", None, false, Some(&before));
     let hint = if extension == "cgns" {
         accept_checked_cgns(ctx, &input, &before, &report, outcome)?
+    } else if extension == "qfx" && ctx.cfg.qflux.live_gui {
+        crate::handoff::checked_project(ctx.wf, &input, &before)
+            .map(|next| format!("\n{next}")).unwrap_or_default()
     } else { String::new() };
     Ok(format!("{label}\n独立验收通过：{}\n报告：{}\n本结果不证明接口耦合、收敛或当前 GUI 已更新。{hint}",report["validation"],report_path.display()))
 }

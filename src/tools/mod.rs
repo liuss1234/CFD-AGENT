@@ -6,7 +6,7 @@ mod context;
 mod files;
 mod geometry;
 mod knowledge;
-mod mesh;
+pub(crate) mod mesh;
 pub(crate) mod solver;
 pub(crate) mod outcome;
 
@@ -183,7 +183,7 @@ pub fn defs() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "qflux_execute".into(),
-            description: "实时 GUI 首选固定 action。单区等温层流新工程：qflux_validate 后 init_project（空窗口、input=米制 CGNS，自带导入）→ set_material → convert_boundary → save_project（自动生成 QFX 和 setup），不要另写脚本。inspect 查询工程/网格/边界/状态；import_mesh 按 setup 向空白窗口导入 CGNS；open_project 打开已保存 QFX（已打开则复用）；set_boundary 改已有常量入口或压力出口，仅内存；start_solver 首次求解；solver_status 查询状态；export_slice 按轴、位置一次导出压力和速度图。变更须 operation_id，省略参数的查询不要带编号。只有未覆盖操作才用 code 或 script。".into(),
+            description: "实时 GUI 首选固定 action。单区等温层流新工程：qflux_validate 后 init_project（空窗口、input=米制 CGNS，自带导入）→ set_material → convert_boundary → save_project（自动生成 QFX 和 setup），不要另写脚本。init_project 可附带已知物性和速度/表压供下一步使用，不代为设置。inspect 查询工程/网格/边界/状态；import_mesh 按 setup 向空白窗口导入 CGNS；open_project 打开已保存 QFX（已打开则复用）；set_boundary 改已有常量入口或压力出口，仅内存；start_solver 首次求解；solver_status 查询状态；export_slice 按轴、位置一次导出压力和速度图。变更须 operation_id，省略参数的查询不要带编号。只有未覆盖操作才用 code 或 script。".into(),
             parameters: solver::recipe::schema(),
         },
         ToolDef {
