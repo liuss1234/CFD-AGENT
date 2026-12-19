@@ -12,6 +12,7 @@ use crate::tools::common::paths::{case_root, resolve_path};
 use crate::tools::solver::validation::{apply_solve_check, read_residuals, verify_solve_with_logs, result_data_dir, validate_final_field, final_field, record_solve_evidence};
 
 pub(super) mod validation;
+pub(super) mod recipe;
 
 /// 求解核验统一入口。
 ///
@@ -535,6 +536,12 @@ pub(crate) fn validate_qflux_gui_code(code: &str) -> Result<()> {
 pub(crate) fn qflux_script_source(raw: &str, ctx: &ToolCtx) -> Result<String> {
     let args: Value = serde_json::from_str(raw)?;
     validate_tool_args("qflux_execute", &args)?;
+    if args.get("action").is_some() {
+        return recipe::source(&args, ctx);
+    }
+    if args.as_object().is_some_and(|obj| obj.keys().any(|k| !matches!(k.as_str(), "code" | "script" | "operation_id" | "purpose"))) {
+        bail!("固定参数需要指定 action，不能与 code 或 script 混用");
+    }
     let code = get_str(&args, "code");
     let script = get_str(&args, "script");
     let text = match (code, script) {

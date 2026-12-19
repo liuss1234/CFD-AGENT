@@ -2,6 +2,21 @@
 
 这些脚本用于区分 Agent 调度/解析缺陷、参数传递错误和外部 CFD 工具限制。Agent 不原生实现 CAD、网格或 CFD 算法。
 
+## v0.1.64
+
+本版沿用 v0.1.63 的独立方管条件，在 Windows 上用应用测试入口和本地协议回放分段验收。工具选择由测试程序给定；厂商 MCP、TF-QFLUX 窗口、双核求解、DAT 回读和图像输出均真实运行。不是一次连续对话或在线模型效率评测。
+
+| 验证项 | 结果 |
+|---|---|
+| 接口索引 | 随包快照 5/21 匹配。用实时模块清单与同目录 .pyi 逐项校验，用户索引、重新生成的厂商格式索引和模型导航均匹配 21/21；安装目录文件未修改。qxcmd 从 3,980 行变为 3,998 行 |
+| 命令导航 | 对照 qxcmd 的顶层 ICmd 函数，264/264 一致，无额外类型名，导航未被截断。补回 ICmdAddParameter、ICmdRemoveParameter、ICmdSetParameterProperty |
+| 七项动作 | 实测 inspect、import_mesh、open_project、set_boundary、start_solver、solver_status、export_slice。导入 4,321 个单元；入口 0.010 → 0.012 → 0.010 m/s 回读一致，出口同值 0 Pa 未写入。材料、初始配置与工程保存仍使用脚本 |
+| 求解 | 切换工程时遇到上次任务的成功码，修正后只在确认当前项目无已有计算、网格与预检通过时提交。第 79 步，退出码 0，最大末步残差 6.8148×10⁻⁷，压差 0.467171 Pa，末 30 步相对极差 0.06034%，质量不平衡 0.000003842%，无预检豁免 |
+| 原生后处理与复用 | z、y 两个 5 mm 中截面分别一次调用导出速度和压力，均为厂商 R9 原生离屏接口，4 张 PNG 均为 1600 × 850。核对了同源 DAT、PNG 摘要和采样数量（792、799）。补充报告、导出复现卡、再打开案例后四阶段 verified，缺失项 0 |
+| 回归测试 | `cargo test --locked --offline -- --test-threads=1`：460 通过、0 失败、3 忽略。`python validation/full_chain/test_gui_actions.py`：4/4；`python validation/full_chain/test_field_vtu.py`：6/6。Python 测试不依赖 GUI |
+
+**边界**：实测使用独立算例，跨窗口打开时先核对已保存的工程。旧测试脚本原先依赖手写的网格记录，改为读取实际导入回执后对同一末场完成验收，未重复求解。不据此宣称厂商异常退出已根治、在线推理耗时降低或结果已通过网格无关性验证。详见[操作说明](windows/qflux-mcp.md#固定动作)。
+
 ## v0.1.63
 
 以 v0.1.62 为基线，Windows x64 实测 TF-QFLUX 的 GUI 路径。通过应用测试入口输入指令，用本地 Ollama 协议回放固定工具选择；FreeCAD、Gmsh、厂商 MCP、GUI 操作、双核 QSolver、独立末场回读和原生窗口导图均真实执行。不是在线模型自主规划评测。

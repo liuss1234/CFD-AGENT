@@ -3,6 +3,8 @@
 //! 每个启用的服务器启动一个子进程，握手后拉取 tools/list，
 //! 工具名统一暴露为 `mcp__{server}__{tool}`，模型可直接调用。
 
+mod catalog;
+
 use crate::config::McpServer;
 use crate::llm::ToolDef;
 use anyhow::{bail, Context, Result};
@@ -74,6 +76,8 @@ pub fn autodetect(cfg: &mut crate::config::Config) -> Option<String> {
 // 单个 MCP 服务器客户端
 // ---------------------------------------------------------------------------
 struct McpClient {
+    // 仅对真实本地 QFLUX 侧车启用声明校验，不干预其他 MCP 服务。
+    catalog_root: Option<PathBuf>,
     /// 服务器标识
     name: String,
     child: Child,
@@ -132,7 +136,11 @@ impl McpClient {
         let (tx, rx): (Sender<Value>, Receiver<Value>) = mpsc::channel();
         std::thread::spawn(move || read_stdout(stdout, tx));
 
+        let catalog_root = if name == "qflux-mcp" && Path::new(command).file_name().is_some_and(|v| v.eq_ignore_ascii_case("qflux-mcp.exe")) {
+            Path::new(command).parent().and_then(Path::parent).map(Path::to_owned)
+        } else { None };
         let client = Self {
+            catalog_root,
             name: name.clone(),
             child,
             stdin: Mutex::new(stdin),
@@ -312,11 +320,30 @@ impl McpClient {
             .position(|d| d.name == full)
             .with_context(|| format!("MCP 工具不存在：{full}"))?;
         let origin = self.origin[idx].clone();
-        let arguments: Value = if args_json.trim().is_empty() {
+        let mut arguments: Value = if args_json.trim().is_empty() {
             json!({})
         } else {
             serde_json::from_str(args_json).unwrap_or_else(|_| json!({}))
         };
+        if let Some(root) = &self.catalog_root {
+            if origin == "get_qflux_skill" && catalog::is_index(&arguments) {
+                let reply = self.request_controlled(
+                    "tools/call", json!({"name":"list_qfx_api_modules","arguments":{}}), timeout_secs, cancel,
+                )?;
+                if reply["isError"] == true { bail!("MCP 查询实际模块失败，请检查侧车连接"); }
+                let modules = match reply.get("structuredContent").filter(|v| !v.is_null()) {
+                    Some(v) => v.clone(),
+                    None => serde_json::from_str(&mcp_content_text(&reply, None).0)
+                        .context("模块清单格式未知，请更新侧车后重试")?,
+                };
+                return Ok((catalog::for_agent(root, &modules, &arguments)?.to_string(), Vec::new()));
+            }
+            if matches!(origin.as_str(), "search_qfx_api" | "get_qfx_api_symbol" | "read_qfx_api_declaration" | "read_qfx_api_stub") {
+                if let Some(name) = arguments["module"].as_str().filter(|s| matches!(*s, "qxcmd" | "qxapp" | "qxmod") || s.starts_with("qxmod.")) {
+                    arguments["module"] = json!(format!("qfxPyApi.{name}"));
+                }
+            }
+        }
         let result = self.request_controlled(
             "tools/call",
             json!({"name": origin, "arguments": arguments}),

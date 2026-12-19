@@ -11,7 +11,16 @@ pub(super) fn summarize_call(call: &llm::ToolCall) -> String {
                 .unwrap_or_default();
             format!("更新配置：{}", keys.join(", "))
         }
-        "qflux_execute" => "在绑定的 QFLUX GUI 中执行；无后台回退".into(),
+        "qflux_execute" => match args["action"].as_str() {
+            Some("inspect") => "核对当前工程、网格与边界",
+            Some("import_mesh") => "导入已核对的 CGNS 网格",
+            Some("open_project") => "打开并核对当前工程",
+            Some("set_boundary") => "设置边界并回读",
+            Some("start_solver") => "在当前窗口提交首次求解",
+            Some("solver_status") => "查询求解状态",
+            Some("export_slice") => "创建切片并导出原生云图",
+            _ => "在绑定的 QFLUX GUI 中执行；无后台回退",
+        }.into(),
         "qflux_job" => format!("{} · {}", args["action"].as_str().unwrap_or(""), args["job_id"].as_str().unwrap_or("最近任务")),
         "qflux_run" => format!(
             "阶段：{}",

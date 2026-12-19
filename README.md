@@ -5,9 +5,13 @@
 
 测试入口、实际覆盖和未完成的验收项见[验证说明](validation/README.md)。
 
-## 1. 当前源码版本 v0.1.63
+## 1. 当前源码版本 v0.1.64
 
-本版修复 TF-QFLUX 实时宿主启动、HDF5 工程识别和 GUI 结果验收。推荐路径：保存独立 QFX → 回读并重新打开 → 求解前预检 → GUI 求解 → 独立末场核验 → 界面导图。
+实时 GUI 的 7 项高频操作改为选择动作、填写参数，无需每次编写 Python。比如已通过 `qflux_verify` 的当前工程，用 `qflux_execute` 传入 `{"action":"export_slice","axis":"z","operation_id":"mid_z_01"}`，即可一次导出中截面速度和压力图。见[固定动作及前置条件](validation/windows/qflux-mcp.md#固定动作)。
+
+查询 API 索引时，Agent 按本机 MCP 清单校验同一安装目录内的声明。随包索引过期时自动重建用户副本，不需要改写安装目录。详见[索引核对](validation/windows/qflux-mcp.md#索引核对)。
+
+v0.1.63 修复 TF-QFLUX 实时宿主启动、HDF5 工程识别和 GUI 结果验收。推荐路径：保存独立 QFX → 回读并重新打开 → 求解前预检 → GUI 求解 → 独立末场核验 → 界面导图。
 
 v0.1.62 修复了对话区和设置页右侧被裁剪的问题。长执行计划、工具目的与路径自动换行，卡片保持左右留白。
 
@@ -15,7 +19,7 @@ v0.1.61 修复了求解已收敛但场回读失败时可能误报完成的问题
 
 Windows 下可在 **设置 → 环境诊断 → 打开管理员 PowerShell** 查看固定启动信息，并按次向 Windows 申请。仅新窗口获得权限，关闭即结束。Agent 不接收授权、不自动执行脚本，不会改变 MCP 或模型工具的权限。
 
-[本版更新](CHANGELOG.md#v0163) · [历史版本](CHANGELOG.md) · [验证记录](validation/README.md#v0163) · [QFLUX MCP 与脚本说明书](validation/windows/qflux-mcp.md)
+[本版更新](CHANGELOG.md#v0164) · [历史版本](CHANGELOG.md) · [验证记录](validation/README.md#v0164) · [QFLUX MCP 与脚本说明书](validation/windows/qflux-mcp.md)
 
 ## 2. 快速开始（Windows）
 

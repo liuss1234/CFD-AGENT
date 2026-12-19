@@ -67,6 +67,9 @@ pub fn post_tool(name: &str, arguments: &str) -> bool {
             .and_then(Value::as_str)
             .is_some_and(|path| normalized(path).split('/').any(|part| part == "04_results"));
     }
+    if name == "qflux_execute" && args["action"] == "export_slice" {
+        return true;
+    }
     if name == "run_command" || name == "qflux_execute" || name.starts_with("mcp__") {
         let command = [
             "program",
@@ -117,6 +120,10 @@ pub fn finish(
     {
         return false;
     }
+    // 证据报告是既有产物的摘要，不能用它替代实际后处理。
+    if name == "qflux_report" && !wf.post_done {
+        return false;
+    }
     let explicit = post_tool(name, arguments);
     let image = images.iter().any(|path| result_file(path));
     let after = snapshot(&wf.case_dir);
@@ -131,7 +138,11 @@ pub fn finish(
         if image || changed {
             if let Ok(stage)=declaration() { stage.success.apply(wf); }
         }
-        return previous != (wf.stage, wf.post_done);
+        // 同一阶段继续导图、生成监测表或报告时，完成标志可能不变，
+        // 但产物指纹已更新。只读查询不为外部改动补签。
+        return previous != (wf.stage, wf.post_done)
+            || (changed && (explicit || name == "qflux_report")
+                && !matches!(name, "read_file" | "list_files"));
     }
     false
 }

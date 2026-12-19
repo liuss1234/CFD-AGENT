@@ -1,6 +1,6 @@
 # qflux-agent 模块依赖与调用关系清单
 
-> 版本基准：v0.1.63（HEAD 实测，`wc -l` 过滤空行）　｜　统计口径：`src/**/*.rs`，行数为非空行
+> 版本基准：v0.1.64（HEAD 实测，`wc -l` 过滤空行）　｜　统计口径：`src/**/*.rs`，行数为非空行
 > 生成方式：扫描全部 `mod` 声明与 `use crate::` 依赖，并抽取关键函数调用点核对
 
 ---
@@ -9,10 +9,10 @@
 
 | 指标 | 数值 |
 |---|---|
-| Rust 源文件 | 103 个（含测试文件） |
-| 非空代码行 | 47,988 |
+| Rust 源文件 | 105 个（含测试文件） |
+| 非空代码行 | 48,618 |
 | 顶层模块 | 41 个（main.rs 声明） |
-| 对外工具 | 27 个（`tools::defs()`；`qflux_job` 7 个动作） |
+| 对外工具 | 27 个（`tools::defs()`；`qflux_job`、`qflux_execute` 各 7 个固定动作） |
 | 界面视图 | 4 个（Chat / History / Results / Settings） |
 | 工作流阶段 | 4 个（几何 → 网格 → 求解 → 后处理） |
 
@@ -82,31 +82,32 @@
 | `agent/turn.rs` | 876 | `turn` 主循环：LLM 调用编排、工具调度、历史裁剪、失败熔断 |
 | `agent/host.rs` | 1,036 | QFLUX 宿主预检、窗口绑定、重连、进程存活探测 |
 | `agent/context.rs` | 379 | 消息组装：附件导入、PDF 预览、上下文摘要 |
-| `agent/tools_ui.rs` | 262 | 工具卡片摘要与默认目的（含 `read_pdf`） |
+| `agent/tools_ui.rs` | 271 | 工具卡片摘要与默认目的（含 `read_pdf`） |
 | `agent/gui_job.rs` | 448 | 实时 GUI 单次执行任务与宿主会话 |
 | `agent/recovery.rs` | 71 | 宿主恢复状态机 |
 | `llm/mod.rs` | 162 | `Msg` / `ToolCall` 定义，按 `Provider` 分发 |
 | `llm/openai.rs` | 441 | OpenAI 兼容协议（SSE 流式、工具调用、用量归一化） |
 | `llm/ollama.rs` | 150 | Ollama 协议适配 |
 | `llm/transport.rs` | 128 | HTTP 传输与取消令牌 |
-| `prompt.rs` | 255 | 系统提示词三段拼装：`stable`（稳定前缀）/ `context`（动态上下文）/ `build` |
+| `prompt.rs` | 256 | 系统提示词三段拼装：`stable`（稳定前缀）/ `context`（动态上下文）/ `build` |
 
 ### 3.3 工具与工作流
 
 | 文件 | 非空行 | 职责 |
 |---|---:|---|
-| `tools/mod.rs` | 525 | 工具注册表 `defs()`、`execute` / `execute_configured` 入口、`dispatch` 路由、结果持久化包装 |
+| `tools/mod.rs` | 521 | 工具注册表 `defs()`、`execute` / `execute_configured` 入口、`dispatch` 路由、结果持久化包装 |
 | `tools/commands.rs` | 548 | `run_command`、程序白名单、超时、策略拒绝判定 |
 | `tools/files.rs` | 615 | `write_file` / `write_files` / `read_file` / `list_files` |
 | `tools/geometry.rs` | 152 | `run_geometry`（FreeCAD 驱动） |
 | `tools/mesh.rs` | 79 | `run_mesh`（Gmsh 驱动） |
-| `tools/solver.rs` | 658 | `qflux_validate` / `qflux_run` / `qflux_verify` |
+| `tools/solver.rs` | 665 | `qflux_validate` / `qflux_run` / `qflux_verify` |
+| `tools/solver/recipe.rs` | 240 | GUI 固定动作参数、工程和末场绑定；内嵌 `tools/solver/gui_actions.py`（Python 不计入 Rust 行数） |
 | `tools/solver/validation.rs` | 691 | 求解前置与收敛判据 |
 | `tools/knowledge.rs` | 73 | `search_kb` / `read_kb`（PDF 走抽取文本） |
 | `tools/common.rs` + `common/paths.rs` | 268 + 184 | `ToolCtx`、案例根目录与越界校验 |
 | `tools/outcome.rs` | 181 | `ToolOutcome` 结构化结果与 JSON 落盘 |
 | `workflow.rs` | 226 | 四阶段状态机 `Workflow`、步骤记录、失败记录 |
-| `workflow_config.rs` + `post.rs` | 563 + 173 | 声明式阶段配置、前置条件、glob 越界校验、阶段推进与回退 |
+| `workflow_config.rs` + `post.rs` | 563 + 184 | 声明式阶段配置、前置条件、glob 越界校验、阶段推进与回退 |
 | `progress.rs` | 245 | 依据命令/工具特征推断阶段 |
 | `run_store.rs` | 131 | run 目录、唯一 ID、当前 run 检索 |
 | `sweep.rs` | 588 | v0.1.60 B1 参数扫描：白名单映射、2–5 工况、失败隔离、逐 run 落盘、续跑、not_started、每 run 复现卡 |
@@ -120,7 +121,8 @@
 
 | 文件 | 非空行 | 职责 |
 |---|---:|---|
-| `mcp.rs` | 601 | MCP 客户端：stdio JSON-RPC、工具注册、超时、重连、自动发现 QFLUX MCP |
+| `mcp.rs` | 627 | MCP 客户端：stdio JSON-RPC、工具注册、超时、重连、自动发现 QFLUX MCP |
+| `mcp/catalog.rs` | 299 | 校验 MCP 模块清单与声明，按需重建用户副本和命令导航 |
 | `adapters.rs` | 1,689 | 外部程序探测（FreeCAD/Gmsh/QFLUX/Python）、参数模板配对、运行时匹配、阶段解析 |
 | `process.rs` | 437 | 子进程执行、超时、整棵进程树结束（含按记录 PID 结束）、输出截断 |
 
@@ -130,7 +132,7 @@
 |---|---:|---|
 | `store.rs` | 619 | 案例目录约定、`state` / `session` / `summary` 读写、历史索引 |
 | `case_history.rs` | 317 | 历史案例浏览与删除 |
-| `reuse.rs` | 474 | 案例复用与时间前缀 |
+| `reuse.rs` | 506 | 案例复用与时间前缀 |
 | `validation.rs` | 263 | SHA256、文件戳 `Stamp`、快照比对（判断产物是否变化） |
 | `telemetry.rs` | 171 | Token 用量、耗时统计 |
 | `media.rs` | 178 | 应用图标、图片加载 |
@@ -214,6 +216,8 @@
 | `run_store` | validation |
 | `validation` | adapters, config, process, tools |
 | `mcp` | config, llm |
+| `mcp/catalog` | atomic_file, config |
+| `tools/solver/recipe` | tools, precheck, run_store, validation |
 | `llm` | config |
 | `skill` | config |
 | `kb` | config, pdf |

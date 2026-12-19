@@ -402,6 +402,40 @@ mod tests {
     }
 
     #[test]
+    fn repeated_post_outputs_reopen_but_a_report_alone_is_not_a_result() {
+        let root = fixture("post-refresh");
+        let cfg = Config::default();
+        let mut wf = Workflow::default();
+        wf.reset(root.display().to_string());
+        wf.stage = Stage::Post;
+        let dir = root.join("04_results");
+        let export = r#"{"action":"export_slice","operation_id":"slice_1","axis":"z"}"#;
+
+        let before = crate::progress::snapshot(&wf.case_dir);
+        std::fs::write(dir.join("initial.html"), "仅证据摘要").unwrap();
+        assert!(!crate::progress::finish(&mut wf, "qflux_report", "{}", true, &before, &[]));
+        assert!(!wf.post_done);
+        for (tool, args, file) in [
+            ("qflux_execute", export, "slice.csv"),
+            ("run_command", r#"{"args":["postprocess.py"]}"#, "summary.csv"),
+            ("qflux_report", "{}", "latest.html"),
+        ] {
+            let done = flags(&wf);
+            let before = crate::progress::snapshot(&wf.case_dir);
+            std::fs::write(dir.join(file), "valid output").unwrap();
+            let changed = crate::progress::finish(&mut wf, tool, args, true, &before, &[]);
+            assert!(changed, "应更新 {file} 的指纹");
+            checkpoint(&cfg, &mut wf, tool, true, done, changed).unwrap();
+            assert_eq!(restore(&cfg, &root, &mut wf), Level::Reusable);
+            assert!(wf.post_done);
+        }
+        std::fs::write(dir.join("summary.csv"), "external edit").unwrap();
+        assert_eq!(restore(&cfg, &root, &mut wf), Level::Reverify);
+        assert!(!wf.post_done);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn chat_does_not_certify_external_changes() {
         let root = fixture("chat");
         let cfg = Config::default();

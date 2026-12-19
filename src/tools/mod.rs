@@ -182,12 +182,8 @@ pub fn defs() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "qflux_execute".into(),
-            description: "在绑定的 QFLUX GUI 宿主中实时执行 Python，适用于网格导入、工程设置和后处理。code 与 script 必须二选一。宿主未连接时失败，不回退独立进程；不要初始化/关闭宿主或直接套用带 argparse 的离线脚本。长操作自动等待宿主记录。修改工程时指定 operation_id，状态未知请用同编号和相同代码查询，禁止换编号重发。可用 qagent.cylinders(specs, draw) 批量复用切面，qagent.capabilities() 探测接口，qagent.open_once(case, data) 复用当前场，qagent.save_checked(path, verify, edit=None) 批量修改并回读验证后另存一次。".into(),
-            parameters: json!({"type":"object","properties":{
-                "operation_id":{"type":"string","description":"同案例内唯一编号，英文字母、数字、下划线及横线，最多 96 字符。重复编号只查已有记录。"},
-                "code":{"type":"string","description":"使用当前 GUI 上下文的 Python 代码"},
-                "script":{"type":"string","description":"案例或允许目录中的 UTF-8 Python 脚本路径"}
-            }}),
+            description: "实时 GUI 首选固定 action：inspect 查询工程/网格/边界/状态；import_mesh 按 setup 向空白窗口导入 CGNS；open_project 打开已保存 QFX（已打开则复用）；set_boundary 改已有常量入口或压力出口，仅内存；start_solver 首次求解；solver_status 查询状态；export_slice 按轴、位置一次导出压力和速度图。变更须 operation_id，省略参数的查询不要带编号。只有未覆盖操作才用 code 或 script。".into(),
+            parameters: solver::recipe::schema(),
         },
         ToolDef {
             name: "qflux_job".into(),

@@ -1,6 +1,6 @@
 # QFLUX MCP 与 Python 脚本说明书
 
-适用于 QFLUX Agent v0.1.63。以下名称以本次 Windows 安装的服务工具表和 Python 声明为准，其他版本先查本机。示例中的调用名是 MCP 工具名，不是 PowerShell 命令；在 Agent 内部，工具名带 `mcp__qflux-mcp__` 前缀。
+适用于 QFLUX Agent v0.1.64。以下名称以本次 Windows 安装的服务工具表和 Python 声明为准，其他版本先查本机。示例中的调用名是 MCP 工具名，不是 PowerShell 命令；在 Agent 内部，工具名带 `mcp__qflux-mcp__` 前缀。
 
 ## 1. 先区分三个入口
 
@@ -27,6 +27,24 @@ Select-String -LiteralPath "$root\qfxPyApi\qxcmd.pyi" -Pattern 'def ICmdOpenCase
 - **独立计算**：关闭实时模式，使用 `qflux_run`。QFX 建立和回读可以在独立 Python 进程中完成。脚本生成设置与实际启动求解是两件事。
 - **检查结果**：`qflux_verify` 不启动求解。它会启动独立回读进程，核对当前 QFX、DAT、残差和场变量。截图或残差单独达标不能替代读场。
 
+### 固定动作
+
+使用 `qflux_execute`，而非把动作名交给厂商 MCP。仅限实时 GUI 和当前案例。以下是各自独立的参数示例，不是可以盲目顺序执行的脚本。先确认工程与用户要求，已有检查结果时不重复查询。
+
+| 目的 | 参数 | 条件与回执 |
+|---|---|---|
+| 检查窗口 | `{"action":"inspect"}` | 返回 PID、当前 QFX/DAT、网格和边界数量、边界类型、标量与任务状态；大工程仅预览前 24 个区、48 个边界及 32 个标量 |
+| 导入网格 | `{"action":"import_mesh","operation_id":"mesh_01"}` | 空白窗口；读取最新 setup 的 `mesh.source_cgns`、`sha256`、`cells`，校验来源和导入后单元数。不会创建物理设置 |
+| 打开工程 | `{"action":"open_project","operation_id":"open_01"}` | 按 setup 的 `files.QFlux` 打开 `03_project` 中已保存的 QFX；已有相同工程则复用，不覆盖其他工程或未保存网格 |
+| 修改边界 | `{"action":"set_boundary","boundary":"inlet","speed_m_s":0.01,"operation_id":"in_01"}` | 仅修改已有的常量法向速度入口。出口用 `"boundary":"outlet","gauge_pa":0`，二选一。回读不一致时尝试恢复。**仅改内存**，按用户要求另存工程、同步 setup、重新验证和预检 |
+| 首次求解 | `{"action":"start_solver","operation_id":"solve_01"}` | 验证 CGNS、保存并核对工程、通过预检后，确认需要计算再提交一次。不覆盖旧任务、不续算；提交不等于完成 |
+| 查进度 | `{"action":"solver_status"}` | 最近任务状态可能来自之前的工程。检查 `project`、`current_result` 和本次日志，等待完成后用 `qflux_verify` 独立读场 |
+| 导出截面 | `{"action":"export_slice","operation_id":"mid_z_01","axis":"z"}` | 当前窗口已载入核验通过的末场。`axis` 可选 x/y/z，`position_m` 默认为该轴包围盒中点，`field` 为 speed、pressure 或 both（默认）。用 GUI 场景和厂商 R9 原生离屏接口导出，不是窗口截图 |
+
+- `inspect`、`solver_status` 不带编号。其余动作要求 1–96 位字母、数字、下划线或短横线组成的 `operation_id`。状态不明先查看 `00_agent/gui_operations/op-编号.json`；同一操作不要换编号重复发送。新操作使用新编号。
+- 默认双图输出位置为 `04_results/slices/mid_z_01/speed.png`、`pressure.png`，分辨率 1600 × 850。单次返回两张图的变量、范围、采样点数、文件摘要与同一 DAT 摘要。
+- 固定动作尚未覆盖新建材料、改变边界类型或另存工程。确需补充时先查本机声明，再用 `code` 或 `script`，不得与 `action` 混传。
+
 ## 3. 工具速查
 
 本次服务握手名称为 QFlux Local Control，工具表共 18 项。不同版本以 `tools/list` 的参数声明为准。
@@ -41,9 +59,17 @@ Select-String -LiteralPath "$root\qfxPyApi\qxcmd.pyi" -Pattern 'def ICmdOpenCase
 | 离线脚本 | `validate_qfx_script` 静态校验；`save_qfx_script` 保存脚本，不等于执行 |
 | 已选宿主 | `run_qfx_python` 执行单段代码；`reset_qfx_python_context` 清理脚本上下文，不撤销工程修改 |
 
+### 索引核对
+
+在 Agent 内通过本地 `qflux-mcp` 请求 `get_qflux_skill`，参数为 `{"path":"references/04-api-index.md","max_bytes":32768}`。Agent 读取实时 `list_qfx_api_modules`，与该侧车同一安装目录的 `qfxPyApi/*.pyi` 逐项核对（去除 UTF-8 BOM，换行统一为 LF，比较行数与完整 SHA-256）。
+
+- `source=bundled_verified`：随包模块快照匹配。`source=live_verified`：随包快照已旧或缺失，已用核验通过的声明重建。`stale_bundled_modules` 记录原始差异，不是重建后仍有错误。`verified_modules` 是实际核验数。
+- `cache_updated=true` 表示完整用户副本可用，默认位置为 `%APPDATA%\QFluxAgent\qflux-api\04-api-index.md`。每次查索引都重验；不更改 Program Files，也不改变其他 MCP 客户端直接读取的原文件。
+- 模型收到的是模块表和按前缀分组的命令导航，避免长文被对话截断。`truncated` 针对该导航；`size` 是完整索引字节数。查参数仍需读实时声明。若 MCP 与本机声明不一致，核对 Agent 设置中的安装目录和侧车路径，重连后再查，不能退回过期摘要。
+
 ### 正确读取声明
 
-本次实测短模块名 `qxcmd` 会报“未找到指定的 QFlux Python API 模块”。先调用 `list_qfx_api_modules`，使用返回的完整模块名。以下是两个独立的 MCP 工具请求示例：
+Agent 会为常用短名补齐前缀。直接调用原生 MCP 时，本次实测短模块名 `qxcmd` 会报“未找到指定的 QFlux Python API 模块”。先调用 `list_qfx_api_modules`，使用返回的完整模块名。以下是两个独立的 MCP 工具请求示例：
 
 ```json
 {"name":"read_qfx_api_declaration","arguments":{"module":"qfxPyApi.qxcmd","symbol":"ICmdStartSolver"}}

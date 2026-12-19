@@ -1035,6 +1035,12 @@ fn gui_start_gate_binds_to_saved_project_only() {
     std::fs::create_dir_all(&project).unwrap();
     let code = "from qfxPyApi import qxcmd\nqxcmd.ICmdStartSolver(True, 1)\n";
     assert!(native_gui_start(code));
+    let (mut config, mut wf, cancel) = (Config::default(), Workflow::default(), Arc::new(AtomicBool::new(false)));
+    config.qflux.live_gui = true;
+    wf.case_dir = root.to_string_lossy().into_owned();
+    wf.mesh_done = true;
+    let mut emit = |_: ToolEv| {};
+    let ctx = ToolCtx {cfg: &mut config, wf: &mut wf, cancel: &cancel, emit: &mut emit};
     assert!(native_gui_start("qxcmd.ICmdStartSolver(True, 1) # GUI 重新计算"));
     for bad in ["qxcmd.ICmdStartSolver(False, 1)", "qxcmd.ICmdRun()", "qxcmd.ICmdStartQSolver(True)",
         "qxcmd.ICmdStartSolver(True, 1)\nqxcmd.ICmdRun()", "qxcmd.ICmdStartSolver(True,1); other()"] {
@@ -1044,6 +1050,9 @@ fn gui_start_gate_binds_to_saved_project_only() {
     std::fs::write(project.join("model.setup.json"), r#"{"files":{"QFlux":"03_project/model.qfx"}}"#).unwrap();
     assert!(checked_gui_start(&root, code).is_err());
     std::fs::write(project.join("model.qfx"), fake_qfx(2048)).unwrap();
+    let recipe = crate::tools::qflux_script_source(
+        r#"{"action":"start_solver","operation_id":"start_solver_01"}"#, &ctx).unwrap();
+    assert!(native_gui_start(&recipe));
     let checked = checked_gui_start(&root, code).unwrap();
     assert!(checked.find("samefile(").unwrap() < checked.find(".ICmdStartSolver(").unwrap());
     assert_eq!(checked.matches(".ICmdStartSolver(").count(), 1);
