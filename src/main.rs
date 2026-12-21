@@ -50,6 +50,7 @@ mod reuse;
 mod repro;
 mod report;
 mod run_store;
+mod solver_catalog;
 mod solver_job;
 mod skill;
 mod store;
@@ -210,6 +211,8 @@ fn main() -> eframe::Result<()> {
 
     let viewport = egui::ViewportBuilder::default()
         .with_title("仿真助手")
+        // 保留悬浮窗为启动默认值，显式入口可直接展开同一窗口。
+        .with_maximized(std::env::args_os().any(|a| a == "--workbench"))
         .with_inner_size([ui::WIN_W, ui::WIN_H])
         .with_min_inner_size([ui::MIN_WIN_W, ui::MIN_WIN_H])
         .with_decorations(false)

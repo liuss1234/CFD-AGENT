@@ -312,6 +312,8 @@ pub(super) fn chrome_button_ex(
 #[derive(Clone, Copy)]
 pub(super) enum NavIcon {
     Chat,
+    Progress,
+    Plans,
     History,
     Results,
     Settings,
@@ -323,6 +325,19 @@ fn nav_icon(p: &egui::Painter, rect: egui::Rect, color: Color32, icon: NavIcon) 
     let c = rect.center();
     let stroke = Stroke::new(1.2_f32, color);
     match icon {
+        NavIcon::Progress => {
+            for (i, frac) in [0.32_f32, 0.60, 0.88].into_iter().enumerate() {
+                let x = rect.left() + s * (0.16 + i as f32 * 0.34);
+                p.vline(x, (rect.bottom() - frac * s)..=rect.bottom(), stroke);
+            }
+        }
+        NavIcon::Plans => {
+            for i in 0..3 {
+                let y = rect.top() + s * (0.18 + i as f32 * 0.32);
+                p.circle_filled(egui::pos2(rect.left() + 1.0, y), 1.0, color);
+                p.hline((rect.left() + s * 0.35)..=rect.right(), y, stroke);
+            }
+        }
         NavIcon::Chat => {
             let bubble = egui::Rect::from_center_size(
                 egui::pos2(c.x, c.y - s * 0.10),
@@ -447,6 +462,8 @@ pub(super) fn nav_seg(
     // 页签按视图语义命名，避免中文标签被转成码位
     let key = match label {
         "对话" => "chat".to_string(),
+        "进度" => "workbench".to_string(),
+        "方案" => "plans".to_string(),
         "历史案例" => "history".to_string(),
         "结果文件" => "results".to_string(),
         "设置" => "settings".to_string(),

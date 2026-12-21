@@ -104,10 +104,9 @@ impl App {
                 .is_some_and(|path| crate::case_history::same_case(path, directory))
         {
             self.case_dir = None;
+            self.case_changed();
             self.bubbles.clear();
             self.experience_dialog=None;
-            self.result_files.clear();
-            self.output_viewer = crate::markdown::Viewer::default();
             self.tool_groups_open.clear();
             self.process_closed.clear();
             self.completed_stages = [false; 4];

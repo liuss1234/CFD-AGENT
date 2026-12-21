@@ -344,6 +344,9 @@ pub struct Config {
     pub geometry: ToolPaths,
     pub mesh: ToolPaths,
     pub qflux: QFluxConfig,
+    /// 待接入求解器的安装位置备注。只供界面显示，不加入可执行程序或目录授权。
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub solver_profiles: std::collections::BTreeMap<String, String>,
     /// 工作目录：案例都创建在这里
     pub workspace: String,
     /// 文件与命令的目录访问权限范围；同时决定 run_command 未指定 cwd 时的默认执行目录
@@ -411,6 +414,7 @@ impl Default for Config {
             geometry: ToolPaths::geometry_default(),
             mesh: ToolPaths::mesh_default(),
             qflux: QFluxConfig::default(),
+            solver_profiles: Default::default(),
             workspace: default_workspace().to_string_lossy().to_string(),
             exec_scope: ExecScope::default(),
             always_on_top: true,

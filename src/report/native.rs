@@ -165,24 +165,58 @@ pub(crate) fn check_export(root: &Path, id: &str, output: &str) -> anyhow::Resul
     Ok(())
 }
 
+/// 工作台和报告共用通过校验的同一批原始字节，禁止界面按文件名猜测结果。
+pub(crate) struct Plot {
+    pub file: &'static str,
+    pub title: String,
+    pub hash: String,
+    pub bytes: Vec<u8>,
+    width: u64,
+    height: u64,
+    source: &'static str,
+}
+
 fn figure(
     root: &Path,
     id: &str,
     item: &Value,
-    source: &str,
-    file: &str,
+    source: &'static str,
+    file: &'static str,
     title: &str,
-) -> Option<String> {
+) -> Option<Plot> {
     let bytes = verified_bytes(root, id, item, source, file)?;
     let hash = item["sha256"].as_str()?;
     let width = item["width"].as_u64()?;
     let height = item["height"].as_u64()?;
-    let raw = STANDARD.encode(bytes);
-    Some(format!(
-        "<figure><img alt=\"{title}\" src=\"data:image/png;base64,{raw}\">\
+    Some(Plot {
+        file,
+        title: title.into(),
+        hash: hash.into(),
+        bytes,
+        width,
+        height,
+        source,
+    })
+}
+
+impl Plot {
+    fn html(&self) -> String {
+        let Self {
+            title,
+            width,
+            height,
+            source,
+            hash,
+            bytes,
+            ..
+        } = self;
+        let raw = STANDARD.encode(bytes);
+        format!(
+            "<figure><img alt=\"{title}\" src=\"data:image/png;base64,{raw}\">\
         <figcaption>{title} · TF-QFLUX {source} · {width} × {height}<br>\
         <code>SHA-256 {hash}</code></figcaption></figure>"
-    ))
+        )
+    }
 }
 
 /// 只返回可重新选择的切片参数。历史回执中的路径、编号和任意文本不能成为命令。
@@ -229,13 +263,13 @@ fn residual_window(item: &Value) -> bool {
 }
 
 #[derive(Default)]
-pub(super) struct Images {
-    chart: Option<String>,
-    fields: Vec<String>,
+pub(crate) struct Images {
+    pub chart: Option<Plot>,
+    pub fields: Vec<Plot>,
 }
 
 impl Images {
-    pub(super) fn read(root: &Path) -> Self {
+    pub(crate) fn read(root: &Path) -> Self {
         let Some((id, batch)) = latest(root) else {
             return Self::default();
         };
@@ -260,8 +294,8 @@ impl Images {
                     .find(|v| v["field"] == key && v["window"].is_i64())
                 {
                     let caption = format!("{title} · {axis} = {pos} m");
-                    if let Some(html) = figure(root, &id, item, POST, file, &caption) {
-                        fields.push(html);
+                    if let Some(plot) = figure(root, &id, item, POST, file, &caption) {
+                        fields.push(plot);
                     }
                 }
             }
@@ -285,8 +319,8 @@ impl Images {
         format!(
             "<p class=\"muted\">{}</p>{}{}",
             self.summary(),
-            self.chart.as_deref().unwrap_or(""),
-            self.fields.join("")
+            self.chart.as_ref().map(Plot::html).unwrap_or_default(),
+            self.fields.iter().map(Plot::html).collect::<String>()
         )
     }
 }

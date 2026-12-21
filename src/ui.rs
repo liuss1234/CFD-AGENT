@@ -15,6 +15,11 @@ mod theme;
 use theme::{apply_style, setup_fonts};
 
 mod chat;
+mod mesh_view;
+mod plans;
+mod run_view;
+mod workbench;
+use workbench::{panel, LayoutMode};
 mod history;
 mod evidence;
 mod experience_ui;
@@ -181,6 +186,8 @@ impl Palette {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
     Chat,
+    Workbench,
+    Plans,
     History,
     Results,
     Settings,
@@ -248,6 +255,8 @@ pub struct App {
     cfg: Config,
     draft: Config,
     view: View,
+    board: workbench::Board,
+    plans: plans::Library,
     input: String,
     bubbles: Vec<Bubble>,
     cmd_tx: Sender<AgentCmd>,
@@ -412,6 +421,8 @@ impl App {
         // 启动即加载上次获取的模型列表缓存（按接口地址匹配，换接口自动失效）
         let cached_models = crate::config::Config::load_model_cache(&cfg.llm.base_url);
         let mut app = Self {
+            board: Default::default(),
+            plans: Default::default(),
             draft: cfg.clone(),
             cfg,
             view: if first_run {
@@ -647,6 +658,10 @@ impl App {
             }
             AgentEv::Artifact(path) => self.bubbles.push(Bubble::Artifact(path)),
             AgentEv::Busy(b) => {
+                if b {
+                    self.board.reader.invalidate();
+                    self.evidence = None;
+                }
                 if b && !self.busy {
                     // 新一轮开始：清空上一轮的环节状态与进度计数
                     self.stage_notes.clear();
@@ -730,7 +745,7 @@ impl App {
                         }
                     }
                     self.case_dir = next;
-                    self.result_files.clear();
+                    self.case_changed();
                     if self.view == View::Results {
                         self.refresh_results();
                     }
@@ -981,6 +996,8 @@ impl App {
             return false;
         }
         self.bubbles.push(Bubble::User { text, files: bubble_files });
+        self.board.reader.invalidate();
+        self.evidence = None;
         // 同一帧锁定发送，防止快速连点把请求重复排队。
         self.busy = true;
         self.stopping = false;
@@ -1085,6 +1102,7 @@ impl App {
             // 最大化状态下 InnerSize 不生效，先还原窗口再切折叠；
             // 同时保留最大化前记录的展开尺寸，避免折叠后丢失原窗口大小。
             let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+            self.board.restore_maximized = maximized;
             if maximized {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
             } else {
@@ -1104,6 +1122,9 @@ impl App {
         }));
         ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(!collapsed));
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+        if !collapsed && std::mem::take(&mut self.board.restore_maximized) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+        }
     }
 
     fn apply_on_top(&self, ctx: &egui::Context) {
@@ -1309,58 +1330,7 @@ impl eframe::App for App {
 
         let mut example: Option<String> = None;
         egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
-            if self.collapsed {
-                self.collapsed_ui(ui, ctx);
-                return;
-            }
-            self.title_bar(ui, ctx);
-            if self.view == View::Chat {
-                self.stage_bar(ui);
-            }
-            let (rect, _) =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), egui::Sense::hover());
-            ui.painter().hline(
-                rect.x_range(),
-                rect.center().y,
-                Stroke::new(1.0_f32, pal.stroke),
-            );
-
-            match self.view {
-                View::Chat => {
-                    example = self.chat_panel(ui, ctx);
-                }
-                View::History => {
-                    egui::Frame::default()
-                        .inner_margin(Margin::symmetric(12, 6))
-                        .show(ui, |ui| {
-                            self.history_ui(ui);
-                        });
-                }
-                View::Results => {
-                    if self.prev_view != View::Results {
-                        self.refresh_jobs(true);
-                    }
-                    egui::Frame::NONE
-                        .inner_margin(Margin::symmetric(16, 8))
-                        .show(ui, |ui| self.results_ui(ui));
-                }
-                View::Settings => {
-                    // 进入设置页时重新扫描：Agent 可能在运行期间部署了新技能，
-                    // 只在启动时扫描会让「技能」页签长期显示为空。
-                    if self.prev_view != View::Settings {
-                        self.skills = skill::list();
-                        // 知识库扫描与 PDF 预热放到后台线程，不阻塞界面。
-                        self.start_kb_scan();
-                        // 打开设置页时自动关联本机工具，已识别的路径直接只读展示
-                        crate::adapters::autodetect_config(&mut self.draft);
-                    }
-                    egui::Frame::default()
-                        .inner_margin(Margin::symmetric(12, 6))
-                        .show(ui, |ui| {
-                            self.settings_ui(ui, ctx);
-                        });
-                }
-            }
+            example = self.screen(ui, ctx);
         });
 
         if let Some(text) = example {
@@ -1375,13 +1345,14 @@ impl eframe::App for App {
             self.resize_grip(ctx);
         }
 
-        self.history_delete_dialog(ctx);
-        self.stop_confirm_dialog(ctx);
-        self.resolve_confirm_dialog(ctx);
-        self.experience_review_dialog(ctx);
-        self.about_dialog(ctx);
-        self.notice_overlay(ctx);
         if !self.collapsed {
+            // 300×58 收起条无法容纳弹窗。仅隐藏浮层，保留待确认状态，避免挡住展开/停止。
+            self.history_delete_dialog(ctx);
+            self.stop_confirm_dialog(ctx);
+            self.resolve_confirm_dialog(ctx);
+            self.experience_review_dialog(ctx);
+            self.about_dialog(ctx);
+            self.notice_overlay(ctx);
             self.output_viewer.show_preview(
                 ctx,
                 &crate::markdown::MdStyle {
@@ -1398,9 +1369,10 @@ impl eframe::App for App {
         // mpsc 事件不会主动唤醒 egui：空闲时也定期拉取，首次发送与后台通知不再等鼠标移动。
         ctx.request_repaint_after(Duration::from_millis(UI_POLL_MS));
 
-        self.prev_view = self.view;
         let view = match self.view {
             View::Chat => "chat",
+            View::Workbench => "workbench",
+            View::Plans => "plans",
             View::History => "history",
             View::Results => "results",
             View::Settings => "settings",

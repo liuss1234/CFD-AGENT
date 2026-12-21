@@ -222,7 +222,7 @@ fn view_from_report(report: &crate::precheck::Report) -> EvidenceView {
 }
 
 /// 从案例目录读取最近一次预检结论；没有记录时只显示“尚未预检”。
-fn load_view(root: &std::path::Path) -> EvidenceView {
+pub(super) fn load_view(root: &std::path::Path) -> EvidenceView {
     let path = root.join(crate::store::DIR_AGENT).join("precheck/latest.json");
     let mut view = match std::fs::read(&path) {
         Ok(bytes) => match serde_json::from_slice::<crate::precheck::Report>(&bytes) {

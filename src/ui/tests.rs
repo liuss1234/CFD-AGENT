@@ -9,6 +9,8 @@ pub(super) fn fixture() -> (App, Receiver<AgentCmd>, Sender<AgentEv>) {
     let (ev_tx, ev_rx) = channel();
     let cfg = Config::default();
     let app = App {
+        board: Default::default(),
+        plans: Default::default(),
         draft: cfg.clone(),
         cfg,
         view: View::Chat,
@@ -183,9 +185,8 @@ fn frame_shapes(
                     app.results_ui(ui);
                     return;
                 }
-                app.title_bar(ui, ctx);
-                app.stage_bar(ui);
-                example = app.chat_panel(ui, ctx);
+                // 与生产窗口共用路由，包含中等宽度的侧边导航与桌面助手。
+                example = app.screen(ui, ctx);
             });
         app.stop_confirm_dialog(ctx);
         app.resolve_confirm_dialog(ctx);

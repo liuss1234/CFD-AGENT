@@ -461,3 +461,125 @@ fn check_card_rect(shape: &egui::Shape, width: f32, card: Color32, count: &mut u
         _ => {}
     }
 }
+
+/// 与主窗口走同一个 screen()；测试输入隔离，不派发消息或执行求解。
+/// 可通过 QFA_WORKBENCH_CASE 指定已有案例，图片仍经报告模块校验。
+#[test]
+fn workbench_layout_preserves_conversation_and_bounds() {
+    let dir = std::env::var_os("QFLUX_CARD_DIR").map(PathBuf::from);
+    if let Some(dir) = &dir {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let (mut app, cmd, _ev) = super::tests::fixture();
+    let ctx = super::tests::context();
+    let case = std::env::var_os("QFA_WORKBENCH_CASE").map(PathBuf::from);
+    let root = case
+        .clone()
+        .unwrap_or_else(|| std::env::temp_dir().join(crate::run_store::unique_id()));
+    app.cfg.workspace = case
+        .as_ref()
+        .and_then(|p| p.parent())
+        .unwrap_or(&root)
+        .display()
+        .to_string();
+    app.case_dir = Some(root.clone());
+    app.board.reader.root = Some(root.clone());
+    app.board.reader.data = Some(if case.is_some() {
+        assert!(root.is_dir());
+        let data = run_view::Snapshot::read(&root);
+        println!(
+            "工作台实案：MSH={}，原生图片={:?}，同末步={}，残差目标={:?}",
+            data.surface.is_some(),
+            data.pictures.iter().map(|p| p.file).collect::<Vec<_>>(),
+            data.monitors["iteration"],
+            data.residuals_met()
+        );
+        data
+    } else {
+        run_view::Snapshot::default()
+    });
+    app.input = "核对当前工程，不要重算。".into();
+    app.bubbles.push(Bubble::User {
+        text: "请核对本次仿真结果。".into(),
+        files: vec![],
+    });
+    app.attachments.push(PathBuf::from("notes.txt"));
+    app.cfg.llm.model = "deepseek-测试超长模型名称".repeat(5);
+    app.usage = (6_599_020, 115_700, 200, 0);
+    app.cfg.theme = Theme::Dark;
+    app.pal = Palette::DARK;
+    apply_style(&ctx, app.pal);
+    app.stage = "后处理".into();
+    app.logo = crate::media::logo_texture(&ctx);
+    let mut textures = HashMap::new();
+    for (name, w, h, scale, view) in [
+        ("wide", 1440., 900., 1., View::Chat),
+        ("speed", 1366., 768., 1., View::Chat),
+        ("checks", 1130., 720., 1., View::Chat),
+        ("split", 760., 660., 1., View::Workbench),
+        ("compact", 440., 600., 1.25, View::Chat),
+        ("overview", 440., 600., 1.5, View::Workbench),
+        ("plan", 440., 600., 1., View::Plans),
+        ("solver", 1280., 800., 1., View::Plans),
+        ("mini", 300., 58., 1., View::Chat),
+    ] {
+        app.view = view;
+        app.collapsed = name == "mini";
+        if name == "speed" {
+            app.board.chart = 1;
+        }
+        if name == "checks" {
+            app.board.chart = 3;
+            app.board.detail = 1;
+        }
+        if name == "plan" || name == "solver" {
+            app.new_plan(crate::solver_catalog::Solver::Foam);
+        }
+        for pass in 0..3 {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(w, h))),
+                ..Default::default()
+            };
+            raw.viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(scale);
+            let output = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default()
+                    .frame(
+                        egui::Frame::NONE
+                            .fill(app.pal.bg)
+                            .stroke(Stroke::new(1.0_f32, app.pal.stroke)),
+                    )
+                    .show(ctx, |ui| {
+                        assert!(app.screen(ui, ctx).is_none());
+                        if pass == 2 {
+                            assert!(
+                                ui.min_rect().right() <= w + 0.5,
+                                "{name}: {:?}",
+                                ui.min_rect()
+                            );
+                        }
+                    });
+            });
+            if let Some(path) = &dir {
+                update_textures(&mut textures, &output);
+                if pass == 2 {
+                    save_frame(
+                        &ctx,
+                        output,
+                        &textures,
+                        [(w * scale).round() as usize, (h * scale).round() as usize],
+                        app.pal.bg,
+                        &path.join(format!("board-{name}.png")),
+                    );
+                }
+            }
+        }
+        assert_eq!(app.input, "核对当前工程，不要重算。");
+        assert_eq!(app.attachments.len(), 1);
+        assert!(cmd.try_recv().is_err());
+        assert_eq!(app.case_dir.as_ref(), Some(&root));
+        assert_eq!(app.bubbles.len(), 1);
+    }
+}

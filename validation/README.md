@@ -2,6 +2,33 @@
 
 这些脚本用于区分 Agent 调度/解析缺陷、参数传递错误和外部 CFD 工具限制。Agent 不原生实现 CAD、网格或 CFD 算法。
 
+<a id="v0169-ui"></a>
+
+## v0.1.69 · 多求解器工作台
+
+**本次结果**：Rust 回归 497 项通过、0 失败、6 项跳过。Windows 开发版和发布版在 125% 缩放下均通过原生窗口测试，覆盖 1280 × 800、880 × 720、560 × 780、440 × 600 和收起条。只读复核历史圆管案例时，工作台读到了网格、第 89 步监测结果和速度、压力两张原生云图。残差数值达标与曲线图片有效性分开判断，空白曲线未展示。
+
+本轮验证的是桌面交互与证据读取，不是新一轮模型求解对比。工作台与悬浮窗复用 `App`、`AgentCmd` / `AgentEv`、输入草稿、队列和停止句柄。求解器目录不是执行器注册表。
+
+| 检查 | 通过条件 |
+| --- | --- |
+| 桌面适配 | 三栏工作台、助手隐藏、双栏、悬浮窗、最小窗与收起条往返后，案例和未发送文本不丢失；无重复语义控件 ID。 |
+| 方案与配置 | Fluent → STAR-CCM+ → OpenFOAM 后不保留错误的专属字段；OpenFOAM 只能选后台。保存独立 `executable: false` JSON，不触发求解，不混入旧结果。 |
+| 异步隔离 | 切换案例或重新读取时，前一代快照不得覆盖新案例。新任务开始不继续展示上一轮的工况验收。 |
+| 网格与图表 | 表面只读 MSH 连接关系。工作台和报告共用 TF-QFLUX 原生 PNG 的校验，不根据日志重绘曲线。空白、旧末场、缺少回执的图片不能通过。 |
+
+Windows 桌面复核（Rust 工具链、Python 3.10+，需图形桌面，Python 脚本仅用标准库）：
+
+```powershell
+cargo test --locked -- --test-threads=1
+cargo build --release --locked
+python validation/interaction/workbench_smoke.py target/release/qflux-agent.exe
+```
+
+[原生窗口测试](interaction/workbench_smoke.py)显式指定 `--test-harness --profile ui`，使用独立临时配置和本机模型/宿主桩。可加 `--out` 指定验证目录。该测试不连接商业软件、真实模型或许可证服务，不能代替厂商联调。
+
+可选：将 `QFA_WORKBENCH_CASE` 设为某个已有案例的绝对路径、`QFLUX_CARD_DIR` 设为单独的预览输出目录，运行 `cargo test --locked workbench_layout -- --nocapture --test-threads=1`。查看 MSH 读取状态、通过校验的原生图文件名、同步末步与残差结论。生成的是 **egui 界面布局预览**，不会作为报告图片。
+
 ## v0.1.68
 
 <a id="v0168-live"></a>

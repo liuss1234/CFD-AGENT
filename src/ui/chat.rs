@@ -1135,6 +1135,7 @@ impl App {
         self.last_event_at = None;
         self.stage = item.stage.clone();
         self.case_dir = Some(item.dir.clone());
+        self.case_changed();
         self.experience_dialog=None;
         self.restore_experience_prompts();
         let case_dir = item.dir.display().to_string();
@@ -1428,7 +1429,8 @@ impl App {
     fn editor_height(&self, ui: &Ui, ctx: &egui::Context) -> f32 {
         let max_h =
             (ctx.input(|i| i.screen_rect().height()) * 0.22).clamp(INPUT_MIN_H, INPUT_MAX_H);
-        let wrap_width = (ctx.input(|i| i.screen_rect().width()) - 72.0).max(200.0);
+        // 右侧助手与悬浮窗复用输入框，换行依据所在面板而非整块屏幕。
+        let wrap_width = (ui.available_width() - 60.0).max(200.0);
         let height = ui.fonts(|fonts| {
             fonts
                 .layout(

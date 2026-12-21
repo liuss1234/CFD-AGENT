@@ -41,6 +41,8 @@ impl App {
     pub(super) fn title_bar(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let pal = self.pal;
         let width = ui.available_width();
+        let mode = LayoutMode::for_width(ctx.screen_rect().width());
+        let wide = mode != LayoutMode::Floating;
         let mut set_view = None;
         let mut collapse = false;
         let mut pin = false;
@@ -66,7 +68,12 @@ impl App {
                 // 品牌名紧跟编译期版本号，形如 仿真助手-v0.1.26；间距置零避免中间出现空隙。
                 ui.scope(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.label(RichText::new("仿真助手").size(14.0).strong().color(pal.text));
+                    ui.label(
+                        RichText::new(if wide { "CFD Agent" } else { "仿真助手" })
+                            .size(14.0)
+                            .strong()
+                            .color(pal.text),
+                    );
                     version_rect = ui
                         .label(
                             RichText::new(format!("-v{}", env!("CARGO_PKG_VERSION")))
@@ -94,13 +101,8 @@ impl App {
                     )
                     .on_hover_text("最大化 / 还原窗口（也可双击标题栏）")
                     .clicked();
-                    collapse = chrome_button_ex(
-                        ui,
-                        "收起",
-                        pal,
-                        Some("h:widgets.window.collapse"),
-                    )
-                    .clicked();
+                    collapse = chrome_button_ex(ui, "收起", pal, Some("h:widgets.window.collapse"))
+                        .clicked();
                     pin = chrome_button_ex(
                         ui,
                         if self.cfg.always_on_top {
@@ -113,6 +115,55 @@ impl App {
                     )
                     .on_hover_text("切换窗口是否始终置顶")
                     .clicked();
+                    if wide {
+                        if chrome_button_ex(ui, "悬浮窗", pal, Some("h:widgets.window.float"))
+                            .clicked()
+                        {
+                            if maximized {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+                            }
+                            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
+                                WIN_W, WIN_H,
+                            )));
+                            if self.view == View::Workbench {
+                                set_view = Some(View::Chat);
+                            }
+                        }
+                        let button = if self.view == View::Chat {
+                            if mode == LayoutMode::Desktop {
+                                "隐藏助手"
+                            } else {
+                                "返回工作台"
+                            }
+                        } else {
+                            "仿真助手"
+                        };
+                        let id = if mode == LayoutMode::Split {
+                            "h:widgets.window.advisor"
+                        } else {
+                            "h:widgets.nav.chat"
+                        };
+                        if chrome_button_ex(ui, button, pal, Some(id)).clicked() {
+                            set_view = Some(if self.view == View::Chat {
+                                View::Workbench
+                            } else {
+                                View::Chat
+                            });
+                        }
+                        if self.busy && !self.stopping && ui.small_button("停止").clicked() {
+                            self.stop();
+                        }
+                        ui.colored_label(
+                            if self.busy { pal.accent } else { pal.muted },
+                            if self.stopping {
+                                "停止中"
+                            } else if self.busy {
+                                "任务执行中"
+                            } else {
+                                "就绪"
+                            },
+                        );
+                    }
                 });
             })
             .response
@@ -120,7 +171,10 @@ impl App {
         // 仅标题左半区可拖动，正文选字或编辑输入时不会误拖窗口。
         let drag_rect = egui::Rect::from_min_max(
             header.min,
-            egui::pos2(header.left() + (width - 220.0).max(100.0), header.bottom()),
+            egui::pos2(
+                header.left() + (width - if wide { 490.0 } else { 245.0 }).max(100.0),
+                header.bottom(),
+            ),
         );
         let resp = ui.interact(
             drag_rect,
@@ -156,62 +210,58 @@ impl App {
         if collapse {
             self.set_collapsed(ctx, true);
         }
-        ui.horizontal(|ui| {
-            ui.add_space(12.0);
-            // 窄窗口（< 约 420px 内容宽）自动退回纯文字，避免页签加图标后越界。
-            let with_icon = ui.available_width() >= 400.0;
-            for (view, label, icon) in [
-                (View::Chat, "对话", NavIcon::Chat),
-                (View::History, "历史案例", NavIcon::History),
-                (View::Results, "结果文件", NavIcon::Results),
-                (View::Settings, "设置", NavIcon::Settings),
-            ] {
-                if nav_seg(ui, label, icon, self.view == view, with_icon, pal) {
-                    set_view = Some(view);
+        if !wide {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                ui.add_space(if width < 400.0 { 4.0 } else { 12.0 });
+                let with_icon = width >= 510.0;
+                for (view, label, icon) in [
+                    (View::Chat, "对话", NavIcon::Chat),
+                    (View::Workbench, "进度", NavIcon::Progress),
+                    (View::History, "历史案例", NavIcon::History),
+                    (View::Results, "结果文件", NavIcon::Results),
+                    (View::Plans, "方案", NavIcon::Plans),
+                    (View::Settings, "设置", NavIcon::Settings),
+                ] {
+                    if nav_seg(ui, label, icon, self.view == view, with_icon, pal) {
+                        set_view = Some(view);
+                    }
                 }
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_space(12.0);
-                // RTL 布局下 Label 默认按 RIGHT 锚点绘制会从右边界向右延伸，
-                // 强制左锚点后文字才落在分配到的矩形内。
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(if self.busy {
-                            "任务执行中"
-                        } else {
-                            "就绪"
-                        })
-                        .size(11.0)
-                        .color(if self.busy { pal.accent } else { pal.muted }),
-                    )
-                    .halign(Align::LEFT)
-                    .truncate(),
-                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_space(6.0);
+                    if chrome_button_ex(ui, "工作台", pal, Some("h:widgets.window.workbench"))
+                        .on_hover_text("展开多求解器工作台")
+                        .clicked()
+                    {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+                        if self.view == View::Workbench {
+                            set_view = Some(View::Chat);
+                        }
+                    }
+                    if width >= 400.0 && self.busy {
+                        ui.colored_label(
+                            pal.accent,
+                            if self.stopping {
+                                "停止中"
+                            } else {
+                                "执行中"
+                            },
+                        );
+                    }
+                });
             });
-        });
-        ui.add_space(4.0);
+            ui.add_space(4.0);
+        }
         if let Some(target) = set_view {
-            if target != self.view {
-                // 设置草稿在页签间保留；取消和保存才重置，避免误点导航丢失配置。
-                if target == View::History {
-                    self.refresh_history();
-                    self.history_open = None;
-                    self.history_msgs.clear();
-                }
-                if target == View::Chat {
-                    self.focus_input = true;
-                }
-                if target == View::Results {
-                    self.refresh_results();
-                }
-                self.view = target;
-            }
+            self.navigate(target);
         }
     }
 
     pub(super) fn collapsed_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let pal = self.pal;
-        let rect = ui.max_rect();
+        let mut rect = ui.max_rect();
+        // 保留右侧点击区；停止、展开和关闭不参与窗口拖动。
+        rect.max.x -= if self.busy { 142.0 } else { 92.0 };
         let resp = ui.interact(rect, ui.id().with("collapsed-drag"), egui::Sense::drag());
         if resp.drag_started() {
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -241,18 +291,20 @@ impl App {
             ui.label(RichText::new(label).size(11.0).color(color));
             ui.add_space(6.0);
             // 右侧按钮固定占位，阶段文本吃剩余宽度并截断，避免折叠窗口内溢出。
-            const CHROME_RESERVED_W: f32 = 92.0;
-            let stage_w = (ui.available_width() - CHROME_RESERVED_W).max(24.0);
+            let chrome = if self.busy { 142.0 } else { 92.0 };
+            let stage_w = (ui.available_width() - chrome).max(0.0);
             ui.add_sized(
                 [stage_w, 20.0],
-                egui::Label::new(RichText::new(&self.stage).size(12.0).color(pal.text))
-                    .truncate(),
+                egui::Label::new(RichText::new(&self.stage).size(12.0).color(pal.text)).truncate(),
             )
             .on_hover_text(&self.stage);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(8.0);
                 if chrome_button_ex(ui, "×", pal, Some("h:widgets.window.close")).clicked() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                if self.busy && !self.stopping && ui.small_button("停止").clicked() {
+                    self.stop();
                 }
                 if chrome_button(ui, "展开", pal).clicked() {
                     self.set_collapsed(ctx, false);

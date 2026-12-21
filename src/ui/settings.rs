@@ -159,6 +159,12 @@ impl App {
                     });
                 });
 
+                card_group(ui, card_width, pal, "多求解器", c_geo, GroupIcon::Extend, |ui| {
+                    egui::CollapsingHeader::new("安装位置与接入状态")
+                        .id_salt("solver-profiles")
+                        .show(ui, |ui| plans::profiles(ui, &mut self.draft, pal));
+                });
+
                 card_group(ui, card_width, pal, "AI 引擎", c_ai, GroupIcon::Engine, |ui| {
                     ui.horizontal(|ui| {
                             let provider_openai = ui.radio_value(

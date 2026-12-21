@@ -1,6 +1,6 @@
 # qflux-agent 模块依赖与调用关系清单
 
-> 版本基准：v0.1.68（HEAD 实测，`wc -l` 过滤空行）　｜　统计口径：`src/**/*.rs`，行数为非空行
+> 版本基准：v0.1.69（按源码过滤空行）　｜　统计口径：`src/**/*.rs`，行数为非空行
 > 生成方式：扫描全部 `mod` 声明与 `use crate::` 依赖，并抽取关键函数调用点核对
 
 ---
@@ -9,11 +9,11 @@
 
 | 指标 | 数值 |
 |---|---|
-| Rust 源文件 | 110 个（含测试文件） |
-| 非空代码行 | 50,979 |
-| 顶层模块 | 42 个（main.rs 声明） |
+| Rust 源文件 | 116 个（含测试文件） |
+| 非空代码行 | 53,724 |
+| 顶层模块 | 43 个（main.rs 声明） |
 | 对外工具 | 27 个（`tools::defs()`；`qflux_job` 7 个、`qflux_execute` 11 个固定动作） |
-| 界面视图 | 4 个（Chat / History / Results / Settings） |
+| 界面视图 | 6 个（Chat / Workbench / Plans / History / Results / Settings） |
 | 工作流阶段 | 4 个（几何 → 网格 → 求解 → 后处理） |
 
 技术栈：Rust + eframe/egui 0.31（Glow 渲染）+ serde + anyhow + std::process。主界面与 Agent 通过线程、通道通信；模型网络传输使用 Tokio。
@@ -33,7 +33,7 @@
 ┌─────────────────┐   ┌─────────────────────────────────────┐
 │ 界面层 ui/       │   │ 智能体层 agent.rs                    │
 │ App 状态与渲染   │◄─►│ 独立线程，AgentCmd / AgentEv 双向通道 │
-│ 4 视图 + 控件库  │   │ turn 主循环 / 工具调度 / 宿主闸门     │
+│ 6 视图 + 控件库  │   │ turn 主循环 / 工具调度 / 宿主闸门     │
 └────────┬────────┘   └───────┬─────────────┬───────────────┘
          │                    │             │
          │              ┌─────▼─────┐  ┌────▼──────┐
@@ -57,7 +57,7 @@
 
 关键结构性事实：
 
-1. **harness 零耦合**：三个 harness 文件不含任何 `use crate::`，只由 `main.rs` 与 `ui.rs` 主动调用，可整体剥离而不影响主程序。
+1. **harness 零耦合**：三个 harness 文件不含任何 `use crate::`，由入口和界面层主动调用，正常模式不启动测试服务。
 2. **`mcp__*` 直通**：宿主工具在 `agent.rs` 内被拦截，不经过 `tools` 层，因此不受 `workflow_config` 阶段校验约束。
 3. **循环存在**：`tools` ↔ `workflow_config` 互相引用（Rust 同 crate 内合法），修改任一方的公开接口需同时检查另一方。
 
@@ -69,8 +69,8 @@
 
 | 文件 | 非空行 | 职责 |
 |---|---:|---|
-| `main.rs` | 276 | 参数解析（`--fake-mcp` / `--preview-job` / `--check-config` / `--test-harness` 等）、自动探测接线、窗口构建 |
-| `config.rs` | 989 | `Config` 及子结构、加载/保存/恢复、模型列表缓存、漂移告警 |
+| `main.rs` | 279 | 参数解析（`--fake-mcp` / `--preview-job` / `--check-config` / `--test-harness` / `--workbench` 等）、自动探测接线、窗口构建 |
+| `config.rs` | 993 | `Config` 及子结构、加载/保存/恢复、模型列表缓存、漂移告警 |
 | `credentials.rs` | 152 | Windows 凭据管理器封装（API Key 加密存储） |
 | `builtin_skill.rs` | 5 | 内嵌技能清单的编译期引用 |
 
@@ -83,7 +83,7 @@
 | `agent/host.rs` | 1,043 | QFLUX 宿主预检、窗口绑定、重连、进程存活探测 |
 | `agent/context.rs` | 437 | 消息组装：附件导入、PDF 预览、上下文摘要、模型成功日志折叠 |
 | `agent/tools_ui.rs` | 275 | 工具卡片摘要与默认目的（含 `read_pdf`） |
-| `agent/gui_job.rs` | 461 | 实时 GUI 单次执行任务与宿主会话 |
+| `agent/gui_job.rs` | 467 | 实时 GUI 单次执行任务与宿主会话 |
 | `agent/recovery.rs` | 71 | 宿主恢复状态机 |
 | `llm/mod.rs` | 162 | `Msg` / `ToolCall` 定义，按 `Provider` 分发 |
 | `llm/openai.rs` | 441 | OpenAI 兼容协议（SSE 流式、工具调用、用量归一化） |
@@ -95,18 +95,18 @@
 
 | 文件 | 非空行 | 职责 |
 |---|---:|---|
-| `handoff.rs` | 340 | 生成单步建议；GEO、MSH、CGNS 与复验路径、动作回执分派 |
+| `handoff.rs` | 350 | 生成单步建议；GEO、MSH、CGNS 与复验路径、动作回执分派 |
 | `handoff/project.rs` | 295 | 工程与清单绑定、草稿参数、已有任务和首次求解判定 |
 | `handoff/tests.rs` | 348 | 验收失效、工况、窗口、提交与恢复回归 |
 | `tools/mod.rs` | 546 | 工具注册表 `defs()`、`execute` / `execute_configured` 入口、`dispatch` 路由、结果持久化包装 |
 | `tools/commands.rs` | 580 | `run_command`、程序白名单、超时、策略拒绝判定 |
-| `tools/files.rs` | 618 | `write_file` / `write_files` / `read_file` / `list_files` |
+| `tools/files.rs` | 636 | `write_file` / `write_files` / `read_file` / `list_files` |
 | `tools/geometry.rs` | 153 | `run_geometry`（FreeCAD 驱动） |
 | `tools/mesh.rs` | 159 | `run_mesh`（Gmsh 驱动、HEX8 交接提示） |
-| `tools/solver.rs` | 717 | `qflux_validate` / `qflux_run` / `qflux_verify` |
+| `tools/solver.rs` | 723 | `qflux_validate` / `qflux_run` / `qflux_verify` |
 | `tools/solver/project.rs` | 284 | 验收绑定与新建工程动作；内嵌 `tools/solver/gui_project.py` |
 | `tools/solver/recipe.rs` | 262 | GUI 固定动作参数、工程和末场绑定；内嵌 `tools/solver/gui_actions.py`（Python 不计入 Rust 行数） |
-| `tools/solver/monitors.rs` | 137 | 绑定当前单区、监测定义和末步，汇总质量流量、静压与残差 |
+| `tools/solver/monitors.rs` | 222 | 绑定当前单区、监测定义和末步，汇总质量流量、静压与残差 |
 | `tools/solver/validation.rs` | 691 | 求解前置与收敛判据 |
 | `tools/knowledge.rs` | 73 | `search_kb` / `read_kb`（PDF 走抽取文本） |
 | `tools/common.rs` + `common/paths.rs` | 331 + 184 | `ToolCtx`、案例根目录与越界校验 |
@@ -116,7 +116,7 @@
 | `progress.rs` | 245 | 依据命令/工具特征推断阶段 |
 | `run_store.rs` | 131 | run 目录、唯一 ID、当前 run 检索 |
 | `sweep.rs` | 588 | v0.1.60 B1 参数扫描：白名单映射、2–5 工况、失败隔离、逐 run 落盘、续跑、not_started、每 run 复现卡 |
-| `compare.rs` | 474 | v0.1.60 B2 多方案对比：对比表、残差曲线、baseline delta、input_sha/设置/结果差异、离线 HTML/CSV |
+| `compare.rs` | 411 | v0.1.60 B2 多方案对比：对比表、残差曲线、baseline delta、input_sha/设置/结果差异、离线 HTML/CSV |
 | `templates.rs` | 486 | v0.1.60 B3 模板库：5 类内置模板、控制目录固定版本、企业导入导出、预检 R9 偏差 |
 | `textdecode.rs` | 160 | S2-01/12/13：UTF-16/GBK/UTF-8 解码与轮转安全的日志尾部读取 |
 | `solver_job.rs` | 1,794 | 离线 QSolver 任务：提交、状态派生、监控、校验、中止 `stop`、异常处置 `inspect` / `resolve_failed` |
@@ -150,8 +150,9 @@
 | `diagnosis.rs` | 900 | 失败诊断：模式库 + 残差趋势、top-3 候选与重跑额度 |
 | `diagnosis/tests.rs` | 329 | 诊断 top-3 命中率与重跑额度回归 |
 | `repro.rs` | 475 | 复现卡：确定性字段哈希、输入/环境/阶段快照 |
-| `report.rs` | 361 | 证据报告：自包含离线 HTML、残差 SVG、预检/诊断章节 |
-| `report/tests.rs` | 124 | 20 案例生成与数值一致性、离线自包含回归 |
+| `report.rs` | 401 | 证据报告：自包含离线 HTML、原生窗口 PNG、预检/诊断章节 |
+| `report/native.rs` | 329 | 核对窗口回执、工程/末场哈希和 PNG 结构与内容；界面和报告共用 |
+| `report/tests.rs` | 262 | 20 案例生成与数值一致性、离线自包含回归 |
 | `bench.rs` | 776 | Bench v0：12 个 mock/契约任务、JSON + HTML 报告与版本对比 |
 | `ui/evidence.rs` | 262 | 结果页「预检与证据」卡片与证据跳转（语义 ID `h:chat.evidence.*`） |
 
@@ -169,18 +170,23 @@
 
 | 文件 | 非空行 | 职责 |
 |---|---:|---|
-| `ui.rs` | 1,358 | `App` 状态字段（约 100 个）、`update` 主循环、`pump` 事件泵、`dispatch_text`、`raw_input_hook` |
-| `ui/chat.rs` | 2,180 | 对话页：气泡、工具卡片、工作流进度、输入区、结果页与任务面板入口 |
+| `ui.rs` | 1,331 | `App` 状态字段（约 100 个）、`update` 主循环、`pump` 事件泵、`dispatch_text`、`raw_input_hook` |
+| `solver_catalog.rs` | 303 | 求解器元数据、目标参数验证、来源绑定与独立草稿持久化，不负责执行 |
+| `ui/workbench.rs` | 871 | 自适应导航、工作台、助手、工况与验收展示 |
+| `ui/run_view.rs` | 171 | 后台读取当前案例快照，切换及刷新时丢弃过期回执 |
+| `ui/mesh_view.rs` | 164 | 按实际 MSH 表面单元绘制网格线框，不读取求解场 |
+| `ui/plans.rs` | 462 | 求解器选择、设置与独立草稿编辑器 |
+| `ui/chat.rs` | 2,182 | 对话页：气泡、工具卡片、工作流进度、输入区、结果页与任务面板入口 |
 | `ui/jobs.rs` | 621 | 结果页「求解任务」面板：只读列表、自动刷新、中止与异常处置弹窗 |
 | `ui/admin_shell.rs` | 232 | Windows 用户手动确认的独立管理员终端，测试桩禁止发起系统授权 |
-| `ui/settings.rs` | 1,376 | 设置页：基础 / 工作流 / 扩展（技能·MCP·知识库）/ 关于 |
-| `ui/shell.rs` | 453 | 无边框标题栏、导航页签、折叠栏、窗口按钮 |
-| `ui/widgets.rs` | 892 | 通用控件：按钮、卡片、输入框、配色 |
+| `ui/settings.rs` | 1,381 | 设置页：基础 / 工作流 / 扩展（技能·MCP·知识库）/ 关于 |
+| `ui/shell.rs` | 505 | 无边框标题栏、导航页签、折叠栏、窗口按钮 |
+| `ui/widgets.rs` | 909 | 通用控件：按钮、卡片、输入框、配色 |
 | `ui/theme.rs` | 210 | 亮/暗配色令牌 |
-| `ui/history.rs` | 217 | 历史案例页 |
+| `ui/history.rs` | 216 | 历史案例页 |
 | `ui/experience_ui.rs` | 236 | 经验整理弹窗 |
 | `ui/queue.rs` | 267 | 待发送消息队列 |
-| `ui/snapshot.rs` | 455 | 状态树快照（测试桩数据源） |
+| `ui/snapshot.rs` | 576 | egui 布局回归及可选的工作台快照（测试构建） |
 | `ui/picker.rs` | 80 | 文件选择器封装 |
 
 ### 3.8 测试桩
@@ -423,7 +429,7 @@ MCP 工具 → harness
 | `StageConfig` | `workflow_config.rs` | 工具白名单、输出 glob、前置条件 |
 | `McpRegistry` | `mcp.rs` | 已连接 MCP 服务与工具表 |
 | `App` | `ui.rs` | 界面全部状态（约 120 字段，含任务面板） |
-| `View` / `ExtTab` | `ui.rs` | 4 视图 / 扩展页 3 页签 |
+| `View` / `ExtTab` | `ui.rs` | 6 视图 / 扩展页 3 页签 |
 | `Node` / `FrameBuf` | `harness/mod.rs` | 语义 ID 节点与帧缓冲 |
 
 ---
