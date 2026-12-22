@@ -21,6 +21,7 @@ pub(super) fn summarize_call(call: &llm::ToolCall) -> String {
             Some("open_project") => "打开并核对当前工程",
             Some("set_boundary") => "设置边界并回读",
             Some("start_solver") => "在当前窗口提交首次求解",
+            Some("cancel_solver") => "请求取消已绑定的原生任务（需复查状态）",
             Some("solver_status") => "查询求解状态",
             Some("export_slice") => "从原生窗口导出切片与残差曲线",
             _ => "在绑定的 QFLUX GUI 中执行；无后台回退",

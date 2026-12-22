@@ -7,6 +7,8 @@ mod context;
 mod host;
 pub(crate) use host::pid_alive;
 mod gui_job;
+#[cfg(all(test, windows))]
+mod pipe_live;
 mod recovery;
 mod tools_ui;
 mod turn;

@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "workers": [
+    {
+      "id": "local",
+      "offers": ["FreeCAD/geometry.step", "Gmsh/mesh.hex8", "CFD-Agent/convert.hex8_cgns", "TF-QFLUX/solve.gui", "TF-QFLUX/post.native"]
+    }
+  ],
+  "steps": [
+    {"id": "cad", "uses": "FreeCAD/geometry.step", "worker": "local", "inputs": []},
+    {"id": "grid", "uses": "Gmsh/mesh.hex8", "worker": "local", "inputs": ["cad"]},
+    {"id": "cgns", "uses": "CFD-Agent/convert.hex8_cgns", "worker": "local", "inputs": ["grid"]},
+    {"id": "solve", "uses": "TF-QFLUX/solve.gui", "worker": "local", "inputs": ["cgns"]},
+    {"id": "figures", "uses": "TF-QFLUX/post.native", "worker": "local", "inputs": ["solve"]}
+  ]
+}

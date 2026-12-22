@@ -1,0 +1,98 @@
+{
+  "schema": 1,
+  "providers": [
+    {
+      "id": "FreeCAD",
+      "actions": [
+        {
+          "id": "geometry.step",
+          "inputs": [],
+          "output": "file:geometry.step.v1"
+        }
+      ]
+    },
+    {
+      "id": "Gmsh",
+      "actions": [
+        {
+          "id": "mesh.hex8",
+          "inputs": ["file:geometry.step.v1"],
+          "output": "file:mesh.msh.single_hex8.v1"
+        }
+      ]
+    },
+    {
+      "id": "CFD-Agent",
+      "actions": [
+        {
+          "id": "convert.hex8_cgns",
+          "inputs": ["file:mesh.msh.single_hex8.v1"],
+          "output": "file:mesh.cgns.single_hex8_m.v1"
+        }
+      ]
+    },
+    {
+      "id": "TF-QFLUX",
+      "solver_form": {
+        "key": "Qflux",
+        "bridge": "MCP · qfxPyApi · QSolver",
+        "format": "QFX + DAT",
+        "modes": ["window", "batch"],
+        "field": "宿主策略",
+        "options": ["独立工程副本", "复用已核验的窗口"],
+        "note": "继续使用现有 QFLUX 助手。原生窗口操作前仍需核验宿主、工程归属和空闲状态。"
+      },
+      "actions": [
+        {
+          "id": "solve.gui",
+          "inputs": ["file:mesh.cgns.single_hex8_m.v1"],
+          "output": "session:qflux.verified.v1"
+        },
+        {
+          "id": "post.native",
+          "inputs": ["session:qflux.verified.v1"],
+          "output": "file:qflux.native_images.v1"
+        }
+      ]
+    },
+    {
+      "id": "Fluent",
+      "solver_form": {
+        "key": "Fluent",
+        "bridge": "PyFluent · gRPC",
+        "format": "CAS + DAT",
+        "modes": ["window", "batch"],
+        "field": "会话类型",
+        "options": ["独立会话", "连接已有会话"],
+        "note": "需重新映射区域、材料与边界。QFX 不是 Fluent 工程，保存草稿不会转换文件。"
+      },
+      "actions": []
+    },
+    {
+      "id": "STAR-CCM+",
+      "solver_form": {
+        "key": "Star",
+        "bridge": "Simulation Operations · Java",
+        "format": "SIM",
+        "modes": ["window", "batch"],
+        "field": "工程来源",
+        "options": ["模板副本", "已有 SIM 副本"],
+        "note": "需核对模板、连续体、区域和接口映射，并验证原生场景与图表导出。"
+      },
+      "actions": []
+    },
+    {
+      "id": "OpenFOAM",
+      "solver_form": {
+        "key": "Foam",
+        "bridge": "字典文件 · function objects",
+        "format": "Case 目录",
+        "modes": ["batch"],
+        "field": "发行版",
+        "options": ["待确认", "Foundation", "OpenCFD"],
+        "note": "需确认发行版、场量维度和压力基准。外部可视化不能代替要求的原生窗口出图。"
+      },
+      "actions": []
+    }
+  ]
+}

@@ -111,6 +111,23 @@ class ActionsTest(unittest.TestCase):
         self.assertIs(cameras[-1], original)
         self.assertFalse((self.folder / "pressure.png").exists())
 
+    def test_cancel_requires_same_live_task_and_project(self):
+        """取消必须得到厂商回执；同窗口切换任务号、工程或已结束时不能发出。"""
+        calls = []
+        self.cmd.cancelSolverRun = lambda task: calls.append(task) or True
+        args = dict(self.args, action="cancel_solver", task_id=1)
+        with self.assertRaises(RuntimeError):
+            self.actions._qfa_action(args)
+        self.status.State = 2
+        with self.assertRaises(RuntimeError):
+            self.actions._qfa_action(dict(args, task_id=2))
+        with self.assertRaises(RuntimeError):
+            self.actions._qfa_action(dict(args, qfx=str(self.folder / "other.qfx")))
+        self.assertEqual(calls, [])
+        receipt = self.actions._qfa_action(args)
+        self.assertEqual(calls, [1])
+        self.assertEqual(receipt, {"task": 1, "cancel_requested": True, "next": "solver_status"})
+
     def test_previous_success_is_not_a_new_result(self):
         status = self.actions._qfa_status()
         self.assertIsNone(status["step"])

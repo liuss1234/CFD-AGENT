@@ -198,6 +198,24 @@ pub(super) fn execute(
     send: impl FnOnce(&str) -> Result<(String, Vec<PathBuf>)>,
 ) -> Result<(String, Vec<PathBuf>)> {
     let args: Value = serde_json::from_str(raw)?;
+    let root = directory.parent().and_then(Path::parent).context("GUI 作业没有案例目录")?;
+    if cancel.load(Ordering::SeqCst) {
+        bail!("等待已取消，未向宿主发送操作");
+    }
+    crate::pipeline::qflux::dispatch(root, host, &args, || {
+        execute_once(directory, &args, host, timeout, cancel, &mut log, send)
+    })
+}
+
+fn execute_once(
+    directory: &Path,
+    args: &Value,
+    host: &str,
+    timeout: u64,
+    cancel: &AtomicBool,
+    mut log: impl FnMut(String),
+    send: impl FnOnce(&str) -> Result<(String, Vec<PathBuf>)>,
+) -> Result<(String, Vec<PathBuf>)> {
     let code = args["code"].as_str().context("缺少 GUI 代码")?;
     let key = args["operation_id"].as_str();
     let job = Job::prepare_action(directory, code, host, key, args["action"].as_str())?;
@@ -309,6 +327,10 @@ mod tests {
         }
         let raw = json!({"operation_id":"wait","code":"pass"}).to_string();
         let cancel = AtomicBool::new(true);
+        assert!(execute(&dir, &raw, "gui", 0, &cancel, |_| {}, |_| panic!("pre-cancelled")).is_err());
+        assert!(!dir.exists());
+        // 先真正发出请求，再取消等待，验证恢复时不会重发未决操作。
+        cancel.store(false, Ordering::SeqCst);
         assert!(execute(
             &dir,
             &raw,
@@ -316,9 +338,9 @@ mod tests {
             0,
             &cancel,
             |_| {},
-            |_| Ok(Default::default())
-        )
-        .is_err());
+            |_| { cancel.store(true, Ordering::SeqCst); Ok(Default::default()) }
+        ).is_err());
+        cancel.store(false, Ordering::SeqCst);
         assert!(execute(
             &dir,
             &raw,

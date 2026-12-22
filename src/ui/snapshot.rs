@@ -533,7 +533,7 @@ fn workbench_layout_preserves_conversation_and_bounds() {
             app.board.detail = 1;
         }
         if name == "plan" || name == "solver" {
-            app.new_plan(crate::solver_catalog::Solver::Foam);
+            app.new_plan(crate::solver_catalog::Solver::lookup("OpenFOAM").unwrap());
         }
         for pass in 0..3 {
             let mut raw = egui::RawInput {

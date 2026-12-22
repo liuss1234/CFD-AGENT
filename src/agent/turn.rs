@@ -17,6 +17,24 @@ impl Agent {
             .map(|error| format!("求解前预检未通过，已阻止启动 GUI 求解：{error:#}"))
     }
 
+    /// 实际对话和真机回归共用的编译、预检与工程保护入口。
+    pub(super) fn prepare_gui(&mut self, raw:&str, emit:&mut dyn FnMut(ToolEv)) -> anyhow::Result<String> {
+        let ctx = ToolCtx { cfg:&mut self.cfg, wf:&mut self.wf, cancel:&self.cancel, emit };
+        let mut code = tools::qflux_script_source(raw,&ctx)?;
+        if let Some(reason) = self.precheck_solve_gate(&code) {
+            anyhow::bail!("{reason}");
+        }
+        if self.cfg.qflux.live_gui && native_gui_start(&code) {
+            code = checked_gui_start(Path::new(&self.wf.case_dir), &code)
+                .map_err(|e|anyhow::anyhow!("GUI 求解准入未通过：{e:#}"))?;
+        } else if let Some(reason) = self.gui_solve_gate(&code) {
+            anyhow::bail!("{reason}");
+        }
+        let args:serde_json::Value=serde_json::from_str(raw)?;
+        Ok(serde_json::json!({"code":code, "operation_id":args["operation_id"], "action":args["action"],
+            "task_id":args["task_id"]}).to_string())
+    }
+
     /// 单轮对话：反复「模型 → 工具 → 模型」直到模型给出最终文本
     pub(super) fn turn(
         &mut self,
@@ -426,51 +444,12 @@ impl Agent {
                             &call.name
                         };
                         let mcp_args = if native_live {
-                            let source = {
-                                let ctx = ToolCtx {
-                                    cfg: &mut self.cfg,
-                                    wf: &mut self.wf,
-                                    cancel: &self.cancel,
-                                    emit: &mut emit,
-                                };
-                                tools::qflux_script_source(&call.arguments, &ctx)
-                            };
-                            match source {
-                                Ok(code) => {
-                                    // 求解准入门禁：识别求解启动特征，前置证据不足时直接拒绝，
-                                    // 避免异步启动后长时间空跑且产物无法验收。
-                                    if let Some(reason) = self.precheck_solve_gate(&code) {
-                                        return tools::ToolOut {
-                                            ok: false,
-                                            content: reason,
-                                        };
-                                    }
-                                    let code = if self.cfg.qflux.live_gui && native_gui_start(&code) {
-                                        match checked_gui_start(Path::new(&self.wf.case_dir), &code) {
-                                            Ok(checked) => checked,
-                                            Err(e) => return tools::ToolOut {
-                                                ok: false,
-                                                content: format!("GUI 求解准入未通过：{e:#}"),
-                                            },
-                                        }
-                                    } else {
-                                        if let Some(reason) = self.gui_solve_gate(&code) {
-                                            return tools::ToolOut {
-                                                ok: false,
-                                                content: reason,
-                                            };
-                                        }
-                                        code
-                                    };
-                                    let args: serde_json::Value = serde_json::from_str(&call.arguments).unwrap_or_default();
-                                    serde_json::json!({"code":code, "operation_id":args["operation_id"], "action":args["action"]}).to_string()
-                                }
-                                Err(error) => {
-                                    return tools::ToolOut {
-                                        ok: false,
-                                        content: format!("实时脚本未执行：{error:#}"),
-                                    }
-                                }
+                            match self.prepare_gui(&call.arguments, &mut emit) {
+                                Ok(request) => request,
+                                Err(error) => return tools::ToolOut {
+                                    ok: false,
+                                    content: format!("实时脚本未执行：{error:#}"),
+                                },
                             }
                         } else {
                             exec_args.clone()

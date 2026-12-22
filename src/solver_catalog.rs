@@ -10,23 +10,11 @@ pub const MAX_STEPS: u32 = 10_000_000;
 const MAX_FILE: u64 = 64 * 1024;
 const SCHEMA: u32 = 1;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Solver {
-    #[serde(rename = "TF-QFLUX")]
-    Qflux,
-    Fluent,
-    #[serde(rename = "STAR-CCM+")]
-    Star,
-    #[serde(rename = "OpenFOAM")]
-    Foam,
-}
+pub(crate) use crate::pipeline::Mode;
+use crate::pipeline::SolverForm;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Mode {
-    Window,
-    Batch,
-}
+// 这是旧版草稿和现有执行器的兼容标识，不是新软件的枚举表。
+const QFLUX: &str = "TF-QFLUX";
 
 impl Mode {
     pub fn label(self) -> &'static str {
@@ -37,75 +25,55 @@ impl Mode {
     }
 }
 
-/// 声明式表单：所有求解器共用资源项；模式、专属选项和限制由目录提供。
-pub struct Descriptor {
-    pub solver: Solver,
-    pub name: &'static str,
-    pub bridge: &'static str,
-    pub format: &'static str,
-    pub modes: &'static [Mode],
-    pub field: &'static str,
-    pub options: &'static [&'static str],
-    pub note: &'static str,
+/// 仅持有经过验证的内置表单。落盘仍为原来的字符串，不能从草稿注入动作或命令。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Solver {
+    id: &'static str,
+    form: &'static SolverForm,
 }
 
-const BOTH: &[Mode] = &[Mode::Window, Mode::Batch];
-pub const CATALOG: &[Descriptor] = &[
-    Descriptor {
-        solver: Solver::Qflux,
-        name: "TF-QFLUX",
-        bridge: "MCP · qfxPyApi · QSolver",
-        format: "QFX + DAT",
-        modes: BOTH,
-        field: "宿主策略",
-        options: &["独立工程副本", "复用已核验的窗口"],
-        note: "继续使用现有 QFLUX 助手。原生窗口操作前仍需核验宿主、工程归属和空闲状态。",
-    },
-    Descriptor {
-        solver: Solver::Fluent,
-        name: "Fluent",
-        bridge: "PyFluent · gRPC",
-        format: "CAS + DAT",
-        modes: BOTH,
-        field: "会话类型",
-        options: &["独立会话", "连接已有会话"],
-        note: "需重新映射区域、材料与边界。QFX 不是 Fluent 工程，保存草稿不会转换文件。",
-    },
-    Descriptor {
-        solver: Solver::Star,
-        name: "STAR-CCM+",
-        bridge: "Simulation Operations · Java",
-        format: "SIM",
-        modes: BOTH,
-        field: "工程来源",
-        options: &["模板副本", "已有 SIM 副本"],
-        note: "需核对模板、连续体、区域和接口映射，并验证原生场景与图表导出。",
-    },
-    Descriptor {
-        solver: Solver::Foam,
-        name: "OpenFOAM",
-        bridge: "字典文件 · function objects",
-        format: "Case 目录",
-        modes: &[Mode::Batch],
-        field: "发行版",
-        options: &["待确认", "Foundation", "OpenCFD"],
-        note: "需确认发行版、场量维度和压力基准。外部可视化不能代替要求的原生窗口出图。",
-    },
-];
+pub fn catalog() -> impl Iterator<Item = Solver> {
+    crate::pipeline::solver_forms().map(|(id, form)| Solver { id, form })
+}
 
 impl Solver {
-    pub fn descriptor(self) -> &'static Descriptor {
-        CATALOG
-            .iter()
-            .find(|item| item.solver == self)
-            .expect("求解器目录完整")
+    pub fn lookup(id: &str) -> Option<Self> {
+        catalog().find(|s| s.id == id)
+    }
+
+    pub fn name(self) -> &'static str {
+        self.id
+    }
+
+    pub fn descriptor(self) -> &'static SolverForm {
+        self.form
+    }
+
+    /// 声明表单不代表可运行。只有原有 TF-QFLUX 可进入旧助手的核对流程。
+    pub fn is_qflux(self) -> bool {
+        self.id == QFLUX
     }
 
     pub fn status(self) -> &'static str {
-        match self {
-            Self::Qflux => "现有后端",
-            _ => "待接入",
+        if self.is_qflux() {
+            "现有后端"
+        } else {
+            "待接入"
         }
+    }
+}
+
+// 引用指向内置目录而非 JSON 缓冲区，反序列化时只用输入标识查表。
+impl<'de> Deserialize<'de> for Solver {
+    fn deserialize<D: serde::Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
+        let id = String::deserialize(reader)?;
+        Self::lookup(&id).ok_or_else(|| serde::de::Error::custom(format!("未知求解器：{id}")))
+    }
+}
+
+impl Serialize for Solver {
+    fn serialize<S: serde::Serializer>(&self, writer: S) -> Result<S::Ok, S::Error> {
+        writer.serialize_str(self.id)
     }
 }
 
@@ -132,7 +100,7 @@ impl Source {
     pub fn from_root(root: &Path) -> Self {
         use sha2::{Digest, Sha256};
         Self {
-            backend: Solver::Qflux,
+            backend: Solver::lookup(QFLUX).expect("内置 QFLUX 表单缺失"),
             case_id: source_id(Some(root)).unwrap_or_else(|| "未命名".into()),
             location_id: format!("{:x}", Sha256::digest(root.as_os_str().as_encoded_bytes())),
         }
@@ -174,7 +142,7 @@ impl Plan {
             target: Target {
                 backend: solver,
                 mode: spec.modes[0],
-                option: spec.options[0].into(),
+                option: spec.options[0].clone(),
                 cores: cores.clamp(1, MAX_CORES),
                 iterations: iterations.clamp(1, MAX_STEPS),
             },
@@ -186,7 +154,7 @@ impl Plan {
         if solver != self.target.backend {
             let spec = solver.descriptor();
             self.target.backend = solver;
-            self.target.option = spec.options[0].into();
+            self.target.option = spec.options[0].clone();
             if !spec.modes.contains(&self.target.mode) {
                 self.target.mode = spec.modes[0];
             }
@@ -215,7 +183,7 @@ impl Plan {
             "核数或迭代步超出范围"
         );
         ensure!(
-            spec.modes.contains(&t.mode) && spec.options.contains(&t.option.as_str()),
+            spec.modes.contains(&t.mode) && spec.options.contains(&t.option),
             "求解器选项不兼容"
         );
         Ok(())
@@ -272,16 +240,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn v1_drafts_keep_wire_names_and_only_original_qflux_gets_a_backend() {
+        for (id, key, mode, option) in [
+            ("TF-QFLUX", "Qflux", "window", "独立工程副本"),
+            ("Fluent", "Fluent", "window", "独立会话"),
+            ("STAR-CCM+", "Star", "window", "模板副本"),
+            ("OpenFOAM", "Foam", "batch", "待确认"),
+        ] {
+            let old = serde_json::json!({
+                "schema":1,"executable":false,"id":"1-10","name":"兼容性核对",
+                "source":{"backend":"TF-QFLUX","case_id":"pipe","location_id":"old"},
+                "target":{"backend":id,"mode":mode,"option":option,"cores":2,"iterations":50}
+            });
+            let draft: Plan = serde_json::from_value(old.clone()).unwrap();
+            draft.validate().unwrap();
+            assert_eq!(draft.target.backend.descriptor().key, key);
+            assert_eq!(draft.target.backend.is_qflux(), id == "TF-QFLUX");
+            assert_eq!(serde_json::to_value(draft).unwrap(), old);
+        }
+        assert!(serde_json::from_str::<Solver>(r#""Unknown""#).is_err());
+        assert!(serde_json::from_str::<Solver>(r#""Gmsh""#).is_err());
+    }
+
+    #[test]
     fn switching_backend_never_inherits_an_unsupported_mode() {
         let mut p = Plan::new(
             Some(Path::new("project/20260508-1000_pipe")),
-            Solver::Qflux,
+            Solver::lookup(QFLUX).unwrap(),
             8,
             300,
         );
-        for d in CATALOG {
-            p.switch(d.solver);
-            assert_eq!(p.target.option, d.options[0]);
+        for solver in catalog() {
+            p.switch(solver);
+            assert_eq!(p.target.option, solver.descriptor().options[0]);
             p.validate().unwrap();
             assert_eq!(p.source.as_ref().unwrap().case_id, "20260508-1000_pipe");
             assert_ne!(
@@ -291,6 +282,8 @@ mod tests {
             assert_eq!(p.target.cores, 8);
             assert!(!p.executable);
         }
+        // 新增目录项或调整排序不应影响 OpenFOAM 专属断言。
+        p.switch(Solver::lookup("OpenFOAM").unwrap());
         assert_eq!(p.target.mode, Mode::Batch);
         p.target.mode = Mode::Window;
         assert!(p.validate().is_err());
@@ -302,10 +295,15 @@ mod tests {
     #[test]
     fn saved_json_is_inert_and_stale_or_invalid_edits_are_refused() {
         let dir = std::env::temp_dir().join(crate::run_store::unique_id());
-        let original = Plan::new(Some(Path::new("cfd")), Solver::Fluent, 6, 500);
+        let original = Plan::new(
+            Some(Path::new("cfd")),
+            Solver::lookup("Fluent").unwrap(),
+            6,
+            500,
+        );
         original.save(&dir, None).unwrap();
         let mut p = original.clone();
-        p.switch(Solver::Star);
+        p.switch(Solver::lookup("STAR-CCM+").unwrap());
         p.save(&dir, Some(&original)).unwrap();
         assert!(original.save(&dir, Some(&original)).is_err());
         assert!(original.save(&dir, None).is_err());

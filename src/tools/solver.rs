@@ -11,7 +11,7 @@ use crate::tools::common::{validate_tool_args, run_and_report_with_outcome as ru
 use crate::tools::common::paths::{case_root, resolve_path};
 use crate::tools::solver::validation::{apply_solve_check, read_residuals, verify_solve_with_logs, result_data_dir, validate_final_field, final_field, record_solve_evidence};
 
-pub(super) mod validation;
+pub(crate) mod validation;
 pub(super) mod recipe;
 pub(crate) mod project;
 pub(crate) mod monitors;
@@ -723,6 +723,10 @@ fn verify_current_run(ctx: &mut ToolCtx, outcome: &mut super::outcome::ToolOutco
         check.detail
     );
     if check.ok {
+        // 原生任务号、运行来源、末场和同末步监测量必须一并签收，才可推进。
+        if let Some(receipt) = crate::pipeline::qflux::verify(&root)? {
+            outcome.metrics.insert("execution".into(), receipt);
+        }
         if !apply_solve_check(ctx.wf, &check) {
             bail!("求解核验后工作流状态回填失败");
         }

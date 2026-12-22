@@ -168,7 +168,7 @@ pub(crate) fn latest_report(root: &Path, kind: &str) -> Option<(String, Value)> 
 }
 
 /// 同一轮可同时生成 STEP、辅助 BREP 等；不能依赖文件枚举顺序选择物理尺寸。
-fn latest_reports(root: &Path, kind: &str) -> Option<(String, Vec<Value>)> {
+pub(crate) fn latest_reports(root: &Path, kind: &str) -> Option<(String, Vec<Value>)> {
     let runs = root.join(crate::store::DIR_AGENT).join("runs");
     let mut entries = std::fs::read_dir(runs).ok()?.flatten().collect::<Vec<_>>();
     entries.sort_by_key(|entry| entry.file_name());
@@ -460,6 +460,9 @@ fn units_rule(facts: &Facts, findings: &mut Vec<Finding>) {
             facts.mesh_evidence("/units"),
             "在网格导出时把节点坐标换算为 m（mm 乘 0.001），再重新回读确认包围盒。",
         ),
+        None if facts.setup().is_some_and(|setup|crate::pipeline::qflux::metric_handoff(&facts.root,setup)) => {
+            // 不回填 MSH 的单位：确认的是求解入口使用的 CGNS 坐标。
+        }
         None => push(
             findings, "R1", "R1_UNITS_UNKNOWN", Severity::Warning,
             "网格单位未记录",

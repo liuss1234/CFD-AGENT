@@ -318,13 +318,31 @@ pub fn build(root: &Path, cfg: &crate::config::Config) -> Result<Card> {
         .as_ref()
         .and_then(|report| report["gmsh_version"].as_str())
         .unwrap_or("未记录"));
-    let checks = json!({
+    if let Some((_, cad)) = crate::precheck::latest_report(root, "geometry") {
+        if cad["freecad_version"].is_string() {
+            environment["freecad"]["version"] = cad["freecad_version"].clone();
+        }
+    }
+    let mut checks = json!({
         "precheck": read_json(root, "precheck/latest.json").map(|record| json!({
             "passed": record["gate"]["passed"], "blockers": record["gate"]["blockers"],
             "waived": record["gate"]["waived"], "generated_at": record["generated_at"],
         })),
         "diagnosis_id": read_json(root, "diagnosis/latest.json").map(|record| record["id"].clone()),
     });
+    // 复现卡直接收录同一次官方读场的结构化数值和来源，不从报告文字解析。
+    let mut run_id = active_run(root);
+    if let Some(execution) = crate::pipeline::qflux::audit(root)? {
+        run_id = execution["run"]["run_id"].as_str().unwrap_or(&run_id).to_owned();
+        checks["execution"] = execution;
+        checks["setup"] = crate::precheck::latest_setup(root).map(|(_, doc)| doc).unwrap_or_default();
+        checks["mesh"] = mesh_report.unwrap_or_default();
+        if let Some(native) = crate::pipeline::qflux::native_receipt(root, &checks["execution"])? {
+            checks["native"] = native;
+        } else {
+            missing.push("尚无本次原生窗口导出签收记录".into());
+        }
+    }
     let naming = json!({
         "version": crate::boundary_names::naming_version(),
         "canonical": crate::boundary_names::specs().iter().map(|spec| spec.name.clone()).collect::<Vec<_>>(),
@@ -336,7 +354,7 @@ pub fn build(root: &Path, cfg: &crate::config::Config) -> Result<Card> {
         agent_version: env!("CARGO_PKG_VERSION").into(),
         naming_version: crate::boundary_names::naming_version().into(),
         case_id: case_id(root),
-        run_id: active_run(root),
+        run_id,
         operator: std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_else(|_| "未记录".into()),
         host: host(),
         inputs,
@@ -370,7 +388,11 @@ fn qflux_version(root: &str) -> Option<String> {
             return Some(line.trim().chars().take(80).collect());
         }
     }
-    None
+    // 批次号是核心组件版本，不冒充 GUI 产品版本。
+    let core = std::fs::read_to_string(root.join("Core/info")).ok()?;
+    let version = core.lines().find_map(|l|l.trim().strip_prefix("version:"))?.trim();
+    (!version.is_empty() && version.len() <= 48 && version.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+        .then(||format!("TF-QFLUX Core {version}"))
 }
 
 /// 工具版本不在此处探测（避免复现卡生成触发外部进程），只记录配置与可执行性。
@@ -403,6 +425,8 @@ pub fn summary(card: &Card) -> Vec<(String, String)> {
         ("qfx 哈希".into(), card.inputs["qfx"]["sha256"].as_str().unwrap_or("未记录").into()),
         ("网格路径".into(), card.inputs["mesh"]["path"].as_str().unwrap_or("未记录").into()),
         ("核数".into(), card.environment["cores"].to_string()),
+        ("FreeCAD 版本".into(), card.environment["freecad"]["version"].as_str().unwrap_or("未记录").into()),
+        ("Gmsh 读回版本".into(), card.environment["gmsh_version_from_report"].as_str().unwrap_or("未记录").into()),
         ("QFLUX 版本".into(), card.environment["qflux_version"].as_str().unwrap_or("未记录").into()),
         ("确定性哈希".into(), card.deterministic_hash.clone()),
     ]

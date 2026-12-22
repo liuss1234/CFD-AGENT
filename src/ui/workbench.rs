@@ -569,12 +569,12 @@ impl App {
         ui.add_space(8.);
         panel(ui, pal, |ui| {
             ui.label(RichText::new("求解器与数据格式").strong().color(pal.text));
-            for s in crate::solver_catalog::CATALOG {
+            for solver in crate::solver_catalog::catalog() {
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(pal.accent, s.name);
-                    ui.colored_label(pal.muted, s.format);
-                    ui.label(s.solver.status());
+                    ui.colored_label(pal.accent, solver.name());
+                    ui.colored_label(pal.muted, solver.descriptor().format.as_str());
+                    ui.label(solver.status());
                 });
             }
         });

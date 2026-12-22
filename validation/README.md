@@ -1,6 +1,34 @@
 # 验证脚本与覆盖范围
 
+**v0.1.70**：[TF-QFLUX 结构化圆管程序接口真机验收与复测方法](pipeline/pipe-v0.1.70.md)｜[脱敏实测数据](pipeline/pipe-v0.1.70.json)。本轮不包含付费模型自主测试。
+
 这些脚本用于区分 Agent 调度/解析缺陷、参数传递错误和外部 CFD 工具限制。Agent 不原生实现 CAD、网格或 CFD 算法。
+
+<a id="pipeline-v1"></a>
+
+## 能力目录与工作流结构预检 · v1
+
+[架构决策和扩展规则](../docs/architecture.md)｜[本机流程](pipeline/local.json)｜[双分支流程](pipeline/branches.json)｜[附加测试目录](pipeline/example-lab.json)
+
+在仓库根目录使用 Rust 工具链运行。以下检查不需要模型密钥、图形桌面、CFD 软件或远程主机。已有依赖缓存时可在 `--locked` 后加 `--offline`。
+
+```sh
+cargo test --locked pipeline::
+cargo test --locked solver_catalog::
+cargo run --locked -- --check-pipeline validation/pipeline/local.json
+cargo run --locked -- --check-pipeline validation/pipeline/branches.json validation/pipeline/example-lab.json
+```
+
+| 预检输入 | 退出码 | 预期 |
+| --- | --- | --- |
+| 本机流程 | 0 | 依赖顺序为 `cad → grid → cgns → solve → figures`，0 次跨节点交接 |
+| 双分支流程和附加目录 | 0 | 3 个逻辑节点、9 步，首步 `cad`、末步 `compare`；分发两份几何、回收两组图片 |
+| 双分支流程，省略附加目录 | 2 | 报未声明的动作，不自动改用已有软件 |
+| 只有 `--check-pipeline`，未给工作流 | 2 | 报用法，不打开桌面 |
+
+输出 JSON 的 `status` 为 `structure_valid` 或 `invalid`，两者均有 `executable: false`。成功时 `plan.order` 为可行顺序，`plan.required_transfers` 为计划交接清单，不代表做过传输或运行。测试目录只在当前调用生效。回归覆盖缺失输入、类型和版本、循环依赖、会话跨节点或跨软件、重复交接、清单覆盖与旧版草稿兼容性。
+
+**本次本地验证（v0.1.69 基线之后）**：Windows 开发版，Rust 507 项通过、0 失败、6 项默认跳过。以上四种 CLI 调用的实际退出码与预期一致。另测 512 步通过，513 步、单文件超过 1 MiB、网格产物 v2 连接 v1 端口均被拒绝。125% 缩放下的原生工作台、草稿隔离和悬浮窗测试通过，使用本机模型与宿主桩，未进行真实求解或远程调度。
 
 <a id="v0169-ui"></a>
 

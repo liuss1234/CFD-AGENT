@@ -639,7 +639,7 @@ pub(in crate::tools) fn validate_final_field(ctx: &mut ToolCtx, dir: &Path, chec
 }
 
 /// 仅接受同一数据目录下唯一的最新非初始化 DAT；禁止用残差表或初始场代替结果。
-pub(in crate::tools) fn final_field(dir: &Path) -> Result<(u64, PathBuf)> {
+pub(crate) fn final_field(dir: &Path) -> Result<(u64, PathBuf)> {
     let data = result_data_dir(dir);
     let mut fields = std::fs::read_dir(&data)?
         .flatten()

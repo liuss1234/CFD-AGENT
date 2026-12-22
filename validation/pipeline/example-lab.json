@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "providers": [
+    {
+      "id": "ExampleLab",
+      "actions": [
+        {
+          "id": "mesh.single_zone",
+          "inputs": ["file:geometry.step.v1"],
+          "output": "file:mesh.cgns.single_hex8_m.v1"
+        },
+        {
+          "id": "analysis.compare",
+          "inputs": ["file:qflux.native_images.v1", "file:qflux.native_images.v1"],
+          "output": "file:comparison.v1"
+        }
+      ]
+    }
+  ]
+}

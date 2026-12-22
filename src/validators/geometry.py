@@ -15,6 +15,12 @@ try:
         for block in iter(lambda:stream.read(65536),b''):
             digest.update(block)
     result['input_sha256']=digest.hexdigest()
+    try:
+        import FreeCAD
+        result['freecad_version'] = '.'.join(FreeCAD.Version()[:3])
+    except (ImportError, AttributeError, TypeError):
+        # 老版本仅缺版本字段时仍须保留几何回读逻辑。
+        pass
     if source.suffix.lower()=='.stl':
         import Mesh
         shape=Mesh.Mesh(str(source))

@@ -259,6 +259,8 @@ def _qfa_save(a, state, model, project):
     names = [s["name"] for s in z["surfaces"]]
     mesh = dict(source_cgns="02_mesh/" + Path(a["input"]).name, sha256=a["digest"],
                 cells=z["cells"], zone_cells={z["name"]: z["cells"]})
+    if a.get("mesh_type"):
+        mesh["artifact_type"] = a["mesh_type"]
     setup = dict(schema=1, naming_version=a["naming_version"], name=project.stem, model="steady_laminar", status="setup_only",
                  mesh=mesh, files={"QFlux": "03_project/" + project.name}, physics=physics,
                  solver=state["solver"], boundary_monitors=monitors, boundaries=names, boundary_zones={z["name"]: names},

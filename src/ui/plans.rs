@@ -1,6 +1,6 @@
 //! 求解器目录、独立草稿和设置。改选目标从不更改当前案例、执行配置或已提交的任务。
 use super::*;
-use crate::solver_catalog::{self, Mode, Plan, Solver, CATALOG};
+use crate::solver_catalog::{self, catalog, Mode, Plan, Solver};
 
 #[derive(Default)]
 pub(super) struct Library {
@@ -36,18 +36,14 @@ impl Library {
 
 fn pill(solver: Solver, pal: Palette) -> RichText {
     RichText::new(solver.status())
-        .color(if solver == Solver::Qflux {
-            pal.ok
-        } else {
-            pal.warn
-        })
+        .color(if solver.is_qflux() { pal.ok } else { pal.warn })
         .size(11.)
 }
 
 fn choice(ui: &mut Ui, solver: Solver, label: &str, active: bool) -> bool {
     let resp = ui.selectable_label(active, label);
     crate::harness::on(
-        &format!("h:plans.target.{solver:?}"),
+        &format!("h:plans.target.{}", solver.descriptor().key),
         crate::harness::Role::Radio,
         &resp,
         label,
@@ -62,16 +58,17 @@ pub(super) fn profiles(ui: &mut Ui, cfg: &mut Config, pal: Palette) {
             .size(11.)
             .color(pal.muted),
     );
-    for spec in CATALOG {
-        ui.push_id(spec.name, |ui| {
+    for solver in catalog() {
+        let spec = solver.descriptor();
+        ui.push_id(solver.name(), |ui| {
             ui.separator();
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(spec.name).strong().color(pal.text));
-                ui.label(pill(spec.solver, pal));
-                ui.colored_label(pal.muted, spec.format);
+                ui.label(RichText::new(solver.name()).strong().color(pal.text));
+                ui.label(pill(solver, pal));
+                ui.colored_label(pal.muted, spec.format.as_str());
             });
-            ui.colored_label(pal.muted, spec.bridge);
-            if spec.solver == Solver::Qflux {
+            ui.colored_label(pal.muted, spec.bridge.as_str());
+            if solver.is_qflux() {
                 let path = cfg.qflux.root.trim();
                 ui.add(
                     egui::Label::new(if path.is_empty() {
@@ -85,7 +82,7 @@ pub(super) fn profiles(ui: &mut Ui, cfg: &mut Config, pal: Palette) {
             } else {
                 let mut path = cfg
                     .solver_profiles
-                    .get(spec.name)
+                    .get(solver.name())
                     .cloned()
                     .unwrap_or_default();
                 let resp = ui.add(
@@ -95,14 +92,14 @@ pub(super) fn profiles(ui: &mut Ui, cfg: &mut Config, pal: Palette) {
                         .desired_width(ui.available_width()),
                 );
                 crate::harness::on(
-                    &format!("h:plans.profile.{:?}", spec.solver),
+                    &format!("h:plans.profile.{}", spec.key),
                     crate::harness::Role::Input,
                     &resp,
-                    spec.name,
+                    solver.name(),
                 );
                 if resp.changed() {
                     // 配置合并会保留未提供的键，清空时要显式保存空字符串。
-                    cfg.solver_profiles.insert(spec.name.into(), path);
+                    cfg.solver_profiles.insert(solver.name().into(), path);
                 }
             }
         });
@@ -134,7 +131,7 @@ impl App {
             self.cfg.qflux.cores,
             steps,
         );
-        if solver == Solver::Qflux && !self.cfg.qflux.live_gui {
+        if solver.is_qflux() && !self.cfg.qflux.live_gui {
             plan.target.mode = Mode::Batch;
         }
         self.plans.original = None;
@@ -222,19 +219,20 @@ impl App {
                         pal.muted,
                         "新建独立方案，不转换原工程、不继承结果、不提交计算。",
                     );
-                    for spec in CATALOG {
+                    for solver in catalog() {
+                        let spec = solver.descriptor();
                         ui.add_space(4.);
                         panel(ui, pal, |ui| {
                             ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new(spec.name).strong().color(pal.text));
-                                ui.label(pill(spec.solver, pal));
-                                ui.colored_label(pal.muted, spec.format);
+                                ui.label(RichText::new(solver.name()).strong().color(pal.text));
+                                ui.label(pill(solver, pal));
+                                ui.colored_label(pal.muted, spec.format.as_str());
                             });
                             ui.horizontal_wrapped(|ui| {
-                                if choice(ui, spec.solver, "选择", false) {
-                                    self.new_plan(spec.solver);
+                                if choice(ui, solver, "选择", false) {
+                                    self.new_plan(solver);
                                 }
-                                ui.colored_label(pal.muted, spec.bridge);
+                                ui.colored_label(pal.muted, spec.bridge.as_str());
                             });
                         });
                     }
@@ -270,7 +268,7 @@ impl App {
         for (i, item) in self.plans.items.iter().enumerate() {
             ui.add_space(5.);
             let t = &item.target;
-            let spec = t.backend.descriptor();
+            let solver = t.backend;
             ui.push_id(&item.id, |ui| {
                 panel(ui, pal, |ui| {
                     ui.add(
@@ -281,7 +279,7 @@ impl App {
                     )
                     .on_hover_text(&item.name);
                     ui.horizontal_wrapped(|ui| {
-                        ui.colored_label(pal.accent, spec.name);
+                        ui.colored_label(pal.accent, solver.name());
                         ui.label(pill(t.backend, pal));
                         ui.label(format!(
                             "{} · {} · {} 核 · {} 步",
@@ -314,7 +312,7 @@ impl App {
                                 ui.ctx().copy_text(text);
                             }
                         }
-                        if t.backend == Solver::Qflux {
+                        if t.backend.is_qflux() {
                             let enabled = current == item.source
                                 && !self.busy
                                 && self.pending.is_empty()
@@ -370,30 +368,26 @@ fn editor(ui: &mut Ui, pal: Palette, draft: &mut Plan, cfg: &Config) {
         ui.add_space(4.);
         ui.label(RichText::new("目标求解器").strong().color(pal.text));
         ui.horizontal_wrapped(|ui| {
-            for spec in CATALOG {
-                if choice(
-                    ui,
-                    spec.solver,
-                    spec.name,
-                    spec.solver == draft.target.backend,
-                ) {
-                    draft.switch(spec.solver);
+            for solver in catalog() {
+                if choice(ui, solver, solver.name(), solver == draft.target.backend) {
+                    draft.switch(solver);
                 }
             }
         });
         ui.separator();
         let t = &mut draft.target;
-        let spec = t.backend.descriptor();
+        let solver = t.backend;
+        let spec = solver.descriptor();
         ui.horizontal_wrapped(|ui| {
             ui.label("运行方式");
-            for &mode in spec.modes {
+            for &mode in &spec.modes {
                 ui.selectable_value(&mut t.mode, mode, mode.label());
             }
         });
         ui.horizontal_wrapped(|ui| {
-            ui.label(spec.field);
-            for &option in spec.options {
-                ui.selectable_value(&mut t.option, option.to_owned(), option);
+            ui.label(spec.field.as_str());
+            for option in &spec.options {
+                ui.selectable_value(&mut t.option, option.to_owned(), option.as_str());
             }
         });
         ui.horizontal_wrapped(|ui| {
@@ -405,19 +399,19 @@ fn editor(ui: &mut Ui, pal: Palette, draft: &mut Plan, cfg: &Config) {
         ui.separator();
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("兼容性提示").strong().color(pal.text));
-            ui.label(pill(spec.solver, pal));
-            ui.colored_label(pal.muted, spec.format);
+            ui.label(pill(solver, pal));
+            ui.colored_label(pal.muted, spec.format.as_str());
         });
-        let path = if spec.solver == Solver::Qflux {
+        let path = if solver.is_qflux() {
             Some(&cfg.qflux.root)
         } else {
-            cfg.solver_profiles.get(spec.name)
+            cfg.solver_profiles.get(solver.name())
         };
         if let Some(p) = path.filter(|p| !p.is_empty()) {
             ui.add(egui::Label::new(format!("环境：{p}")).truncate())
                 .on_hover_text(p);
         }
-        ui.label(spec.note);
+        ui.label(spec.note.as_str());
         if t.mode == Mode::Batch && spec.modes.contains(&Mode::Window) {
             ui.colored_label(pal.warn, "后台计算和原生窗口出图分开验收。");
         }
@@ -441,9 +435,9 @@ mod tests {
         app.busy = true;
         app.stage = "求解计算".into();
         app.result_files.push(root.join("result.dat"));
-        app.new_plan(Solver::Fluent);
+        app.new_plan(Solver::lookup("Fluent").unwrap());
         let draft = app.plans.editing.as_mut().unwrap();
-        draft.switch(Solver::Foam);
+        draft.switch(Solver::lookup("OpenFOAM").unwrap());
         let exported = serde_json::to_value(draft).unwrap();
         assert_eq!(exported["source"]["backend"], "TF-QFLUX");
         assert_eq!(exported["target"]["backend"], "OpenFOAM");
@@ -461,7 +455,7 @@ mod tests {
     fn moving_to_another_case_drops_old_evidence_not_the_draft() {
         let (mut app, commands, _) = super::super::tests::fixture();
         app.case_dir = Some("case_a".into());
-        app.new_plan(Solver::Qflux);
+        app.new_plan(Solver::lookup("TF-QFLUX").unwrap());
         app.evidence = Some(evidence::EvidenceView::default());
         app.board.reader.data = Some(run_view::Snapshot::default());
         app.jobs_pending_stop = Some("previous".into());

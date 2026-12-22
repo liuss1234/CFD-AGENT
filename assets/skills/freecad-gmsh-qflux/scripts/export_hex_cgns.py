@@ -187,6 +187,15 @@ def export(source, units, freecad_bin):
     target, manifest = source.with_suffix(".cgns"), source.with_suffix(".expected.json")
     if target.exists() or manifest.exists():
         raise FileExistsError("目标已存在；请从新的 MSH 文件名导出，勿覆盖旧结果")
+    # 大文件按块建立来源指纹，禁止转换中途替换 MSH。
+    def digest(path):
+        h = hashlib.sha256()
+        with path.open("rb") as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                h.update(block)
+        return h.hexdigest()
+
+    source_hash = digest(source)
     zone, points, hexes, patches = read_mesh(source, units)
     with tempfile.TemporaryDirectory(dir=source.parent) as tmp:
         tmpfile = Path(tmp) / "mesh.cgns"
@@ -195,8 +204,12 @@ def export(source, units, freecad_bin):
         region = dict(cells=len(hexes), nodes=len(points),
                       bbox_m=[points.min(axis=0).tolist(), points.max(axis=0).tolist()],
                       boundaries={k: len(v) for k, v in patches.items()})
-        report = dict(units="m", regions={zone: region},
-                      sha256=hashlib.sha256(tmpfile.read_bytes()).hexdigest())
+        # 已复核拓扑、边界和米制坐标后才声明端口；不能从 .cgns 后缀猜测单元类型。
+        if digest(source) != source_hash:
+            raise ValueError("转换期间 MSH 已变化，未发布产物")
+        report = dict(units="m", regions={zone: region}, source_sha256=source_hash,
+                      artifact_type="file:mesh.cgns.single_hex8_m.v1",
+                      sha256=digest(tmpfile))
         check = Path(tmp) / "expected.json"
         check.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
         # 同卷硬链接发布：若并发流程已写入同名文件则直接报错，绝不覆盖。

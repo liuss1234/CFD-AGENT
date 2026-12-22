@@ -25,7 +25,11 @@ def _qfa_hash(path):
 
 
 def _qfa_path(value, expected):
-    return bool(value) and Path(value).resolve(strict=True) == Path(expected).resolve(strict=True)
+    try:
+        return bool(value) and Path(value).resolve(strict=True) == Path(expected).resolve(strict=True)
+    except (OSError, RuntimeError):
+        # 工程被移动、链接失效或路径不可访问时，归属校验必须明确失败。
+        return False
 
 
 def _qfa_read(path):
@@ -84,6 +88,7 @@ def _qfa_prepare_start(a):
     _qfa_require(len(m.qxZoneMng) > 0 and len(m.regionMng) > 0, "工程未加载网格或计算域")
     _qfa_require(_qfa_path(m.solverSet.iteration.folder, qfx.parent) and m.solverSet.iteration.name == qfx.stem,
                  "求解输出目录或名称与当前工程不一致")
+    return previous["task"]
 
 
 def _qfa_boundary(a, model):
@@ -280,6 +285,14 @@ def _qfa_action(a):
         return _qfa_status()
     if action == "inspect":
         return _qfa_inspect(model)
+    if action == "cancel_solver":
+        # 只对刚刚回读且仍在运行的同一工程、同一个原生任务发出取消请求。
+        _qfa_active(a)
+        status = _qfa_status()
+        _qfa_require(status["task"] == a["task_id"] and status["state"] in ("submitted", "running"),
+                     "任务已结束或任务号变化，未请求取消")
+        return dict(task=status["task"], cancel_requested=bool(_qfa_cmd.cancelSolverRun(status["task"])),
+                    next="solver_status")
     _qfa_require(_qfa_status()["state"] not in ("submitted", "running", "unknown"), "求解中或状态未知，请先查 solver_status")
     if action == "import_mesh":
         _qfa_require(not model.currentCase and not model.currentResult and not len(model.qxZoneMng), "只向空白工程导入")

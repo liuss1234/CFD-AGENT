@@ -375,6 +375,12 @@ pub fn build(root: &Path, cfg: &crate::config::Config) -> Result<Report> {
     let card = repro::build(root, cfg)?;
     let mut data = facts(root, &card);
     let images = native::Images::read(root);
+    if let Some(session) = card.checks.get("execution") {
+        anyhow::ensure!(data["monitors"] == session["monitors"], "当前监测量与验收结果不一致");
+        anyhow::ensure!(card.checks["native"].is_object() && images.chart.is_some() && images.fields.len()==2,
+            "本次原生速度、压力或残差曲线未完整验收；请用 export_slice 的 both 导出后再生成报告，不重算");
+        data["execution"] = session.clone();
+    }
     data["native_summary"] = json!(images.summary());
     let generated_at = crate::store::now_text();
     let html = html(&card, &data, &generated_at, &images);

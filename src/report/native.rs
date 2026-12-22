@@ -10,7 +10,7 @@ const POST: &str = "ICmdExportPostImage";
 const CHART: &str = "ICmdExportChartWindowImage";
 
 /// 同一操作的图组成一组；最新导出失败时也不向前翻找旧图。
-fn latest(root: &Path) -> Option<(String, Value)> {
+pub(crate) fn latest(root: &Path) -> Option<(String, Value)> {
     let folder = resolve_case_path(root, "00_agent/gui_operations").ok()?;
     let mut last: Option<Value> = None;
     for entry in fs::read_dir(folder).ok()? {

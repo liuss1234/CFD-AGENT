@@ -72,6 +72,8 @@ class HexExport(unittest.TestCase):
         report = json.loads((self.root / paths["expected"]).read_text(encoding="utf-8"))
         digest = hashlib.sha256(dest.read_bytes()).hexdigest()
         self.assertEqual(report["sha256"], digest)
+        self.assertEqual(report["artifact_type"], "file:mesh.cgns.single_hex8_m.v1")
+        self.assertEqual(report["source_sha256"], hashlib.sha256(dest.with_suffix(".msh").read_bytes()).hexdigest())
         self.assertEqual(report["regions"]["fluid_main"]["cells"], 396)
         with h5py.File(dest, "r") as f:
             z = f["Flow/fluid_main"]

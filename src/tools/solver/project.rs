@@ -56,12 +56,23 @@ pub(super) fn register(root: &Path, input: &Path, hash: &str, report: &Value) ->
         .and_then(|raw| resolve_case_path(root, raw).ok())
         .filter(|p| p.is_file())
         .and_then(|p| crate::validation::sha256(&p).ok());
+    let manifest = report["expected"].as_str()
+        .and_then(|name| resolve_case_path(root, name).ok())
+        .filter(|path| path.metadata().is_ok_and(|m|m.len()<=1024*1024))
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|data| serde_json::from_slice::<Value>(&data).ok());
+    let artifact_type = manifest.as_ref().and_then(|doc|doc["artifact_type"].as_str());
+    if let Some(kind)=artifact_type {
+        ensure!(kind==crate::pipeline::qflux::MESH && manifest.as_ref().is_some_and(|doc|
+            doc["sha256"]==hash && doc["source_sha256"].as_str().is_some_and(|s|s.len()==64)),
+            "网格交接类型或摘要与当前 CGNS 不一致，请从原 MSH 重新导出");
+    }
     crate::run_store::write_json(
         &receipt(root, hash)?,
         &json!({
             "input":input,"sha256":hash,"zone":report["zones"][0],
             "validation":report["validation"],"expected":report["expected"],
-            "expected_sha256":expected_sha256, "motion":report["motion_count"],"interfaces":report["explicit_interface_group_count"]
+            "artifact_type":artifact_type, "expected_sha256":expected_sha256, "motion":report["motion_count"],"interfaces":report["explicit_interface_group_count"]
         }),
     )?;
     Ok(true)
@@ -200,6 +211,7 @@ pub(crate) fn bind(root: &Path, args: &Value, data: &mut Value) -> Result<()> {
     data["draft"] = json!(draft);
     data["naming_version"] = json!(crate::boundary_names::naming_version());
     data["qfx"] = json!(project.join(format!("{stem}.qfx")));
+    data["mesh_type"] = record["artifact_type"].clone();
     data["expected"] = record["expected"].clone();
     Ok(())
 }

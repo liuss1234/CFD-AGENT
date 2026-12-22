@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "workers": [
+    {"id": "control", "offers": ["FreeCAD/geometry.step", "ExampleLab/analysis.compare"]},
+    {"id": "compute-a", "offers": ["Gmsh/mesh.hex8", "CFD-Agent/convert.hex8_cgns", "TF-QFLUX/solve.gui", "TF-QFLUX/post.native"]},
+    {"id": "compute-b", "offers": ["ExampleLab/mesh.single_zone", "TF-QFLUX/solve.gui", "TF-QFLUX/post.native"]}
+  ],
+  "steps": [
+    {"id": "cad", "uses": "FreeCAD/geometry.step", "worker": "control", "inputs": []},
+    {"id": "grid-a", "uses": "Gmsh/mesh.hex8", "worker": "compute-a", "inputs": ["cad"]},
+    {"id": "cgns-a", "uses": "CFD-Agent/convert.hex8_cgns", "worker": "compute-a", "inputs": ["grid-a"]},
+    {"id": "solve-a", "uses": "TF-QFLUX/solve.gui", "worker": "compute-a", "inputs": ["cgns-a"]},
+    {"id": "post-a", "uses": "TF-QFLUX/post.native", "worker": "compute-a", "inputs": ["solve-a"]},
+    {"id": "grid-b", "uses": "ExampleLab/mesh.single_zone", "worker": "compute-b", "inputs": ["cad"]},
+    {"id": "solve-b", "uses": "TF-QFLUX/solve.gui", "worker": "compute-b", "inputs": ["grid-b"]},
+    {"id": "post-b", "uses": "TF-QFLUX/post.native", "worker": "compute-b", "inputs": ["solve-b"]},
+    {"id": "compare", "uses": "ExampleLab/analysis.compare", "worker": "control", "inputs": ["post-a", "post-b"]}
+  ]
+}

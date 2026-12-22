@@ -41,6 +41,7 @@ mod markdown;
 mod mcp;
 mod media;
 mod pdf;
+mod pipeline;
 mod precheck;
 mod preview;
 mod process;
@@ -68,6 +69,10 @@ mod workflow_config;
 static TEST_TURN_LIMIT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
 
 fn main() -> eframe::Result<()> {
+    // 结构校验必须在加载用户配置、连接 MCP 或发起模型请求之前退出。
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--check-pipeline") {
+        std::process::exit(pipeline::cli(&std::env::args_os().skip(2).collect::<Vec<_>>()));
+    }
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "--qflux-worker") {
         if let Err(error) = solver_job::worker() {
             eprintln!("QSolver worker: {error:#}");

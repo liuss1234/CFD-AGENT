@@ -17,6 +17,7 @@ pub(crate) const ACTIONS: &[&str] = &[
     "set_boundary",
     "start_solver",
     "solver_status",
+    "cancel_solver",
     "export_slice",
 ];
 
@@ -36,6 +37,7 @@ pub(crate) fn schema() -> Value {
         "boundary":{"type":"string","description":"set_boundary：当前工程中已有的速度入口或压力出口名称。"},
         "speed_m_s":{"type":"number","minimum":0,"description":"法向入口速度 m/s，convert_boundary 两项都填；set_boundary 二选一。"},
         "gauge_pa":{"type":"number","description":"出口表压 Pa，convert_boundary 两项都填；set_boundary 二选一。"},
+        "task_id":{"type":"integer","minimum":1,"description":"仅 cancel_solver：用户明确要求取消时，填写当前在算的原生任务号；取消请求不等于已停止。"},
         "axis":{"type":"string","enum":["x","y","z"],"description":"export_slice：法向轴。"},
         "position_m":{"type":"number","description":"切片在指定轴的坐标，单位 m；省略取全域中点。"},
         "field":{"type":"string","enum":["speed","pressure","both"],"description":"切片变量，默认 both。"},
@@ -56,6 +58,7 @@ pub(super) fn source(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let fields: &[&str] = match action {
         "set_boundary" => &["boundary", "speed_m_s", "gauge_pa"],
         "export_slice" => &["axis", "position_m", "field"],
+        "cancel_solver" => &["task_id"],
         _ => project::fields(action).unwrap_or_default(),
     };
     for k in args.as_object().context("参数必须为对象")?.keys() {
@@ -125,6 +128,9 @@ pub(super) fn source(args: &Value, ctx: &ToolCtx) -> Result<String> {
                     "请先用 qflux_validate 核实 setup 绑定的 CGNS 网格"
                 );
             }
+            if action == "cancel_solver" {
+                ensure!(args["task_id"].as_u64().is_some_and(|n| n > 0), "取消必须明确指定原生任务号");
+            }
             if action == "set_boundary" {
                 ensure!(
                     args["boundary"]
@@ -174,7 +180,7 @@ pub(super) fn source(args: &Value, ctx: &ToolCtx) -> Result<String> {
             "\nprint(json.dumps(_qfa_project(_qfa_args),ensure_ascii=False,allow_nan=False))\n",
         );
     } else if action == "start_solver" {
-        code.push_str("_qfa_prepare_start(_qfa_args)\n_qfa_cmd.ICmdStartSolver(True, 1)\nprint(json.dumps({'submitted':True,'next':'solver_status'}))\n");
+        code.push_str("_qfa_previous = _qfa_prepare_start(_qfa_args)\n_qfa_cmd.ICmdStartSolver(True, 1)\nprint(json.dumps({'submitted':True,'next':'solver_status','previous_task':_qfa_previous,'native':_qfa_status()},ensure_ascii=False))\n");
     } else if ACTIONS.contains(&action) {
         code.push_str(
             "print(json.dumps(_qfa_action(_qfa_args),ensure_ascii=False,allow_nan=False))\n",
