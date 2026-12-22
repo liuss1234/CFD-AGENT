@@ -156,7 +156,7 @@ pub(crate) fn run_observed(
     } else {
         None
     };
-    let request = json!({"kind":kind,"input":input,"report":report,"case_dir":case,"dimension":dimension,"qflux_home":cfg.qflux.root,"qfx":qfx});
+    let request = json!({"kind":kind,"input":input,"report":report,"case_dir":case,"dimension":dimension,"qflux_home":cfg.qflux.root,"qfx":qfx,"agent_version":crate::VERSION});
     std::fs::write(script.with_extension("json"), serde_json::to_vec(&request)?)?;
     let mut spec: CmdSpec;
     if check_exe.trim().is_empty() && kind == "geometry" {

@@ -93,7 +93,7 @@ pub fn bootstrap_bundled(cfg: &mut Config) -> Result<()> {
     }
 
     let state = serde_json::json!({
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": crate::VERSION,
         "skills": deployed,
         "updated_at": chrono::Local::now().to_rfc3339(),
     });

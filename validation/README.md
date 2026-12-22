@@ -1,5 +1,7 @@
 # 验证脚本与覆盖范围
 
+**v0.1.70.1**：[稳定性验收与复测方法](pipeline/pipe-v0.1.70.1.md)｜[原件离线核验](pipeline/audit_package.py)｜[独立副本反例](pipeline/check_migration.py)。`--inspect-submission` 仅用于原案例的只读任务核查。
+
 **v0.1.70**：[TF-QFLUX 结构化圆管程序接口真机验收与复测方法](pipeline/pipe-v0.1.70.md)｜[脱敏实测数据](pipeline/pipe-v0.1.70.json)。本轮不包含付费模型自主测试。
 
 这些脚本用于区分 Agent 调度/解析缺陷、参数传递错误和外部 CFD 工具限制。Agent 不原生实现 CAD、网格或 CFD 算法。

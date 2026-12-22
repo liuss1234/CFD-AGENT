@@ -5,10 +5,12 @@ import hashlib
 import json
 import math
 import traceback
+import sys
 
 request=json.loads(Path(__file__).with_suffix('.json').read_text(encoding='utf-8'))
 source=Path(request['input'])
-result={'kind':'geometry','valid':False}
+result={'kind':'geometry','valid':False,'agent_version':request.get('agent_version'),
+        'python':{'version':sys.version.split()[0],'executable':sys.executable}}
 try:
     with source.open('rb') as stream:
         digest=hashlib.sha256()

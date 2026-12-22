@@ -70,6 +70,16 @@ const ATTACHMENT_ROW_H: f32 = 36.0;
 const UI_POLL_MS: u64 = 120;
 const COLLAPSED_W: f32 = 300.0;
 const COLLAPSED_H: f32 = 58.0;
+
+/// Windows 最小化时可能先送来图标占位大小，下一帧才更新 minimized。
+/// 不把这种客户区当成悬浮窗。只暂停布局，不中断任务、队列、消息泵或强制还原窗口。
+pub(crate) fn layout_suspended(ctx: &egui::Context) -> bool {
+    ctx.input(|i| {
+        let area = i.screen_rect();
+        i.viewport().minimized == Some(true)
+            || (area.width() < COLLAPSED_W - 2.0 && area.height() < COLLAPSED_H - 2.0)
+    })
+}
 /// 窗口为直角，内部卡片统一 8px 圆角
 const RADIUS: u8 = 0;
 
@@ -1341,11 +1351,12 @@ impl eframe::App for App {
         // 最大化时窗口尺寸由系统管理，BeginResize 会被忽略，直接隐藏手柄；
         // 还原后手柄重新可用。
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-        if !self.collapsed && !maximized {
+        let paused = layout_suspended(ctx);
+        if !paused && !self.collapsed && !maximized {
             self.resize_grip(ctx);
         }
 
-        if !self.collapsed {
+        if !paused && !self.collapsed {
             // 300×58 收起条无法容纳弹窗。仅隐藏浮层，保留待确认状态，避免挡住展开/停止。
             self.history_delete_dialog(ctx);
             self.stop_confirm_dialog(ctx);

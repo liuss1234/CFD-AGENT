@@ -325,7 +325,7 @@ pub fn latest_id(root: &Path) -> Result<String> {
 fn repro_card(base_sha: &str, mode: &str, run: &Run, cfg: &crate::config::Config) -> Value {
     let card = serde_json::json!({
         "schema": 1,
-        "agent_version": env!("CARGO_PKG_VERSION"),
+        "agent_version": crate::VERSION,
         "naming_version": crate::boundary_names::naming_version(),
         "case": run.name,
         "params": run.params,

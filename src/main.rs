@@ -4,6 +4,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+/// 用户界面、交付件和 CLI 共用四段展示号；内部 Cargo 元数据保持 SemVer。
+pub(crate) const VERSION:&str=env!("QFA_DISPLAY_VERSION");
 mod adapters;
 mod agent;
 mod atomic_file;
@@ -69,6 +71,17 @@ mod workflow_config;
 static TEST_TURN_LIMIT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
 
 fn main() -> eframe::Result<()> {
+    if std::env::args_os().nth(1).is_some_and(|a|a=="--inspect-submission"){
+        let args=std::env::args_os().skip(2).collect::<Vec<_>>();
+        let result=match args.as_slice(){
+            [root]=>pipeline::qflux::inspect_submission(std::path::Path::new(root)),
+            _=>Err(anyhow::anyhow!("用法：--inspect-submission 原始案例根目录")),
+        };
+        match result{
+            Ok(v)=>{println!("{v}");return Ok(());}
+            Err(e)=>{println!("{}",serde_json::json!({"state":"unknown","error":format!("{e:#}"),"executable":false,"auto_resubmit":false}));std::process::exit(2);}
+        }
+    }
     // 结构校验必须在加载用户配置、连接 MCP 或发起模型请求之前退出。
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "--check-pipeline") {
         std::process::exit(pipeline::cli(&std::env::args_os().skip(2).collect::<Vec<_>>()));
@@ -84,7 +97,7 @@ fn main() -> eframe::Result<()> {
         .nth(1)
         .is_some_and(|arg| arg == "--version")
     {
-        println!("qflux-agent {}", env!("CARGO_PKG_VERSION"));
+        println!("qflux-agent {}", crate::VERSION);
         return Ok(());
     }
     // v0.1.59 A5：一条命令跑完 mock/契约层基准，不进入 GUI。

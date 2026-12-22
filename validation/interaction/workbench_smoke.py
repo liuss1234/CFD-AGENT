@@ -1,4 +1,4 @@
-"""v0.1.69 桌面交互冒烟测试：真实 egui 窗口 + 内置本地模型/宿主桩，无外部依赖。"""
+"""桌面交互冒烟测试：真实 egui 窗口 + 内置本地模型/宿主桩，无外部依赖。"""
 import argparse
 import json
 import os
@@ -16,7 +16,59 @@ NAV = "h:widgets.nav."
 WINDOW = "h:widgets.window."
 
 
-def check(exe: Path, output: Path) -> None:
+# 中等尺寸切换记录实际逻辑点、DPI 和控件范围。仅诊断主动最小化时调用 Win32。
+SPLIT_SIZE = (880, 720)
+TOLERANCE = 2.0
+
+
+def probe_minimized(pid, click):
+    """只识别本脚本子进程的可见主窗口，主动最小化并还原，不操作其他窗口。"""
+    import ctypes as c
+    from ctypes import wintypes as w
+    api = c.WinDLL("user32", use_last_error=True)
+    api.SetThreadDpiAwarenessContext(c.c_void_p(-4))
+    handles = []
+    callback = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+    api.GetWindowThreadProcessId.argtypes = (w.HWND, c.POINTER(w.DWORD))
+    for function in (api.IsWindowVisible, api.IsIconic, api.GetDpiForWindow):
+        function.argtypes = (w.HWND,)
+    api.GetClientRect.argtypes = (w.HWND, c.POINTER(w.RECT))
+    api.ShowWindowAsync.argtypes = (w.HWND, c.c_int)
+
+    @callback
+    def find(hwnd, _):
+        owner = w.DWORD()
+        api.GetWindowThreadProcessId(hwnd, c.byref(owner))
+        if owner.value == pid and api.IsWindowVisible(hwnd):
+            rect = w.RECT()
+            factor = api.GetDpiForWindow(hwnd) / 96
+            if api.GetClientRect(hwnd, c.byref(rect)) and abs(rect.right-SPLIT_SIZE[0]*factor) <= 3 and abs(rect.bottom-SPLIT_SIZE[1]*factor) <= 3:
+                handles.append(hwnd)
+        return True
+
+    api.EnumWindows(find, 0)
+    assert len(handles) == 1, handles
+    hwnd, = handles
+    dpi = api.GetDpiForWindow(hwnd)
+    click("h:widgets.window_icon.minimize")
+    try:
+        for _ in range(40):
+            time.sleep(0.05)
+            if api.IsIconic(hwnd):
+                break
+        assert api.IsIconic(hwnd), "没有进入系统最小化状态"
+        time.sleep(0.35)
+        rect = w.RECT()
+        assert api.GetClientRect(hwnd, c.byref(rect))
+        print("PROBE", json.dumps(dict(iconic=True, dpi=dpi, client_px=[rect.right, rect.bottom],
+              system_min_px=[api.GetSystemMetricsForDpi(k, dpi) for k in (57, 58)],
+              logical=[v * 96 / dpi for v in (rect.right, rect.bottom)])), flush=True)
+    finally:
+        api.ShowWindowAsync(hwnd, 9)
+        time.sleep(0.6)
+
+
+def check(exe: Path, output: Path, cycles=1, probe=False, scale=None) -> None:
     output.mkdir(parents=True, exist_ok=True)
     # 隔离当前用户配置、临时工作区及示例方案；不接触真实模型、原工程和求解器。
     session = Path(tempfile.mkdtemp(prefix="ui-", dir=output))
@@ -67,7 +119,8 @@ def check(exe: Path, output: Path) -> None:
             return s, keys
 
         def click(key):
-            call("click", id=key)
+            hit = call("click", id=key)
+            print("CLICK", key, hit.get("pos"), flush=True)
 
         def shot(name):
             call("screenshot", path=str(output / (name + ".png")))
@@ -114,14 +167,48 @@ def check(exe: Path, output: Path) -> None:
             click(NAV + "workbench")
             _, keys = state("chat")
             assert keys[COMPOSER]["value"] == typed
-            call("resize", w=880, h=720)
-            _, keys = state("chat")
-            assert keys[COMPOSER]["value"] == typed
-            click(NAV + "workbench")
-            state("workbench")
-            click(NAV + "chat")
-            _, keys = state("chat")
-            assert keys[COMPOSER]["value"] == typed
+            def verify_split(view):
+                s, active = state(view)
+                win = s["window"]
+                assert not s["collapsed"] and not win.get("minimized") and not win.get("layout_suspended"), win
+                assert abs(win["w"] - SPLIT_SIZE[0]) <= TOLERANCE and abs(win["h"] - SPLIT_SIZE[1]) <= TOLERANCE, win
+                if scale is not None:
+                    assert abs(win["scale"] - scale) < 0.01, win
+                required = [NAV + "chat", NAV + "workbench", WINDOW + "float", "h:plans.new"]
+                if view == "chat":
+                    required += [COMPOSER, "h:chat.composer.send", "h:chat.welcome.logo"]
+                    required += ["h:chat.examples." + key for key in ("geometry", "mesh", "solve_post", "full_flow")]
+                    # 窗口内不等于可见：标志和任务卡也必须完整位于阶段条、输入区之间。
+                    top = active["h:chat.welcome.logo"]["rect"][1]
+                    _, last_y, _, last_h = active["h:chat.examples.full_flow"]["rect"]
+                    bottom = active[COMPOSER]["rect"][1] - 42
+                    assert top >= 100 and last_y + last_h <= bottom, (top, last_y, last_h, bottom)
+                    print("VISIBLE", top, last_y + last_h, bottom, flush=True)
+                    assert active[COMPOSER]["value"] == typed
+                for key in required:
+                    x, y, w, h = active[key]["rect"]
+                    assert min(w, h) > 0 and min(x, y) >= -1 and x+w <= win["w"]+1 and y+h <= win["h"]+1, (key, x, y, w, h)
+                print("FRAME", s["frame"], "checked:", len(required), flush=True)
+
+            call("resize", w=SPLIT_SIZE[0], h=SPLIT_SIZE[1])
+            verify_split("chat")
+            if probe:
+                click(NAV + "workbench")
+                verify_split("workbench")
+                probe_minimized(app.pid, click)
+                verify_split("workbench")
+                click(NAV + "chat")
+                verify_split("chat")
+            for n in range(cycles):
+                click(NAV + "workbench")
+                verify_split("workbench")
+                if n == cycles - 1:
+                    shot("native-split-workbench")
+                click(NAV + "chat")
+                verify_split("chat")
+                if n == cycles - 1:
+                    shot("native-split-chat")
+                print("ROUNDTRIP", n+1, "PASS", flush=True)
             click(WINDOW + "float")
             s, keys = state("chat")
             assert s["window"]["w"] < 760
@@ -168,5 +255,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=Path, help="本次构建生成的 qflux-agent 可执行文件")
     parser.add_argument("--out", type=Path, default=Path(tempfile.gettempdir()) / "qfa-ui-check")
+    parser.add_argument("--cycles", type=int, default=1, help="880×720 工作台和对话往返次数")
+    parser.add_argument("--scale", type=float, help="核验系统缩放比例，如 1.25")
+    parser.add_argument("--probe-minimized", action="store_true", help="Windows 独立执行最小化诊断，不计入往返次数")
     opts = parser.parse_args()
-    check(opts.exe.resolve(strict=True), opts.out.resolve())
+    if opts.cycles < 1 or (opts.probe_minimized and os.name != "nt"):
+        parser.error("往返至少 1 次，最小化诊断仅支持 Windows")
+    check(opts.exe.resolve(strict=True), opts.out.resolve(), opts.cycles, opts.probe_minimized, opts.scale)

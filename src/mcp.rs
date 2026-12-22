@@ -156,7 +156,7 @@ impl McpClient {
             json!({
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": {},
-                "clientInfo": {"name": "qflux-agent", "version": env!("CARGO_PKG_VERSION")}
+                "clientInfo": {"name": "qflux-agent", "version": crate::VERSION}
             }),
             20,
         )?;

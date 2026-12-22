@@ -7,12 +7,24 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 fn main() {
+    // Cargo 不接受四段版本。只映射明确的 hotfix 元数据，不提前占用下一版本。
+    let package = std::env::var("CARGO_PKG_VERSION").unwrap();
+    let display = package.replace("+hotfix.", ".");
+    println!("cargo:rustc-env=QFA_DISPLAY_VERSION={display}");
     // Windows PE 资源：把应用图标嵌入 EXE，供资源管理器、任务栏与快捷方式读取。
     // 仅对 Windows 目标生效，兼容在非 Windows 主机上构建同一份源码。
     println!("cargo:rerun-if-changed=assets/Agent.ico");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut resources = winres::WindowsResource::new();
         resources.set_icon("assets/Agent.ico");
+        if package.contains("+hotfix.") {
+            let parts = display.split('.').map(|v| v.parse::<u16>().unwrap()).collect::<Vec<_>>();
+            assert_eq!(parts.len(), 4);
+            let packed = parts.into_iter().fold(0u64, |n, x| (n << 16) | u64::from(x));
+            resources.set("FileVersion", &display).set("ProductVersion", &display);
+            resources.set_version_info(winres::VersionInfo::FILEVERSION, packed);
+            resources.set_version_info(winres::VersionInfo::PRODUCTVERSION, packed);
+        }
         // 资源管理器「属性 → 详细信息」中体现作者与版权
         resources.set("CompanyName", "liuss");
         resources.set("LegalCopyright", "Copyright (c) liuss");

@@ -183,7 +183,7 @@ pub fn record_task(cfg:&Config,case:&Path,goal:&str,observations:Vec<Observation
     let (environment,environment_note)=environment(cfg);
     let evidence=Evidence {id:crate::run_store::unique_id(),goal:prefix(&redact(goal,cfg),800),
         case:case.file_name().unwrap_or_default().to_string_lossy().into(),created:crate::store::now_text(),
-        agent_version:env!("CARGO_PKG_VERSION").into(),environment,environment_note,failed,interrupted,
+        agent_version:crate::VERSION.into(),environment,environment_note,failed,interrupted,
         observations:observations.into_iter().rev().take(MAX_OBSERVATIONS).collect::<Vec<_>>().into_iter().rev().collect()};
     let directory=case.join(crate::store::DIR_AGENT).join("experience");fs::create_dir_all(&directory)?;
     let path=directory.join(format!("{}.task.json",evidence.id));fs::write(&path,serde_json::to_vec_pretty(&evidence)?)?;
@@ -433,7 +433,7 @@ fn retrieval_at(root:&Path,cfg:&Config,query:&str)->String {
         let Ok((index,_))=load_index(&meta.path.join(INDEX_PATH))else{continue;};
         for entry in index.entries {
             if entry.environment!=environment || entry.item.kind==Kind::Pending ||
-                (entry.item.category==Category::Agent && entry.agent_version!=env!("CARGO_PKG_VERSION")){continue;}
+                (entry.item.category==Category::Agent && entry.agent_version!=crate::VERSION){continue;}
             let grams=ngrams(&normalize(&format!("{} {} {}",entry.item.title,entry.item.scope,entry.item.action)));
             let score=tokens.intersection(&grams).count();
             if score>0{matches.push((score,meta.name.clone(),entry));}

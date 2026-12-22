@@ -76,7 +76,7 @@ impl App {
                     );
                     version_rect = ui
                         .label(
-                            RichText::new(format!("-v{}", env!("CARGO_PKG_VERSION")))
+                            RichText::new(format!("-v{}", crate::VERSION))
                                 .size(10.0)
                                 .color(pal.muted),
                         )
@@ -436,7 +436,7 @@ impl App {
                 ui.add_space(2.0);
                 ui.label(RichText::new("仿真助手").size(18.0).strong().color(pal.text));
                 ui.label(
-                    RichText::new(format!("版本 v{}", env!("CARGO_PKG_VERSION")))
+                    RichText::new(format!("版本 v{}", crate::VERSION))
                         .size(12.0)
                         .color(pal.muted),
                 );

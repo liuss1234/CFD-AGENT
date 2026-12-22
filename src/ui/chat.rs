@@ -24,10 +24,13 @@ impl App {
             .collect();
 
         if self.bubbles.is_empty() {
-            ui.add_space(20.0);
+            // 中等高度的消息区要同时放下标志、标题和任务卡；优先收紧装饰留白而非挤压输入框。
+            let compact = ui.clip_rect().height() < 520.0;
+            ui.add_space(if compact { 4.0 } else { 20.0 });
             ui.vertical_centered(|ui| {
-                // 标志：圆角方块内三条流程条，暗示「流程编排」
-                let (rect, _) = ui.allocate_exact_size(Vec2::splat(52.0), egui::Sense::hover());
+                let side = if compact { 34.0 } else { 52.0 };
+                let (rect, badge) = ui.allocate_exact_size(Vec2::splat(side), egui::Sense::hover());
+                crate::harness::on("h:chat.welcome.logo", crate::harness::Role::Label, &badge, "流程标志");
                 let painter = ui.painter();
                 painter.rect_filled(rect, CornerRadius::same(14), pal.accent_soft);
                 for (i, w) in [24.0_f32, 16.0, 20.0].into_iter().enumerate() {
@@ -41,20 +44,24 @@ impl App {
                         pal.accent,
                     );
                 }
-                ui.add_space(14.0);
+                ui.add_space(if compact { 4.0 } else { 14.0 });
                 ui.label(
                     RichText::new("这次想完成哪一步？")
                         .size(17.0)
                         .strong()
                         .color(pal.text),
                 );
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new("可以从建模开始，也可以导入已有模型或网格继续。")
-                        .size(11.0)
-                        .color(pal.muted),
+                ui.add_space(if compact { 2.0 } else { 6.0 });
+                // 窄窗按可用宽度排版，再用实际左上角绘制；居中的锚点不能作为字形左边界。
+                let hint = ui.painter().layout(
+                    "可以从建模开始，也可以导入已有模型或网格继续。".into(),
+                    egui::FontId::proportional(11.0),
+                    pal.muted,
+                    ui.available_width(),
                 );
-                ui.add_space(22.0);
+                let (line, _) = ui.allocate_exact_size(hint.size(), egui::Sense::hover());
+                ui.painter().galley(line.min, hint, pal.muted);
+                ui.add_space(if compact { 6.0 } else { 22.0 });
             });
 
             // 快速开始：小标题 + 细分割线
@@ -1379,15 +1386,17 @@ impl App {
         if self.busy || self.history_job.is_some() {
             self.task_feedback(ui);
         }
-        let jump = self.scroll_to_latest;
+        // 只对真实对话跟随最新消息。欢迎页使用独立滚动位置，避免继承长对话底部偏移。
+        let conversation = !self.bubbles.is_empty();
+        let jump = conversation && self.scroll_to_latest;
         self.scroll_to_latest = false;
         let mut example = None;
         let output = ScrollArea::vertical()
-            .id_salt("conversation")
+            .id_salt(if conversation { "conversation" } else { "chat-welcome" })
             .max_width(viewport_width)
             .drag_to_scroll(false)
             .auto_shrink([false, false])
-            .stick_to_bottom(true)
+            .stick_to_bottom(conversation)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 egui::Frame::NONE
@@ -1399,7 +1408,7 @@ impl App {
                     ui.scroll_to_cursor(Some(Align::BOTTOM));
                 }
             });
-        if output.content_size.y > output.inner_rect.height() + 12.0
+        if conversation && output.content_size.y > output.inner_rect.height() + 12.0
             && output.state.offset.y + output.inner_rect.height() < output.content_size.y - 24.0
         {
             // 用户回看历史时保持阅读位置；通过明确入口返回最新输出。

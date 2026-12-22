@@ -47,7 +47,7 @@ fn run() {
                 "capabilities": {"tools": {}},
                 "serverInfo": {
                     "name": "qflux-harness",
-                    "version": env!("CARGO_PKG_VERSION")
+                    "version": crate::VERSION
                 }
             })),
             "ping" => Ok(json!({})),

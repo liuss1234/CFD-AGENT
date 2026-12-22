@@ -1,6 +1,6 @@
 //! TF-QFLUX 首个本机执行适配器。桥接现有 GUI 作业，不再启动第二个求解器。
 //! 仅接管固定动作创建的、有明确 HEX8 交接类型的工程。手工工程沿用原路径。
-use super::execution::{capability, ExecutionAdapter};
+use super::execution::{capability, Dispatcher, ExecutionAdapter};
 use crate::{
     run_store,
     tools::{common::paths::resolve_case_path, solver},
@@ -17,6 +17,7 @@ use std::{
 
 pub(crate) const MESH: &str = "file:mesh.cgns.single_hex8_m.v1";
 mod inputs;
+mod recovery;
 #[cfg(test)]
 mod tests;
 const SOLVE: &str = "TF-QFLUX/solve.gui";
@@ -60,6 +61,8 @@ fn phase(s: &Value) -> Phase {
 #[serde(deny_unknown_fields)]
 struct Job {
     adapter_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dispatch_protocol: Option<u8>,
     uses: String,
     worker: String,
     run_id: String,
@@ -117,7 +120,7 @@ fn load(root: &Path) -> Result<Option<Job>> {
     if !p.try_exists()? {
         // 已经进入标准链路的案例不允许通过丢失票据降级到旧版直连。
         ensure!(
-            ![RESULT, STATUS, NATIVE]
+            ![RESULT, STATUS, NATIVE, recovery::SEND, recovery::CANCEL]
                 .iter()
                 .any(|f| root.join(f).exists()),
             "缺少本次提交票据，请核对运行记录，勿重投"
@@ -127,6 +130,7 @@ fn load(root: &Path) -> Result<Option<Job>> {
     let j: Job = serde_json::from_value(read(&p)?)?;
     ensure!(
         j.adapter_version == VERSION
+            && matches!(j.dispatch_protocol, None | Some(1))
             && j.uses == SOLVE
             && j.worker == "local"
             && j.step_id == "solve"
@@ -267,6 +271,7 @@ impl ExecutionAdapter for Local<'_> {
         let (_, digest) = mesh_info(self.root, &mesh)?;
         let job = Job {
             adapter_version: VERSION,
+            dispatch_protocol: Some(1),
             uses: SOLVE.into(),
             worker: "local".into(),
             run_id: run_store::unique_id(),
@@ -307,7 +312,10 @@ impl ExecutionAdapter for Local<'_> {
             .context("无法独占提交，本工程可能已有求解请求；请查 solver_status")?;
         f.write_all(&serde_json::to_vec_pretty(j)?)?;
         f.sync_all()?;
-        let response = send()?;
+        // 票据已落盘但发送标记尚未写入时中断，检查工具可区分未发送与传输不明。
+        recovery::mark_send(self.root, j)?;
+        let response =
+            send().context("提交回执待核查：请运行 --inspect-submission 案例根目录，勿重投")?;
         let event = self.submission(j)?;
         self.same_task(j, &event["native"])?;
         Ok(response)
@@ -317,6 +325,7 @@ impl ExecutionAdapter for Local<'_> {
         // 完成验收后历史证据只读；在验收前，查询失败不允许沿用旧的成功状态。
         let frozen = path(self.root, RESULT)?.try_exists()?;
         if !frozen {
+            recovery::preserve_legacy(self, j, &destination)?;
             run_store::write_json(
                 &destination,
                 &json!({"run_id":j.run_id,"phase":Phase::Unknown}),
@@ -324,7 +333,18 @@ impl ExecutionAdapter for Local<'_> {
         }
         let response = query()?;
         let s = output(&response.0)?;
-        self.same_task(j, &s)?;
+        let mut binding = recovery::inspect(self, j)?;
+        if binding["submission"] != "bound" {
+            // 保存观察而不认领最近一次任务，也不将它写入可供 collect 使用的 native 字段。
+            binding["observation"] =
+                json!({"state":s["state"],"task":s["task"],"project":s["project"]});
+            binding["phase"] = json!(Phase::Unknown);
+            if !frozen {
+                run_store::write_json(&destination, &binding)?;
+            }
+            return Ok((binding.to_string(), Vec::new()));
+        }
+        let task = self.same_task(j, &s)?;
         if !frozen {
             let mut observed = json!({"run_id":j.run_id,"phase":phase(&s),"native":s});
             // 先固定终态时的输入输出，防止在独立回读之前被同名工程或场文件顶替。
@@ -339,7 +359,19 @@ impl ExecutionAdapter for Local<'_> {
                     observed["qfx_sha256"] = json!(sha256(&path(self.root, &j.qfx)?)?);
                 }
             }
+            recovery::apply_cancel(self.root, j, task, &mut observed)?;
             run_store::write_json(&destination, &observed)?;
+            if let Some(intent) = observed.get("cancel_intent") {
+                let mut detail = s;
+                detail["cancel_intent"] = intent.clone();
+                detail["phase"] = observed["phase"].clone();
+                if matches!(phase(&detail), Phase::Running | Phase::Submitted)
+                    && intent["decision"] != "rejected"
+                {
+                    detail["next"] = json!("取消已受理或待核查，仍须查询原任务，不得重复取消");
+                }
+                return Ok((detail.to_string(), response.1));
+            }
         }
         Ok(response)
     }
@@ -357,13 +389,23 @@ impl ExecutionAdapter for Local<'_> {
             "已验收或已请求取消，未再次发送"
         );
         let destination = path(self.root, STATUS)?;
+        let (mut intent, record) = recovery::begin_cancel(self.root, j, task)?;
         run_store::write_json(
             &destination,
             &json!({"run_id":j.run_id,"phase":Phase::Unknown}),
         )?;
         // 配方在厂商进程中再次核对任务号，返回值只表示收到请求，不能标记为已停止。
-        let response = send()?;
+        let response = send().context("取消传输结果不明，保留意图；仅查询原任务，不重发")?;
         let receipt = output(&response.0)?;
+        if receipt["task"] == task && receipt["cancel_requested"].is_boolean() {
+            intent["decision"] = json!(if receipt["cancel_requested"] == true {
+                "accepted"
+            } else {
+                "rejected"
+            });
+            intent["receipt"] = receipt.clone();
+            run_store::write_json(&record, &intent)?;
+        }
         ensure!(
             receipt["task"] == task && receipt["cancel_requested"] == true,
             "原生取消请求未确认，请查询 solver_status"
@@ -375,12 +417,15 @@ impl ExecutionAdapter for Local<'_> {
         Ok(response)
     }
     fn collect(&self, j: &Job) -> Result<Value> {
-        self.describe()?;
         let setup = self.check_binding(j)?;
         let state = read(&path(self.root, STATUS)?)
             .context("先调用 solver_status 读取原任务终态，勿重复提交")?;
         let s = &state["native"];
         let task = self.same_task(j, s)?;
+        ensure!(
+            recovery::inspect(self, j)?["submission"] == "bound",
+            "提交证据变更，请人工核查"
+        );
         ensure!(
             state["run_id"] == j.run_id && phase(s) == Phase::Ended,
             "原生任务尚未正常结束，请查询 solver_status"
@@ -439,10 +484,7 @@ fn check_terminal_hashes(state: &Value, qfx_hash: &str, dat_hash: &str) -> Resul
 /// 验收与读回为同一入口；复查时重新验算并逐项对比，绝不把历史 JSON 当作当前证据。
 fn session(local: &Local, j: &Job, issue: bool) -> Result<Value> {
     let p = path(local.root, RESULT)?;
-    if issue && !p.try_exists()? {
-        local.probe()?;
-    }
-    let evidence = local.collect(j)?;
+    let evidence = Dispatcher(local).collect(j, issue && !p.try_exists()?)?;
     if !p.try_exists()? && issue {
         run_store::write_json(&p, &evidence)?;
     } else {
@@ -589,24 +631,37 @@ pub(crate) fn dispatch(
         {
             return send();
         }
-        return super::execution::launch(&local, id, send);
+        return Dispatcher(&local).launch(id, send);
     };
     ensure!(host == j.host, "原生会话不可跨宿主，原宿主为 {}", j.host);
-    local.probe()?;
+    let dispatch = Dispatcher(&local);
     match action {
-        "solver_status" => local.status(&j, send),
+        "solver_status" => dispatch.status(&j, send),
         "cancel_solver" => {
-            local.cancel(&j, args["task_id"].as_u64().context("未指定任务号")?, send)
+            dispatch.cancel(&j, args["task_id"].as_u64().context("未指定任务号")?, send)
         }
         "export_slice" => {
+            local.probe()?;
             let evidence = session(&local, &j, false)?;
             let reply = send()?;
             collect_images(&local, &j, id, &evidence, &reply.0)?;
             Ok(reply)
         }
         _ => bail!(
-            "本工程已绑定操作 {}，未重复提交；请查询 solver_status",
+            "本工程已登记操作 {}，未重复提交；请用 --inspect-submission 案例根目录 核对原票据及 solver_status",
             j.job_id
         ),
     }
+}
+
+/// 本地只读核查，不加载用户配置、不探测进程、不写历史状态。
+pub(crate) fn inspect_submission(root: &Path) -> Result<Value> {
+    let j = load(root)?.context("本案例没有标准提交票据")?;
+    recovery::inspect(
+        &Local {
+            root,
+            host: &j.host,
+        },
+        &j,
+    )
 }

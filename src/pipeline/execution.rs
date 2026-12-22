@@ -45,29 +45,62 @@ pub(super) trait ExecutionAdapter {
     fn collect(&self, job: &Self::Job) -> Result<Self::Output>;
 }
 
-/// 同步调度边界只知道生命周期，不拼接软件命令，也不持有未经用户确认的工作台草稿。
-pub(super) fn launch<A: ExecutionAdapter>(
-    adapter: &A,
-    op: &str,
-    send: impl FnOnce() -> Result<A::Reply>,
-) -> Result<A::Reply> {
-    adapter.describe()?;
-    adapter.probe()?;
-    let job = adapter.validate(op)?;
-    adapter.submit(&job, send)
+/// 统一入口不实现第二套工作流状态。只有 launch 可以创建新作业；恢复只能使用传入的旧绑定。
+pub(super) struct Dispatcher<'a, A: ExecutionAdapter>(pub(super) &'a A);
+
+impl<A: ExecutionAdapter> Dispatcher<'_, A> {
+    fn live(&self) -> Result<()> {
+        self.0.describe()?;
+        self.0.probe()
+    }
+    pub(super) fn launch(
+        &self,
+        op: &str,
+        send: impl FnOnce() -> Result<A::Reply>,
+    ) -> Result<A::Reply> {
+        self.live()?;
+        let job = self.0.validate(op)?;
+        self.0.submit(&job, send)
+    }
+    pub(super) fn status(
+        &self,
+        job: &A::Job,
+        query: impl FnOnce() -> Result<A::Reply>,
+    ) -> Result<A::Reply> {
+        self.live()?;
+        self.0.status(job, query)
+    }
+    pub(super) fn cancel(
+        &self,
+        job: &A::Job,
+        task: u64,
+        send: impl FnOnce() -> Result<A::Reply>,
+    ) -> Result<A::Reply> {
+        ensure!(task > 0, "必须指定有效任务号");
+        self.live()?;
+        self.0.cancel(job, task, send)
+    }
+    /// 首次签收验证宿主，已签收的历史证据只读复核不依赖在线窗口，也没有发送参数。
+    pub(super) fn collect(&self, job: &A::Job, first_issue: bool) -> Result<A::Output> {
+        self.0.describe()?;
+        if first_issue {
+            self.0.probe()?;
+        }
+        self.0.collect(job)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
     use std::cell::RefCell;
-    struct TestAdapter(RefCell<Vec<&'static str>>);
-
+    #[derive(Default)]
+    struct TestAdapter(RefCell<Vec<&'static str>>, Cell<bool>, Cell<bool>);
     impl ExecutionAdapter for TestAdapter {
         type Job = String;
         type Reply = bool;
         type Output = String;
-
         fn describe(&self) -> Result<()> {
             self.0.borrow_mut().push("describe");
             Ok(())
@@ -85,22 +118,74 @@ mod tests {
             self.0.borrow_mut().push("submit");
             send()
         }
-        fn status(&self, _: &String, query: impl FnOnce() -> Result<bool>) -> Result<bool> {
-            query()
+        fn status(&self, job: &String, query: impl FnOnce() -> Result<bool>) -> Result<bool> {
+            self.0.borrow_mut().push("status");
+            self.1.set(false);
+            ensure!(job == "controlled", "other job");
+            self.1.set(query()?);
+            Ok(self.1.get())
         }
-        fn cancel(&self, _: &String, _: u64, send: impl FnOnce() -> Result<bool>) -> Result<bool> {
-            send()
+        fn cancel(
+            &self,
+            job: &String,
+            task: u64,
+            send: impl FnOnce() -> Result<bool>,
+        ) -> Result<bool> {
+            self.0.borrow_mut().push("cancel");
+            ensure!(
+                job == "controlled" && task == 1 && !self.2.get(),
+                "wrong task or already cancelled"
+            );
+            self.2.set(send()?);
+            Ok(self.2.get())
         }
         fn collect(&self, job: &String) -> Result<String> {
+            self.0.borrow_mut().push("collect");
+            ensure!(
+                job == "controlled" && self.1.get() && !self.2.get(),
+                "not accepted"
+            );
             Ok(job.clone())
         }
     }
     #[test]
+    fn both_adapters_share_all_seven_lifecycle_calls() {
+        let a = TestAdapter::default();
+        let d = Dispatcher(&a);
+        let job = "controlled".to_owned();
+        d.launch(&job, || Ok(true)).unwrap();
+        assert!(d.collect(&job, true).is_err());
+        assert!(d.status(&job, || anyhow::bail!("lost")).is_err());
+        assert!(d.collect(&job, true).is_err());
+        assert!(d.status(&job, || Ok(true)).unwrap());
+        assert_eq!(d.collect(&job, true).unwrap(), job);
+        assert_eq!(a.0.borrow().iter().filter(|s| **s == "submit").count(), 1);
+        a.0.take();
+        d.collect(&job, false).unwrap();
+        assert_eq!(a.0.take(), ["describe", "collect"]);
+        let b = TestAdapter::default();
+        let d = Dispatcher(&b);
+        d.launch(&job, || Ok(true)).unwrap();
+        assert!(!d.status(&job, || Ok(false)).unwrap());
+        assert!(d.cancel(&job, 0, || panic!("bad task")).is_err());
+        assert!(d.cancel(&job, 1, || Ok(true)).unwrap());
+        assert!(d.cancel(&job, 1, || panic!("repeat")).is_err());
+        assert!(d.collect(&job, true).is_err());
+        let calls = b.0.take();
+        for name in [
+            "describe", "probe", "validate", "submit", "status", "cancel", "collect",
+        ] {
+            assert!(calls.contains(&name));
+        }
+    }
+    #[test]
     fn generic_launch_validates_before_dispatch_and_does_not_grant_manifest_execution() {
-        let test = TestAdapter(RefCell::new(vec![]));
-        assert!(launch(&test, "invalid", || panic!("invalid request executed")).is_err());
+        let test = TestAdapter::default();
+        assert!(Dispatcher(&test)
+            .launch("invalid", || panic!("invalid request executed"))
+            .is_err());
         assert_eq!(test.0.take(), ["describe", "probe", "validate"]);
-        assert!(launch(&test, "controlled", || Ok(true)).unwrap());
+        assert!(Dispatcher(&test).launch("controlled", || Ok(true)).unwrap());
         assert_eq!(test.0.take(), ["describe", "probe", "validate", "submit"]);
         assert!(capability(
             "ExampleLab/sample",

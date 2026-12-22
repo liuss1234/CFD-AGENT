@@ -14,7 +14,7 @@ fn fixture() -> (Fixture, Job) {
     }
     let host = format!("gui-{}", std::process::id());
     let j:Job=serde_json::from_value(json!({
-        "adapter_version":1,"uses":SOLVE,"worker":"local","run_id":"case01","step_id":"solve","attempt":1,
+        "dispatch_protocol":1,"adapter_version":1,"uses":SOLVE,"worker":"local","run_id":"case01","step_id":"solve","attempt":1,
         "job_id":"solve1","host":host,"qfx":"03_project/pipe.qfx","qfx_before":"before",
         "setup_sha256":"settings","mesh_sha256":"grid","expected_sha256":"manifest",
         "sources":{"geometry":"pipe.step","geometry_sha256":"g","msh":"pipe.msh","msh_sha256":"m"}
@@ -126,19 +126,29 @@ fn wrong_task_wrong_case_disconnect_and_cancel_receipt_are_distinct() {
     }
     let query = || reply(json!({"state":"running","task":1,"project":j.qfx}));
     a.status(&j, query).unwrap();
+    a.status(&j, || {
+        reply(json!({"state":"submitted","task":1,"project":j.qfx}))
+    })
+    .unwrap();
+    assert_eq!(state()["phase"], "submitted");
     assert!(a.cancel(&j, 2, || panic!("wrong task")).is_err());
     assert!(a
         .cancel(&j, 1, || reply(json!({"task":1,"cancel_requested":false})))
         .is_err());
     assert_eq!(state()["phase"], "unknown");
+    assert_eq!(
+        inspect_submission(&root.0).unwrap()["cancel"]["decision"],
+        "rejected"
+    );
     a.status(&j, query).unwrap();
     a.cancel(&j, 1, || reply(json!({"task":1,"cancel_requested":true})))
         .unwrap();
     assert_eq!(state()["phase"], "cancel_requested");
     assert!(a.cancel(&j, 1, || panic!("cancel twice")).is_err());
     for (vendor, expected) in [
+        // 仍排队时应同时保留厂商 submitted 和本地取消意图。
+        ("submitted", "cancel_requested"),
         ("cancelled", "cancelled"),
-        ("submitted", "submitted"),
         ("failed", "failed"),
         ("idle", "unknown"),
         ("succeeded", "ended"),
@@ -147,6 +157,7 @@ fn wrong_task_wrong_case_disconnect_and_cancel_receipt_are_distinct() {
             reply(json!({"state":vendor,"task":1,"project":j.qfx,"exit_code":0}))
         })
         .unwrap();
+        assert_eq!(state()["native"]["state"], vendor);
         assert_eq!(state()["phase"], expected);
     }
     assert!(a.status(&j, || bail!("disconnected")).is_err());
@@ -277,4 +288,227 @@ fn same_name_replaced_before_independent_field_read_is_rejected() {
     assert!(check().is_err());
     fs::remove_file(root.0.join(TICKET)).unwrap();
     assert!(load(&root.0).is_err(), "票据丢失不得跳过标准验收");
+}
+
+#[test]
+fn pm70_cancel_then_running_then_cancel() {
+    let (root, j) = fixture();
+    let a = Local {
+        root: &root.0,
+        host: &j.host,
+    };
+    a.submit(&j, || {
+        receipt(&root.0, &j);
+        reply(json!({"submitted":true}))
+    })
+    .unwrap();
+    let count = std::cell::Cell::new(0);
+    let cancel = || {
+        count.set(count.get() + 1);
+        reply(json!({"task":1,"cancel_requested":true}))
+    };
+    let poll = || reply(json!({"state":"running","task":1,"project":j.qfx}));
+    let state = || {
+        read(&root.0.join(STATUS)).unwrap()["phase"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let call = |id: &str| {
+        dispatch(
+            &root.0,
+            &j.host,
+            &json!({"action":"cancel_solver","task_id":1,"operation_id":id}),
+            cancel,
+        )
+    };
+    a.status(&j, poll).unwrap();
+    call("cancel_a").unwrap();
+    let before = state();
+    assert!(call("cancel_repeat").is_err());
+    a.status(&j, poll).unwrap();
+    let polled = state();
+    let resend = call("cancel_b").is_ok();
+    println!("PM70-CANCEL: before_poll={before} after_poll={polled} accepted_second_cancel={resend} cancel_send_count={}", count.get());
+    assert_eq!(
+        count.get(),
+        1,
+        "duplicate cancellation for the same still active task"
+    );
+}
+#[test]
+fn pm70_submit_interrupted_before_native_receipt() {
+    let (root, j) = fixture();
+    let a = Local {
+        root: &root.0,
+        host: &j.host,
+    };
+    assert!(a
+        .submit(&j, || bail!("transport closed before receipt"))
+        .is_err());
+    let checked = a
+        .status(&j, || {
+            reply(json!({"state":"idle","task":1,"project":j.qfx}))
+        })
+        .unwrap();
+    let v = output(&checked.0).unwrap();
+    let can_status = v["state"] == "unknown"
+        && v["submission"] == "possibly_sent"
+        && v["auto_resubmit"] == false;
+    assert!(can_status && v["observation"]["task"] == 1 && v.get("task").is_none());
+    let retried = dispatch(
+        &root.0,
+        &j.host,
+        &json!({"action":"start_solver","operation_id":"newop"}),
+        || panic!("should never auto-retry"),
+    );
+    println!(
+        "PM70-UNKNOWN: ticket={} receipt={} status_ok={can_status} resubmit_allowed={}",
+        root.0.join(TICKET).exists(),
+        root.0
+            .join("00_agent/gui_operations/op-solve1.json")
+            .exists(),
+        retried.is_ok()
+    );
+    assert!(retried.is_err());
+}
+
+#[test]
+fn interrupt_after_ticket_or_send_then_late_binding_only_by_original_receipt() {
+    let (root, j) = fixture();
+    let root = &root.0;
+    let local = Local {
+        root,
+        host: &j.host,
+    };
+    let ticket = root.join(TICKET);
+    run_store::write_json(&ticket, &serde_json::to_value(&j).unwrap()).unwrap();
+    let inspect = || inspect_submission(root).unwrap();
+    assert_eq!(inspect()["submission"], "not_sent");
+    assert!(!root.join(STATUS).exists());
+    let retry = || {
+        dispatch(
+            root,
+            &j.host,
+            &json!({"action":"start_solver","operation_id":"other"}),
+            || panic!("resubmit"),
+        )
+    };
+    assert!(retry().is_err());
+    recovery::mark_send(root, &j).unwrap();
+    assert_eq!(inspect()["submission"], "possibly_sent");
+    let file = root.join("00_agent/gui_operations/op-solve1.json");
+    run_store::write_json(&file, &json!({"state":"submitted"})).unwrap();
+    assert_eq!(inspect()["submission"], "review_required");
+    let query = || reply(json!({"state":"running","task":1,"project":j.qfx}));
+    let status = local.status(&j, query).unwrap();
+    assert_eq!(output(&status.0).unwrap()["state"], "unknown");
+    assert!(local.collect(&j).is_err());
+    assert!(dispatch(
+        root,
+        "gui-99",
+        &json!({"action":"solver_status"}),
+        || panic!("wrong host")
+    )
+    .is_err());
+    receipt(root, &j);
+    assert!(local.status(&j, || bail!("offline")).is_err());
+    let restored = load(root).unwrap().unwrap();
+    let local = Local {
+        root,
+        host: &restored.host,
+    };
+    assert_eq!(inspect()["submission"], "bound");
+    assert_eq!(inspect()["task"], 1);
+    local.status(&restored, query).unwrap();
+    assert_eq!(read(&root.join(STATUS)).unwrap()["phase"], "running");
+    assert!(retry().is_err());
+    println!("F02: not_sent -> possibly_sent -> review_required -> bound; submit retries=0");
+}
+
+#[test]
+fn accepted_or_uncertain_cancel_survives_restart_and_disconnect() {
+    for accepted in [true, false] {
+        let (root, j) = fixture();
+        let root = &root.0;
+        let local = Local {
+            root,
+            host: &j.host,
+        };
+        local
+            .submit(&j, || {
+                receipt(root, &j);
+                reply(json!({}))
+            })
+            .unwrap();
+        let poll = || reply(json!({"state":"running","task":1,"project":j.qfx}));
+        local.status(&j, poll).unwrap();
+        let count = std::cell::Cell::new(0);
+        let cancel = || {
+            count.set(count.get() + 1);
+            if !accepted {
+                bail!("lost transport")
+            }
+            reply(json!({"task":1,"cancel_requested":true}))
+        };
+        assert_eq!(local.cancel(&j, 1, cancel).is_ok(), accepted);
+        let recovered = load(root).unwrap().unwrap();
+        let next = Local {
+            root,
+            host: &recovered.host,
+        };
+        assert!(next.status(&recovered, || bail!("offline")).is_err());
+        for i in 0..3 {
+            next.status(&recovered, poll).unwrap();
+            assert!(dispatch(
+                root,
+                &j.host,
+                &json!({"action":"cancel_solver","operation_id":format!("c{i}"),"task_id":1}),
+                cancel
+            )
+            .is_err());
+        }
+        assert_eq!(count.get(), 1);
+        assert_eq!(
+            inspect_submission(root).unwrap()["cancel"]["decision"],
+            if accepted { "accepted" } else { "unconfirmed" }
+        );
+        next.status(&j, || {
+            reply(json!({"state":"cancelled","task":1,"project":j.qfx}))
+        })
+        .unwrap();
+        assert_eq!(read(&root.join(STATUS)).unwrap()["phase"], "cancelled");
+        println!(
+            "F01: accepted={accepted} restart+disconnect+3 polls; sends={}",
+            count.get()
+        );
+    }
+}
+
+#[test]
+fn older_ticket_is_not_assumed_unsent_and_accepted_cancel_survives_upgrade() {
+    let (root, mut j) = fixture();
+    j.dispatch_protocol = None;
+    let root = &root.0;
+    run_store::write_json(&root.join(TICKET), &serde_json::to_value(&j).unwrap()).unwrap();
+    assert_eq!(
+        inspect_submission(root).unwrap()["submission"],
+        "review_required"
+    );
+    receipt(root, &j);
+    run_store::write_json(&root.join(STATUS),&json!({"run_id":j.run_id,"phase":"cancel_requested",
+        "native":{"task":1,"project":j.qfx,"state":"running"},"cancel":{"task":1,"cancel_requested":true}})).unwrap();
+    let a = Local {
+        root,
+        host: &j.host,
+    };
+    a.status(&j, || {
+        reply(json!({"task":1,"project":j.qfx,"state":"running"}))
+    })
+    .unwrap();
+    assert!(a.cancel(&j, 1, || panic!("旧版未决取消不得重发")).is_err());
+    assert_eq!(
+        inspect_submission(root).unwrap()["cancel"]["decision"],
+        "accepted"
+    );
 }

@@ -122,6 +122,9 @@ impl App {
     }
 
     pub(super) fn screen(&mut self, ui: &mut Ui, ctx: &egui::Context) -> Option<String> {
+        if layout_suspended(ctx) {
+            return None;
+        }
         if self.collapsed {
             self.collapsed_ui(ui, ctx);
             return None;
@@ -889,4 +892,26 @@ fn checks(ui: &mut Ui, pal: Palette, data: &Snapshot) {
         matrix(ui, pal, &vals, 2);
     }
     ui.colored_label(pal.muted, "单项验收不代表整案收敛或报告完整。");
+}
+
+#[test]
+fn iconic_frame_never_becomes_a_floating_navigation_target() {
+    let (mut app, _rx, _tx) = super::tests::fixture();
+    let ctx = super::tests::context();
+    app.input = "保留未发送内容".into();
+    app.board.mode = LayoutMode::Split;
+    app.view = View::Workbench;
+    for (w, h, paused) in [(159.1875, 27.1875, true), (880., 720., false)] {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(w,h))),
+            ..Default::default()
+        };
+        let _ = ctx.run(raw, |ctx| {
+            assert_eq!(layout_suspended(ctx), paused);
+            egui::CentralPanel::default().show(ctx, |ui| { app.screen(ui, ctx); });
+        });
+        assert_eq!(app.board.mode, LayoutMode::Split);
+        assert!(app.view == View::Workbench && !app.collapsed);
+        assert_eq!(app.input, "保留未发送内容");
+    }
 }

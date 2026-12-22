@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import sys
 
 import gmsh
 import h5py
@@ -209,6 +210,8 @@ def export(source, units, freecad_bin):
             raise ValueError("转换期间 MSH 已变化，未发布产物")
         report = dict(units="m", regions={zone: region}, source_sha256=source_hash,
                       artifact_type="file:mesh.cgns.single_hex8_m.v1",
+                      exporter={"python": {"version": sys.version.split()[0], "executable": sys.executable},
+                                "gmsh_api": getattr(gmsh, "__version__", None)},
                       sha256=digest(tmpfile))
         check = Path(tmp) / "expected.json"
         check.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")

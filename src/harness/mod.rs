@@ -26,6 +26,7 @@ static MOCK: Mutex<Option<MockCfg>> = Mutex::new(None);
 /// 控件角色：只用于状态树标注，不参与布局。
 #[derive(Clone, Copy)]
 pub enum Role {
+    Label,
     Button,
     Toggle,
     Radio,
@@ -38,6 +39,7 @@ pub enum Role {
 impl Role {
     pub fn as_str(self) -> &'static str {
         match self {
+            Role::Label => "label",
             Role::Button => "button",
             Role::Toggle => "toggle",
             Role::Radio => "radio",
@@ -306,6 +308,7 @@ fn save_shot(
 
 fn snapshot(ctx: &egui::Context, view: &str, alive: bool, busy: bool, collapsed: bool) -> Value {
     let size = ctx.screen_rect().size();
+    let (minimized, maximized, focused) = ctx.input(|i| (i.viewport().minimized, i.viewport().maximized, i.focused));
     BUF.with(|buf| {
         let b = buf.borrow();
         let nodes: Vec<Value> = b
@@ -330,7 +333,9 @@ fn snapshot(ctx: &egui::Context, view: &str, alive: bool, busy: bool, collapsed:
             // 运行状态与布局无关：收起、切换页签后输入栏和停止按钮都不在节点树中。
             "busy": busy,
             "collapsed": collapsed,
-            "window": {"w": size.x, "h": size.y, "scale": ctx.pixels_per_point()},
+            "window": {"w": size.x, "h": size.y, "scale": ctx.pixels_per_point(),
+                "minimized":minimized, "maximized":maximized, "focused":focused,
+                "layout_suspended":crate::ui::layout_suspended(ctx)},
             "duplicate_ids": b.dup,
             "nodes": nodes,
             "mock_llm": mock_base_url(),

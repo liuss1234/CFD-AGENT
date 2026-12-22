@@ -280,6 +280,21 @@ fn structured_pipe() -> Result<()> {
             && a.wf.post_done,
         "报告、复现卡或状态不完整"
     );
+    // 首算即核对新版本写入的终态指纹；不得走无终态指纹的旧工程兼容分支。
+    let terminal: Value =
+        serde_json::from_slice(&fs::read(root.join("00_agent/pipeline/status.json"))?)?;
+    ensure!(
+        terminal["phase"] == "ended"
+            && terminal["dat_sha256"] == ev["dat_sha256"]
+            && terminal["qfx_sha256"] == ev["qfx_sha256"],
+        "缺失终态文件指纹"
+    );
+    let card: Value = serde_json::from_slice(&fs::read(html.with_extension("card.json"))?)?;
+    ensure!(
+        card["agent_version"] == crate::VERSION && card["missing"] == json!([]),
+        "版本错误或复现卡有缺项：{}",
+        card["missing"]
+    );
     println!(
         "PASS {:.2}s {} {ev}",
         started.elapsed().as_secs_f64(),

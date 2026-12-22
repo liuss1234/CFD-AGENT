@@ -1,0 +1,213 @@
+{
+  "schema": 1,
+  "version": "0.1.70.1",
+  "mode": "controlled_real_gui",
+  "run_id": "20261222-145724-1797922644853589600-34124-57",
+  "run_date": "2026-12-22",
+  "agent_tools": [
+    {
+      "tool": "create_case",
+      "action": "",
+      "duration_s": 0.04
+    },
+    {
+      "tool": "run_geometry",
+      "action": "",
+      "duration_s": 4.84
+    },
+    {
+      "tool": "run_mesh",
+      "action": "02_mesh/pipe.geo",
+      "duration_s": 4.19
+    },
+    {
+      "tool": "qflux_validate",
+      "action": "02_mesh/pipe.cgns",
+      "duration_s": 1.21
+    },
+    {
+      "tool": "qflux_execute",
+      "action": "inspect",
+      "duration_s": 0.58
+    },
+    {
+      "tool": "qflux_execute",
+      "action": "init_project",
+      "duration_s": 1.29
+    },
+    {
+      "tool": "qflux_execute",
+      "action": "set_material",
+      "duration_s": 0.45
+    },
+    {
+      "tool": "qflux_execute",
+      "action": "convert_boundary",
+      "duration_s": 0.59
+    },
+    {
+      "tool": "qflux_execute",
+      "action": "save_project",
+      "duration_s": 0.79
+    },
+    {
+      "tool": "qflux_validate",
+      "action": "03_project/pipe.qfx",
+      "duration_s": 1.14
+    },
+    {
+      "tool": "qflux_precheck",
+      "action": "",
+      "duration_s": 0.22
+    },
+    {
+      "tool": "qflux_execute",
+      "action": "start_solver",
+      "duration_s": 0.7
+    },
+    {
+      "tool": "qflux_execute",
+      "action": "solver_status",
+      "duration_s": 0.32
+    },
+    {
+      "tool": "qflux_execute",
+      "action": "solver_status",
+      "duration_s": 0.34
+    },
+    {
+      "tool": "qflux_execute",
+      "action": "solver_status",
+      "duration_s": 0.4
+    },
+    {
+      "tool": "qflux_verify",
+      "action": "",
+      "duration_s": 1.89
+    },
+    {
+      "tool": "qflux_execute",
+      "action": "export_slice",
+      "duration_s": 3.21
+    },
+    {
+      "tool": "qflux_report",
+      "action": "",
+      "duration_s": 1.91
+    }
+  ],
+  "gui_actions": {
+    "inspect": 1,
+    "solver_status": 3,
+    "convert_boundary": 1,
+    "init_project": 1,
+    "export_slice": 1,
+    "save_project": 1,
+    "start_solver": 1,
+    "set_material": 1
+  },
+  "total_s": 38.38,
+  "tools_count": 18,
+  "tools_failed": 0,
+  "retries": 0,
+  "notes": "18 Agent tool calls; external CGNS conversion included in wall time, not counted as an Agent tool. No paid model.",
+  "model": {
+    "requests": 0,
+    "tokens": 0,
+    "cached": 0,
+    "usage_missing": 0
+  },
+  "versions": {
+    "freecad": "1.1.1",
+    "gmsh_cli": "5.0.0-git-9294c5a",
+    "gmsh_api": "4.15.2",
+    "qflux_core": "TF-QFLUX Core 5707",
+    "python_stages": {
+      "export": "3.11.9",
+      "field": "3.8.0",
+      "geometry": "3.11.14",
+      "mesh": "3.11.9"
+    },
+    "package": "0.1.70+hotfix.1"
+  },
+  "solver": {
+    "cores": 2,
+    "max_iterations": 300,
+    "residual_limit": 1e-06,
+    "save_interval": 10
+  },
+  "physics": {
+    "density_kg_m3": 997.0,
+    "energy": false,
+    "gravity": false,
+    "inlet_velocity": 0.01,
+    "momentum_scheme": "FirstUpwind",
+    "outlet_gauge_pressure_Pa": 0.0,
+    "reference_pressure_Pa": 101325.0,
+    "temperature_K": 300.0,
+    "turbulence": "Laminar",
+    "viscosity_Pa_s": 0.00089,
+    "wall": "no-slip"
+  },
+  "mesh": {
+    "nodes": 5945,
+    "cells": 5280,
+    "element_types": {
+      "Hexahedron 8": 5280
+    },
+    "min_sicn": 0.27788404484008167,
+    "min_volume": 1.114329959193518e-09,
+    "min_det_jac": 9.42069125764705e-11
+  },
+  "measurements": {
+    "imbalance_pct": 4.908750474262684e-07,
+    "iteration": 89,
+    "mass_error": 3.800000028184036e-12,
+    "mass_in": -0.0007741277639,
+    "mass_out": 0.0007741277677,
+    "pressure_drop": 0.41422420991,
+    "pressure_in": 0.41422420991,
+    "pressure_out": -1.1948439106e-17,
+    "residuals": {
+      "U.x": 6.72e-09,
+      "U.y": 2.0578e-07,
+      "U.z": 1.0326e-07,
+      "continuity": 8.0466e-07
+    }
+  },
+  "relative_to_0.414224_pa_pct": 5.067547992343435e-05,
+  "inputs": {
+    "geometry": "01_geometry/pipe.step",
+    "geometry_sha256": "5133a4a008bba74ae98bc8eeeb5f92e8cd7c0191d5d595486fab9ead6f6af56d",
+    "msh": "02_mesh/pipe.msh",
+    "msh_sha256": "32e1fc8ebb7cfc740451f24273a04a4dc89cea0e212e7bf8c0b99632dcc79e24"
+  },
+  "cgns_sha256": "b2221016658f52c9695b9a2554074c07b742e78a1ee1e30d3c6bd4820f4416d0",
+  "qfx_sha256": "948f216581d56673ec41dfac2e2a3f10f1ebf7b234a2a5037a0c436afbe4e039",
+  "dat_sha256": "f042aa882c1498b1347a6ece74b7abcdb7e5e4e0235d546d967ef5c1f1fb696d",
+  "native_images": [
+    {
+      "file": "speed.png",
+      "sha256": "82469c172826ad59cd0033ddabe40d07c8069d18d626322c8b667e86dfcd3ff6"
+    },
+    {
+      "file": "pressure.png",
+      "sha256": "4d8f27f7c649214741434f19b215e9fc5c2c061fdc435c780825168a519c2e87"
+    },
+    {
+      "file": "residual.png",
+      "sha256": "df9f1a41af44bcda2c583e696034ccaa6447e12e2a69360f7c7af846692978bc"
+    }
+  ],
+  "html_sha256": "11c3fce7f77b6f9b254244204ed38c2fd72cc20c7697240d87cbfd6eee6bdd2f",
+  "card_sha256": "518e5f11216bbdba76ea65458eab1184ea0b02b682b5a3653401939f12e7614c",
+  "terminal_hashes_verified": true,
+  "source_sha256": "06edcbc25b4afdacd98ba1a2e55599cc644fb5c1cdce368b257f9f84b6196e71",
+  "build_sha256": {
+    "desktop": "613d4968b224bbbe1d0b27c907131655886ef33a8e5468238062092e1689c2fa",
+    "test": "59ed66f768c4df6180c095b6a4792721f55ff9be8aca4c49f33d06e354c040dd"
+  },
+  "archive_tree_sha256": "2bedad40b2ca7c62029857dc7336a9e6cfddb6073068a2729083c9961bb894dc",
+  "archive_sha256": "96dbb549711f0f82f7aec6eb2a6ce60b02dc5bbacf9b74b41cd3a89ad75ab74e",
+  "archive_files": 91
+}

@@ -100,7 +100,11 @@ pub(super) fn check_artifact(
         crate::validation::Observation::Process(process) => outcome.process("validation", process),
         crate::validation::Observation::Report(report) => observed_report = Some(report.clone()),
     });
-    if let Some(report) = observed_report {
+    if let Some(mut report) = observed_report {
+        // 将本次 CLI 的首行版本与本次独立读取的网格摘要放在同一验收报告。
+        if kind=="mesh" {
+            if let Some(cli)=outcome.metrics.get("gmsh_cli") {report["gmsh_cli"]=cli.clone();}
+        }
         outcome.report(path, kind, &report, result.is_ok());
         if result.is_ok() {
             if let Some(digest) = report["input_sha256"].as_str() {
@@ -223,11 +227,15 @@ pub(super) fn run_and_report_with_outcome(
     let emit = &mut *ctx.emit;
     let recorded_outcome = outcome;
     let mut diagnostics = Diagnostics::default();
+    let mut cli_version = None;
     let outcome = crate::process::run(
         spec,
         &cancel,
         crate::process::Limits::with_timeout(timeout_mins),
         |is_err, line| {
+            if cli_version.is_none() && title=="网格划分" {
+                cli_version=gmsh_banner(line).map(str::to_owned);
+            }
             diagnostics.observe(line);
             wf.push_log(line);
             emit(ToolEv::Log(line.to_string()));
@@ -248,7 +256,13 @@ pub(super) fn run_and_report_with_outcome(
         }
     };
 
-    if let Some(record) = recorded_outcome { record.process("command", &outcome); }
+    if let Some(record) = recorded_outcome {
+        record.process("command", &outcome);
+        if let Some(version)=cli_version {
+            record.metrics.insert("gmsh_cli".into(),serde_json::json!({"version":version,
+                "executable":spec.program,"source":"Gmsh Running banner"}));
+        }
+    }
     let ok = outcome.success;
     let code_text = if outcome.timed_out {
         format!("超时（{timeout_mins} 分钟）已结束进程树")
@@ -349,4 +363,18 @@ mod diagnostic_tests {
         }
         assert!(d.summary("").chars().count() < 780);
     }
+}
+
+/// 只解析建网进程本次的启动横幅，不从尾部进度或安装目录猜版本。
+fn gmsh_banner(line:&str)->Option<&str> {
+    let (_,suffix)=line.split_once("Running '")?;
+    let v=suffix.rsplit_once("' [Gmsh ")?.1.split_once(',')?.0;
+    (v.len()<=64 && v.as_bytes().first()?.is_ascii_digit() &&
+        v.bytes().all(|b|b.is_ascii_alphanumeric() || b".-+_".contains(&b))).then_some(v)
+}
+
+#[test]
+fn gmsh_cli_not_python_api_version(){
+    assert_eq!(gmsh_banner("Info    : Running 'gmsh.exe -3 f.geo' [Gmsh 5.0.0-git-9294c5a, 1 node]"),Some("5.0.0-git-9294c5a"));
+    assert_eq!(gmsh_banner("gmsh.__version__ = 4.15.2"),None);
 }

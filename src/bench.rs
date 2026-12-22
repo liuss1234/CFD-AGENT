@@ -685,7 +685,7 @@ pub fn cli(args: &[String]) -> Result<i32> {
     });
     let summary = Summary {
         suite: suite.clone(),
-        agent_version: env!("CARGO_PKG_VERSION").into(),
+        agent_version: crate::VERSION.into(),
         naming_version: crate::boundary_names::naming_version().into(),
         generated_at: crate::store::now_text(),
         planned: if suite == EXTENSION { results.len() } else { PLANNED },
@@ -804,7 +804,7 @@ mod tests {
         let page = std::fs::read_to_string(directory.join("bench-latest.html")).unwrap();
         assert!(page.contains("Bench v0"));
         assert!(!page.contains("http://") && !page.contains("https://"));
-        let versioned = directory.join(format!("bench-v{}.json", env!("CARGO_PKG_VERSION")));
+        let versioned = directory.join(format!("bench-v{}.json", crate::VERSION));
         assert!(versioned.is_file(), "版本产物文件名必须稳定");
         let _ = std::fs::remove_dir_all(directory);
     }

@@ -199,7 +199,16 @@ if __name__ == '__main__':
     request = json.loads(job.read_text(encoding='utf-8'))
     source = Path(request['input'])
     report_path = Path(request['report'])
-    result = {'kind': 'field', 'valid': False}
+    result = {'kind': 'field', 'valid': False, 'agent_version': request.get('agent_version'),
+              'python': {'version': sys.version.split()[0], 'executable': sys.executable}}
+    # 只在实际读场进程中记录配套 Core，复现卡生成时不得用后来的安装版本倒填。
+    try:
+        info = (Path(request['qflux_home']) / 'Core' / 'info').read_text(encoding='utf-8-sig')
+        version = next(s.strip()[8:].strip() for s in info.splitlines() if s.strip().startswith('version:'))
+        if version and all(c in '0123456789.' for c in version) and len(version) <= 48:
+            result['qflux_core'] = version
+    except (StopIteration, KeyError, OSError, UnicodeError, TypeError):
+        result['core_note'] = 'Core/info 未提供可识别的版本号'
     try:
         result['input_sha256']=sha256(source)
         qfx=Path(request['qfx'])

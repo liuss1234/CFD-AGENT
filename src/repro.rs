@@ -2,6 +2,7 @@
 //!
 //! 只读案例内已有记录与配置；缺字段写“未记录”，不猜测、不写入密钥。
 
+mod provenance;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -273,7 +274,7 @@ fn stages(root: &Path) -> (Value, Vec<String>) {
 }
 
 /// 采集复现卡；`root` 为案例目录。
-pub fn build(root: &Path, cfg: &crate::config::Config) -> Result<Card> {
+pub fn build(root: &Path, _cfg: &crate::config::Config) -> Result<Card> {
     if !root.is_dir() {
         anyhow::bail!("案例目录不存在：{}", root.display());
     }
@@ -294,35 +295,7 @@ pub fn build(root: &Path, cfg: &crate::config::Config) -> Result<Card> {
         "geometry": geometry,
         "mesh": mesh,
     });
-    let env_script = Path::new(cfg.qflux.env_script.trim());
-    let environment = json!({
-        "qflux_root": if cfg.qflux.root.trim().is_empty() { json!("未记录") } else { json!(cfg.qflux.root.trim()) },
-        "qflux_version": qflux_version(&cfg.qflux.root).unwrap_or_else(|| "未记录".into()),
-        "cores": cfg.qflux.cores,
-        "mpi": if cfg.qflux.mpi.trim().is_empty() { json!("未记录") } else { json!(cfg.qflux.mpi.trim()) },
-        "env_script": if cfg.qflux.env_script.trim().is_empty() {
-            json!("未记录")
-        } else {
-            json!({"path": cfg.qflux.env_script.trim(), "sha256": if env_script.is_file() { crate::validation::sha256(env_script).unwrap_or_else(|_| "未记录".into()) } else { "未记录".into() }})
-        },
-        "freecad": tool_entry(&cfg.geometry.exe, &["FreeCADCmd.exe", "FreeCADCmd", "freecadcmd"]),
-        "gmsh": tool_entry(&cfg.mesh.exe, &["gmsh.exe", "gmsh"]),
-        "python": tool_entry(&cfg.mesh.gui_python, &["python.exe", "python3", "python"]),
-    });
     let mesh_report = crate::precheck::latest_report(root, "mesh").map(|(_, report)| report);
-    if mesh_report.is_none() {
-        missing.push("网格回读版本：未记录（没有已接受的 mesh 回读报告）".into());
-    }
-    let mut environment = environment;
-    environment["gmsh_version_from_report"] = json!(mesh_report
-        .as_ref()
-        .and_then(|report| report["gmsh_version"].as_str())
-        .unwrap_or("未记录"));
-    if let Some((_, cad)) = crate::precheck::latest_report(root, "geometry") {
-        if cad["freecad_version"].is_string() {
-            environment["freecad"]["version"] = cad["freecad_version"].clone();
-        }
-    }
     let mut checks = json!({
         "precheck": read_json(root, "precheck/latest.json").map(|record| json!({
             "passed": record["gate"]["passed"], "blockers": record["gate"]["blockers"],
@@ -343,6 +316,7 @@ pub fn build(root: &Path, cfg: &crate::config::Config) -> Result<Card> {
             missing.push("尚无本次原生窗口导出签收记录".into());
         }
     }
+    let environment=provenance::capture(root,&inputs,&checks,&mut missing);
     let naming = json!({
         "version": crate::boundary_names::naming_version(),
         "canonical": crate::boundary_names::specs().iter().map(|spec| spec.name.clone()).collect::<Vec<_>>(),
@@ -351,7 +325,7 @@ pub fn build(root: &Path, cfg: &crate::config::Config) -> Result<Card> {
     let mut card = Card {
         schema: SCHEMA,
         generated_at: crate::store::now_text(),
-        agent_version: env!("CARGO_PKG_VERSION").into(),
+        agent_version: crate::VERSION.into(),
         naming_version: crate::boundary_names::naming_version().into(),
         case_id: case_id(root),
         run_id,
@@ -375,37 +349,6 @@ fn read_json(root: &Path, relative: &str) -> Option<Value> {
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
 }
 
-/// QFLUX 版本：优先读安装目录内的版本文件，不启动商业程序。
-fn qflux_version(root: &str) -> Option<String> {
-    let root = Path::new(root.trim());
-    if !root.is_dir() {
-        return None;
-    }
-    for name in ["version.txt", "VERSION", "version.json", "ReleaseNotes.txt"] {
-        let path = root.join(name);
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            let line = text.lines().find(|line| !line.trim().is_empty())?;
-            return Some(line.trim().chars().take(80).collect());
-        }
-    }
-    // 批次号是核心组件版本，不冒充 GUI 产品版本。
-    let core = std::fs::read_to_string(root.join("Core/info")).ok()?;
-    let version = core.lines().find_map(|l|l.trim().strip_prefix("version:"))?.trim();
-    (!version.is_empty() && version.len() <= 48 && version.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
-        .then(||format!("TF-QFLUX Core {version}"))
-}
-
-/// 工具版本不在此处探测（避免复现卡生成触发外部进程），只记录配置与可执行性。
-fn tool_entry(value: &str, defaults: &[&str]) -> Value {
-    if value.trim().is_empty() {
-        return json!({"configured": "未记录", "version": "未记录", "note": "未配置，未探测"});
-    }
-    match crate::adapters::detect_exe(value, defaults) {
-        Some(path) => json!({"configured": value.trim(), "resolved": path.display().to_string(), "version": "未记录（生成复现卡不启动外部进程）"}),
-        None => json!({"configured": value.trim(), "version": "未记录", "note": "未定位到可执行文件"}),
-    }
-}
-
 /// 落盘到 `00_agent/repro/card.json`，返回路径。
 pub fn export(root: &Path, card: &Card) -> Result<PathBuf> {
     let directory = root.join(crate::store::DIR_AGENT).join("repro");
@@ -426,7 +369,9 @@ pub fn summary(card: &Card) -> Vec<(String, String)> {
         ("网格路径".into(), card.inputs["mesh"]["path"].as_str().unwrap_or("未记录").into()),
         ("核数".into(), card.environment["cores"].to_string()),
         ("FreeCAD 版本".into(), card.environment["freecad"]["version"].as_str().unwrap_or("未记录").into()),
-        ("Gmsh 读回版本".into(), card.environment["gmsh_version_from_report"].as_str().unwrap_or("未记录").into()),
+        ("Gmsh 建网 CLI".into(), card.environment["gmsh"]["version"].as_str().unwrap_or("未记录").into()),
+        ("网格回读 Python".into(), card.environment["python"]["version"].as_str().unwrap_or("未记录").into()),
+        ("Gmsh 读回 API".into(), card.environment["gmsh_version_from_report"].as_str().unwrap_or("未记录").into()),
         ("QFLUX 版本".into(), card.environment["qflux_version"].as_str().unwrap_or("未记录").into()),
         ("确定性哈希".into(), card.deterministic_hash.clone()),
     ]
@@ -490,6 +435,31 @@ mod tests {
         assert_eq!(qfx_input(&root).unwrap()["path"], "03_project/fan.qfx");
         std::fs::write(&sibling, b"another project").unwrap();
         assert!(qfx_input(&root).is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn build_version_history_and_comparison_are_distinct() {
+        let root = root("version");
+        let mut cfg = crate::config::Config::default();
+        let current = build(&root, &cfg).unwrap();
+        assert_eq!(current.agent_version, env!("CARGO_PKG_VERSION").replace("+hotfix.", "."));
+        // 历史 JSON 必须保持原版本。不能给旧回执补上当前机器的 Python、Core 或 CLI。
+        let mut raw = serde_json::to_value(&current).unwrap();
+        raw["agent_version"] = json!("0.1.70");
+        raw["environment"] = json!({"gmsh_version_from_report":"4.15.2"});
+        let older: Card = serde_json::from_value(raw).unwrap();
+        assert_eq!(older.agent_version, "0.1.70");
+        assert!(summary(&older).iter().any(|(name,v)|name=="Gmsh 建网 CLI" && v=="未记录"));
+        let mut previous = current.clone();
+        previous.agent_version = older.agent_version;
+        assert_ne!(hash(&previous.deterministic()),current.deterministic_hash);
+        std::fs::create_dir_all(root.join("Core")).unwrap();
+        std::fs::write(root.join("Core/info"),"version: 99999").unwrap();
+        cfg.qflux.root = root.to_string_lossy().into_owned();
+        let again=build(&root,&cfg).unwrap();
+        assert_eq!(again.environment, current.environment);
+        assert!(again.missing.iter().any(|msg|msg.contains("Core")));
         let _ = std::fs::remove_dir_all(root);
     }
 
