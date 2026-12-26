@@ -87,15 +87,7 @@ impl App {
         self.board.recent_workspace = None;
         self.evidence = None;
         self.result_files.clear();
-        self.jobs_rx = None;
-        self.jobs.clear();
-        self.jobs_error = None;
-        self.jobs_refreshed = None;
-        self.jobs_unreadable = 0;
-        self.jobs_inspect = None;
-        self.jobs_expanded = None;
-        self.jobs_pending_stop = None;
-        self.jobs_pending_resolve = None;
+        self.reset_job_panel();
         self.output_viewer = Default::default();
     }
 

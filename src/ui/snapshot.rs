@@ -132,7 +132,7 @@ fn toolbar_previews(directory: &std::path::Path) {
     }
 }
 
-fn update_textures(
+pub(super) fn update_textures(
     textures: &mut HashMap<egui::TextureId, egui::ColorImage>,
     frame: &egui::FullOutput,
 ) {

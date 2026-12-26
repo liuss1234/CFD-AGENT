@@ -270,3 +270,25 @@ fn native_monitor_table_rejects_mixed_evidence() {
     fs::write(&settings,b"{}").unwrap();
     assert!(read().is_none());
 }
+
+/// 历史案例没有阶段解释器时，HTML 必须逐项列出和独立卡片相同的缺项。
+#[test]
+fn review71_html_reports_stage_gaps_from_card() {
+    let case = make("stage-gaps", 1000, 0.43, 150.0, false);
+    let report = build(&case.root, &crate::config::Config::default()).unwrap();
+    let raw = std::fs::read(report.path.with_extension("card.json")).unwrap();
+    let saved: Card = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(saved.missing, report.card.missing);
+    assert!(!report.html.contains("所有必填字段均有记录"));
+    for (key, label) in [
+        ("geometry", "几何"), ("mesh", "网格"), ("export", "CGNS 导出"), ("field", "末场回读"),
+    ] {
+        assert!(saved.environment["python_stages"][key].is_null());
+        for field in ["版本", "路径"] {
+            let item = saved.missing.iter().find(|item| {
+                item.contains(label) && item.contains("Python") && item.contains(field)
+            }).unwrap_or_else(|| panic!("缺少 {label} Python {field}"));
+            assert!(report.html.contains(&format!("<li>{}</li>", escape(item))));
+        }
+    }
+}

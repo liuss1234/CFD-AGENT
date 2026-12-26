@@ -58,6 +58,7 @@ mod solver_job;
 mod skill;
 mod store;
 mod sweep;
+mod task_view;
 mod telemetry;
 mod templates;
 mod textdecode;
@@ -71,6 +72,10 @@ mod workflow_config;
 static TEST_TURN_LIMIT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
 
 fn main() -> eframe::Result<()> {
+    // 只读任务列表早于配置、模型和 GUI 初始化，不允许用此入口发起或取消任务。
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--list-tasks") {
+        std::process::exit(task_view::cli(&std::env::args_os().skip(2).collect::<Vec<_>>()));
+    }
     if std::env::args_os().nth(1).is_some_and(|a|a=="--inspect-submission"){
         let args=std::env::args_os().skip(2).collect::<Vec<_>>();
         let result=match args.as_slice(){
@@ -78,7 +83,14 @@ fn main() -> eframe::Result<()> {
             _=>Err(anyhow::anyhow!("用法：--inspect-submission 原始案例根目录")),
         };
         match result{
-            Ok(v)=>{println!("{v}");return Ok(());}
+            Ok(v) => {
+                println!("{v}");
+                // 半写票据也输出结构化核查指引，仍以退出码 2 区分文件损坏和正常核查。
+                if v.get("error").is_some() {
+                    std::process::exit(2);
+                }
+                return Ok(());
+            }
             Err(e)=>{println!("{}",serde_json::json!({"state":"unknown","error":format!("{e:#}"),"executable":false,"auto_resubmit":false}));std::process::exit(2);}
         }
     }

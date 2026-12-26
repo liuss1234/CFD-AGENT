@@ -18,6 +18,8 @@ use std::{
 pub(crate) const MESH: &str = "file:mesh.cgns.single_hex8_m.v1";
 mod inputs;
 mod recovery;
+mod review;
+pub(crate) mod tasks;
 #[cfg(test)]
 mod tests;
 const SOLVE: &str = "TF-QFLUX/solve.gui";
@@ -120,9 +122,10 @@ fn load(root: &Path) -> Result<Option<Job>> {
     if !p.try_exists()? {
         // 已经进入标准链路的案例不允许通过丢失票据降级到旧版直连。
         ensure!(
-            ![RESULT, STATUS, NATIVE, recovery::SEND, recovery::CANCEL]
+            ![RESULT, STATUS, NATIVE, recovery::SEND]
                 .iter()
-                .any(|f| root.join(f).exists()),
+                .any(|f| root.join(f).exists())
+                && !recovery::has_cancel(root)?,
             "缺少本次提交票据，请核对运行记录，勿重投"
         );
         return Ok(None);
@@ -202,6 +205,10 @@ impl Local<'_> {
             self.root,
             &format!("00_agent/gui_operations/op-{}.json", j.job_id),
         )?)?;
+        self.submission_from(j, &op)
+    }
+    /// 读盘恢复与原提交入口共用同一回执校验，不用最新任务替代原操作。
+    fn submission_from(&self, j: &Job, op: &Value) -> Result<Value> {
         ensure!(
             op["host"] == j.host
                 && op["id"] == j.job_id
@@ -324,7 +331,9 @@ impl ExecutionAdapter for Local<'_> {
         let destination = path(self.root, STATUS)?;
         // 完成验收后历史证据只读；在验收前，查询失败不允许沿用旧的成功状态。
         let frozen = path(self.root, RESULT)?.try_exists()?;
-        if !frozen {
+        // 先核对原派发链。未绑定时只返回观察结果，不覆盖此前可能用于人工核查的状态。
+        let mut binding = recovery::inspect(self, j)?;
+        if !frozen && binding["submission"] == "bound" {
             recovery::preserve_legacy(self, j, &destination)?;
             run_store::write_json(
                 &destination,
@@ -333,15 +342,14 @@ impl ExecutionAdapter for Local<'_> {
         }
         let response = query()?;
         let s = output(&response.0)?;
-        let mut binding = recovery::inspect(self, j)?;
+        // 查询期间回执也可能发生变化；有过绑定的任务须再次核验才能更新状态。
+        if binding["submission"] == "bound" {
+            binding = recovery::inspect(self, j)?;
+        }
         if binding["submission"] != "bound" {
-            // 保存观察而不认领最近一次任务，也不将它写入可供 collect 使用的 native 字段。
             binding["observation"] =
                 json!({"state":s["state"],"task":s["task"],"project":s["project"]});
             binding["phase"] = json!(Phase::Unknown);
-            if !frozen {
-                run_store::write_json(&destination, &binding)?;
-            }
             return Ok((binding.to_string(), Vec::new()));
         }
         let task = self.same_task(j, &s)?;
@@ -376,6 +384,13 @@ impl ExecutionAdapter for Local<'_> {
         Ok(response)
     }
     fn cancel(&self, j: &Job, task: u64, send: impl FnOnce() -> Result<Reply>) -> Result<Reply> {
+        let binding = recovery::inspect(self, j)?;
+        ensure!(
+            binding["submission"] == "bound",
+            "取消未下发：{}；{}",
+            binding["reason"].as_str().unwrap_or("未核实任务"),
+            binding["next"].as_str().unwrap_or("请人工核查")
+        );
         let state = read(&path(self.root, STATUS)?)?;
         let s = &state["native"];
         ensure!(
@@ -656,12 +671,13 @@ pub(crate) fn dispatch(
 
 /// 本地只读核查，不加载用户配置、不探测进程、不写历史状态。
 pub(crate) fn inspect_submission(root: &Path) -> Result<Value> {
-    let j = load(root)?.context("本案例没有标准提交票据")?;
-    recovery::inspect(
-        &Local {
-            root,
-            host: &j.host,
-        },
-        &j,
-    )
+    let j = match load(root) {
+        Ok(job) => job.context("本案例没有标准提交票据")?,
+        Err(_) => return Ok(review::damaged_ticket(root)),
+    };
+    let local = Local {
+        root,
+        host: &j.host,
+    };
+    Ok(review::read(&local, &j).binding)
 }

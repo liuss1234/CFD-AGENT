@@ -99,12 +99,6 @@ fn describe(
         ("几何回读 FreeCAD", &env["freecad"]["version"]),
         ("建网 Gmsh CLI 启动横幅", &env["gmsh"]["version"]),
         ("网格回读 Gmsh API", &env["gmsh_version_from_report"]),
-        ("回读 Python", &env["python"]["version"]),
-        (
-            "CGNS 导出 Python",
-            &env["python_stages"]["export"]["version"],
-        ),
-        ("末场回读 Python", &env["python_stages"]["field"]["version"]),
         ("末场回读 QFLUX Core", &env["qflux_core"]),
         ("几何阶段 Agent", &env["stage_agents"]["geometry"]),
         ("网格阶段 Agent", &env["stage_agents"]["mesh"]),
@@ -116,11 +110,32 @@ fn describe(
             ));
         }
     }
-    if !env["python"]["executable"]
-        .as_str()
-        .is_some_and(|s| !s.trim().is_empty())
-    {
-        missing.push("网格回读 Python 解释器路径未记录：无有效 sys.executable".into());
+    // 各阶段可能使用不同的内置解释器；只依据当时的回执判断，不查当前机器路径。
+    for (stage, label) in [
+        ("geometry", "几何回读"),
+        ("mesh", "网格回读"),
+        ("export", "CGNS 导出"),
+        ("field", "末场回读"),
+    ] {
+        let python = &env["python_stages"][stage];
+        if !known(&python["version"]) {
+            let reason = match python["version"].as_str().map(str::trim) {
+                None | Some("") => "缺少与产物匹配的阶段版本记录",
+                _ => "阶段回执中的版本未知或无效",
+            };
+            missing.push(format!("{label} Python 版本未记录：{reason}"));
+        }
+        let path = python["executable"].as_str().unwrap_or_default().trim();
+        let reason = if path.is_empty() {
+            Some("阶段回执中的 sys.executable 缺失或为空")
+        } else if path.eq_ignore_ascii_case("unknown") || matches!(path, "未记录" | "未知") {
+            Some("阶段回执中的 sys.executable 为未知值")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            missing.push(format!("{label} Python 解释器路径未记录：{reason}"));
+        }
     }
     env
 }
@@ -144,14 +159,66 @@ pub(super) fn capture(
     )
 }
 
+#[cfg(test)]
+fn stage_records() -> [Value; 4] {
+    [
+        json!({"freecad_version":"1.1.1","agent_version":crate::VERSION,
+            "python":{"version":"3.11.14","executable":"test/FreeCADCmd"}}),
+        json!({"gmsh_cli":{"version":"5.0.0-git-9294c5a"},"gmsh_version":"4.15.2","agent_version":crate::VERSION,
+            "python":{"version":"3.11.4","executable":"test/python"}}),
+        json!({"python":{"version":"3.12.0","executable":"test/export-python"}}),
+        json!({"qflux_core":"5707","agent_version":crate::VERSION,
+            "python":{"version":"3.8.0","executable":"test/pyQFlux"}}),
+    ]
+}
+
+/// 逐项删除或污染独立阶段的一条记录，其他三个阶段的成功不能替代它。
+#[test]
+fn review71_python_provenance_matrix() {
+    let mut failures = vec![];
+    for (i, (stage, label)) in [
+        ("geometry", "几何"),
+        ("mesh", "网格"),
+        ("export", "CGNS 导出"),
+        ("field", "末场回读"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        for (key, bad, field) in [
+            ("version", None, "版本"),
+            ("version", Some("Unknown"), "版本"),
+            ("executable", None, "路径"),
+            ("executable", Some(" \t "), "路径"),
+            ("executable", Some("unknown"), "路径"),
+        ] {
+            let mut records = stage_records();
+            let python = records[i]["python"].as_object_mut().unwrap();
+            if let Some(raw) = bad {
+                python.insert(key.into(), json!(raw));
+            } else {
+                python.remove(key);
+            }
+            let [cad, mesh, export, readback] = &records;
+            let mut missing = vec![];
+            let env = describe(cad, mesh, readback, export, &json!(2), &mut missing);
+            assert_eq!(env["python_stages"][*stage], records[i]["python"]);
+            if missing.len() != 1
+                || !missing[0].contains(label)
+                || !missing[0].contains("Python")
+                || !missing[0].contains(field)
+                || !missing[0].contains('：')
+            {
+                failures.push(format!("{stage}/{key} {bad:?}: {missing:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 #[test]
 fn separate_stage_versions_and_do_not_backfill_legacy() {
-    let cad = json!({"freecad_version":"1.1.1","agent_version":crate::VERSION});
-    let mut mesh = json!({"gmsh_cli":{"version":"5.0.0-git-9294c5a"},"gmsh_version":"4.15.2","agent_version":crate::VERSION,
-        "python":{"version":"3.11.4","executable":"test/python"}});
-    let field =
-        json!({"qflux_core":"5707","agent_version":crate::VERSION,"python":{"version":"3.10.0"}});
-    let export = json!({"python":{"version":"3.12.0"}});
+    let [cad, mut mesh, export, field] = stage_records();
     let mut missing = vec![];
     let v = describe(&cad, &mesh, &field, &export, &json!(2), &mut missing);
     assert!(missing.is_empty());

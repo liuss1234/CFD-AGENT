@@ -352,11 +352,11 @@ pub struct App {
     /// 本次进入结果页后的刷新次数（用于验证离开页面不再自动刷新）
     jobs_refresh_count: usize,
     jobs_error: Option<String>,
-    jobs_expanded: Option<String>,
+    task_panel: jobs::TaskPanel,
     /// 结果页「预检与证据」卡片状态（按需刷新，不每帧读盘）
     evidence: Option<evidence::EvidenceView>,
     /// 后台任务列表读取（避免在 UI 线程扫描目录）
-    jobs_rx: Option<Receiver<crate::solver_job::JobList>>,
+    jobs_rx: Option<Receiver<jobs::ReadResult>>,
     /// 后台知识库扫描/PDF 预热结果
     kb_docs_rx: Option<Receiver<Vec<kb::DocMeta>>>,
     /// 中止/标记失败的后台任务
@@ -491,7 +491,7 @@ impl App {
             jobs_refreshed: None,
             jobs_refresh_count: 0,
             jobs_error: None,
-            jobs_expanded: None,
+            task_panel: Default::default(),
             evidence: None,
             jobs_rx: None,
             kb_docs_rx: None,
@@ -1320,7 +1320,11 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // 后台扫描/列表读取未就绪时保持重绘，否则结果要等一次输入才刷新。
-        if self.jobs_rx.is_some() || self.kb_docs_rx.is_some() {
+        if self.jobs_rx.is_some()
+            || self.jobs_task.is_some()
+            || self.task_panel.inspect_rx.is_some()
+            || self.kb_docs_rx.is_some()
+        {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
         crate::harness::frame_begin();

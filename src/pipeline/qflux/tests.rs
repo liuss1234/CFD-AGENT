@@ -222,12 +222,13 @@ fn audit_delivered_pipe() -> Result<()> {
     );
     let reports =
         fs::read_dir(root.join("04_results/reports"))?.collect::<std::io::Result<Vec<_>>>()?;
-    let html = reports
+    // 与离线验包一致：尚无受信签收清单时，不能按文件名或时间挑选版本。
+    let mut pages = reports
         .iter()
         .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == "html"))
-        .max()
-        .context("无报告")?;
+        .filter(|p| p.extension().is_some_and(|e| e == "html"));
+    let html = pages.next().context("无报告")?;
+    ensure!(pages.next().is_none(), "存在多份报告，无法确定签收件");
     let text = fs::read_to_string(&html)?;
     let card = read(&html.with_extension("card.json"))?;
     ensure!(
@@ -235,6 +236,39 @@ fn audit_delivered_pipe() -> Result<()> {
             && card["checks"]["native"] == native
             && card["checks"]["execution"] == read(&root.join(RESULT))?,
         "复现卡与运行不符"
+    );
+    // 只在内存里从原始阶段证据重建卡片，不调用写盘报告接口，也不修改历史卡。
+    let rebuilt = crate::repro::build(&root, &crate::config::Config::default())?;
+    let stages = &rebuilt.environment["python_stages"];
+    if let Some(original) = card["environment"].get("python_stages") {
+        ensure!(stages == original, "重建与签收的阶段解释器不一致");
+        if card["missing"] == json!([]) {
+            ensure!(
+                rebuilt.missing.is_empty(),
+                "完整卡出现缺项：{:?}",
+                rebuilt.missing
+            );
+        }
+    } else if card["agent_version"] == "0.1.70" {
+        ensure!(
+            stages
+                .as_object()
+                .is_some_and(|s| s.len() == 4 && s.values().all(Value::is_null)),
+            "旧案例不应补入当前环境的解释器信息"
+        );
+        ensure!(
+            rebuilt
+                .missing
+                .iter()
+                .filter(|m| m.contains("Python"))
+                .count()
+                == 8,
+            "旧案例应列明四阶段的版本与路径缺项"
+        );
+    }
+    println!(
+        "内存重建卡片：签收版本 {}，缺项 {:?}",
+        card["agent_version"], rebuilt.missing
     );
     for plot in plots.fields.iter().chain(plots.chart.iter()) {
         ensure!(
@@ -511,4 +545,311 @@ fn older_ticket_is_not_assumed_unsent_and_accepted_cancel_survives_upgrade() {
         inspect_submission(root).unwrap()["cancel"]["decision"],
         "accepted"
     );
+}
+
+/// 票据之外的线索只能用于提示冲突，单份或多份都不能认领任务。
+#[test]
+fn review71_contradictory_records_are_read_only() {
+    for (record, data) in [
+        (
+            STATUS,
+            json!({"run_id":"case01","phase":"ended","native":{"state":"succeeded","task":1}}),
+        ),
+        (RESULT, json!({"run":{"run_id":"case01"},"native_task":1})),
+        (NATIVE, json!({"run_id":"case01","host":"gui-2"})),
+        (
+            recovery::CANCEL,
+            json!({"run_id":"case01","decision":"accepted","task":1}),
+        ),
+    ] {
+        let (dir, j) = fixture();
+        let root = &dir.0;
+        run_store::write_json(&root.join(TICKET), &serde_json::to_value(&j).unwrap()).unwrap();
+        run_store::write_json(&root.join(record), &data).unwrap();
+        let v = inspect_submission(root).unwrap();
+        assert_eq!(v["submission"], "review_required", "{record}: {v}");
+        assert_eq!(v["evidence"]["downstream"][0]["path"], record);
+        assert_eq!(v["evidence"]["downstream"][0]["relation"], "same_run");
+        assert!(v.get("task").is_none() && v["auto_resubmit"] == false && v["executable"] == false);
+        assert!(dispatch(
+            root,
+            &j.host,
+            &json!({"action":"start_solver","operation_id":"new"}),
+            || panic!("冲突时不得重投")
+        )
+        .is_err());
+        assert_eq!(read(&root.join(record)).unwrap(), data);
+    }
+}
+
+/// 用户重复查询不能把冲突证据覆盖为 unknown，也不能用临近任务替代原回执。
+#[test]
+fn review71_live_poll_preserves_unbound_evidence() {
+    let (dir, j) = fixture();
+    let root = &dir.0;
+    let local = Local {
+        root,
+        host: &j.host,
+    };
+    run_store::write_json(&root.join(TICKET), &serde_json::to_value(&j).unwrap()).unwrap();
+    let state = json!({"run_id":j.run_id,"phase":"ended","native":{"state":"succeeded","task":1}});
+    run_store::write_json(&root.join(STATUS), &state).unwrap();
+    let poll = || reply(json!({"state":"running","task":42,"project":j.qfx}));
+    let response = local.status(&j, poll).unwrap();
+    let checked = output(&response.0).unwrap();
+    assert_eq!(checked["submission"], "review_required");
+    assert!(checked.get("task").is_none());
+    assert_eq!(read(&root.join(STATUS)).unwrap(), state);
+    assert!(local.status(&j, || bail!("断连")).is_err());
+    assert_eq!(read(&root.join(STATUS)).unwrap(), state);
+    assert!(local
+        .cancel(&j, 42, || panic!("不得取消未认领任务"))
+        .is_err());
+}
+
+/// 操作号只取自完整票据。半写票据即使旁边有可解析的状态也不得反推身份。
+#[test]
+fn review71_damaged_records_explain_manual_review() {
+    for (name, bytes) in [
+        (TICKET, "{\"run_id\":\"case01\","),
+        (recovery::SEND, "  "),
+        (recovery::SEND, "{"),
+    ] {
+        let (dir, j) = fixture();
+        let root = &dir.0;
+        if name != TICKET {
+            run_store::write_json(&root.join(TICKET), &serde_json::to_value(&j).unwrap()).unwrap();
+        }
+        run_store::write_json(
+            &root.join(STATUS),
+            &json!({"run_id":j.run_id,"phase":"ended"}),
+        )
+        .unwrap();
+        fs::write(root.join(name), bytes).unwrap();
+        let v = inspect_submission(root).unwrap();
+        assert_eq!(v["submission"], "review_required");
+        assert_eq!(v["state"], "unknown");
+        assert!(v["reason"].as_str().unwrap().contains(name));
+        assert!(v["next"].as_str().unwrap().contains("人工核查"));
+        assert_eq!(v["evidence"]["downstream"][0]["path"], STATUS);
+        assert!(v.get("task").is_none() && v["auto_resubmit"] == false && v["executable"] == false);
+        if name == TICKET {
+            assert!(v.get("run_id").is_none() && v.get("operation_id").is_none());
+        } else {
+            assert_eq!(v["run_id"], j.run_id);
+        }
+        assert_eq!(fs::read_to_string(root.join(name)).unwrap(), bytes);
+        assert!(dispatch(
+            root,
+            &j.host,
+            &json!({"action":"start_solver","operation_id":"other"}),
+            || panic!("损坏回执不得重投")
+        )
+        .is_err());
+    }
+}
+
+/// 产品复验：同一原生任务在被明确拒绝一次、随后已受理时，若丢失第一条
+/// 已拒绝的记录，不能把尚在处理的第二条取消意图当成不存在。
+#[test]
+fn pm71_rejected_then_accepted_history_gap() {
+    for gap in [false, true] {
+        let (dir, j) = fixture();
+        let root = &dir.0;
+        let local = Local { root, host: &j.host };
+        local.submit(&j, || {
+            receipt(root, &j);
+            reply(json!({"submitted": true}))
+        }).unwrap();
+        let poll = || reply(json!({"state":"running","task":1,"project":j.qfx}));
+        let attempts = std::cell::Cell::new(0usize);
+        // 整个测试仅使用计数回调，不连接 QFLUX、MCP、网络或真实任务。
+        let request = |id: &str, accept: bool| {
+            dispatch(root, &j.host, &json!({
+                "action":"cancel_solver", "task_id":1, "operation_id":id
+            }), || {
+                attempts.set(attempts.get() + 1);
+                reply(json!({"task":1,"cancel_requested":accept}))
+            })
+        };
+        local.status(&j,poll).unwrap();
+        assert!(request("rejected",false).is_err());
+        local.status(&j,poll).unwrap();
+        request("accepted",true).unwrap();
+        assert_eq!(attempts.get(),2);
+        let first = root.join(recovery::CANCEL);
+        let second = root.join("00_agent/pipeline/cancel-2.json");
+        assert_eq!(read(&first).unwrap()["decision"],"rejected");
+        assert_eq!(read(&second).unwrap()["decision"],"accepted");
+        assert!(local.status(&j,|| bail!("simulated disconnect")).is_err());
+        if gap {
+            // 移开临时夹具中的第一份拒绝记录，模拟不完整恢复，不改动任何交付文件。
+            fs::rename(&first,root.join("held-rejected.json")).unwrap();
+        }
+        let restored = load(root).unwrap().unwrap();
+        let next = Local { root, host: &restored.host };
+        let inspected = inspect_submission(root).unwrap_or_default();
+        let polled = next.status(&restored,poll);
+        let prior = read(&root.join(STATUS)).unwrap();
+        let sent = request("new_operation_id",true).is_ok();
+        println!("PM71_CANCEL gap={gap} original_second={} binding={} cancel_seen={} poll_ok={} phase={} third_ok={sent} send_count={}",
+            read(&second).unwrap()["decision"],inspected["submission"],inspected.get("cancel").is_some(),
+            polled.is_ok(),prior["phase"],attempts.get());
+        assert_eq!(attempts.get(),2,"the already accepted cancellation was sent again");
+    }
+}
+
+/// 只生成本地意图夹具，明确拒绝和受理都必须有对应任务的原生回执。
+fn cancel_fixture(j: &Job, n: usize, decision: &str) -> Value {
+    let mut v = json!({"run_id":j.run_id,"host":j.host,"operation_id":j.job_id,"qfx":j.qfx,
+        "task":1,"attempt":n,"decision":decision});
+    if decision != "unconfirmed" {
+        v["receipt"] = json!({"task":1,"cancel_requested":decision=="accepted"});
+    }
+    v
+}
+
+/// 覆盖中间缺号、末槽孤立、未决后续写、身份或回执矛盾、截断、合法 JSON 残片。
+#[test]
+fn pm71_conflicts_are_read_only_at_every_cancel_entry() {
+    for case in [
+        "middle",
+        "last",
+        "pending",
+        "accepted",
+        "foreign",
+        "host",
+        "project",
+        "operation",
+        "task",
+        "index",
+        "wrong-receipt",
+        "false-rejection",
+        "short",
+        "partial",
+        "cached",
+    ] {
+        let (dir, j) = fixture();
+        let root = &dir.0;
+        let a = Local {
+            root,
+            host: &j.host,
+        };
+        a.submit(&j, || {
+            receipt(root, &j);
+            reply(json!({}))
+        })
+        .unwrap();
+        let poll = || reply(json!({"state":"running","task":1,"project":j.qfx}));
+        a.status(&j, poll).unwrap();
+        let first = root.join(recovery::CANCEL);
+        let decision = match case {
+            "pending" => "unconfirmed",
+            "accepted" => "accepted",
+            _ => "rejected",
+        };
+        if case != "last" {
+            run_store::write_json(&first, &cancel_fixture(&j, 1, decision)).unwrap();
+        }
+        let n = match case {
+            "middle" => 3,
+            "last" => 16,
+            _ => 2,
+        };
+        let file = root.join(format!("00_agent/pipeline/cancel-{n}.json"));
+        let mut v = cancel_fixture(&j, n, if n == 2 { "rejected" } else { "unconfirmed" });
+        match case {
+            "foreign" => v["run_id"] = json!("other"),
+            "host" => v["host"] = json!("gui-0"),
+            "project" => v["qfx"] = json!("03_project/another.qfx"),
+            "operation" => v["operation_id"] = json!("other"),
+            "task" => v["task"] = json!(2),
+            "index" => v["attempt"] = json!(1),
+            "wrong-receipt" => v["receipt"]["task"] = json!(2),
+            "false-rejection" => v["receipt"]["cancel_requested"] = json!(true),
+            "partial" => v["receipt"] = Value::Null,
+            _ => (),
+        }
+        if case == "short" {
+            fs::write(&file, b"{").unwrap();
+        } else if case == "cached" {
+            let mut state = read(&root.join(STATUS)).unwrap();
+            state["cancel_intent"] = cancel_fixture(&j, 2, "unconfirmed");
+            run_store::write_json(&root.join(STATUS), &state).unwrap();
+        } else {
+            run_store::write_json(&file, &v).unwrap();
+        }
+        let snapshot =
+            || [first.clone(), file.clone(), root.join(STATUS)].map(|p| fs::read(p).ok());
+        let original = snapshot();
+        let inspect = inspect_submission(root).unwrap();
+        assert_eq!(
+            inspect["submission"], "review_required",
+            "{case}: {inspect}"
+        );
+        assert!(inspect.get("task").is_none());
+        assert_eq!(inspect["evidence"]["verified_task"], 1);
+        assert!(inspect["auto_resubmit"] == false && inspect["executable"] == false);
+        if matches!(case, "short" | "partial") {
+            assert!(inspect["error"].is_string());
+            assert_eq!(
+                inspect["evidence"]["damaged"],
+                "00_agent/pipeline/cancel-2.json"
+            );
+        }
+        assert_eq!(
+            output(&a.status(&j, poll).unwrap().0).unwrap()["submission"],
+            "review_required"
+        );
+        assert!(dispatch(
+            root,
+            &j.host,
+            &json!({"action":"cancel_solver","task_id":1,"operation_id":"other"}),
+            || panic!("异常链不得发送")
+        )
+        .is_err());
+        assert!(recovery::begin_cancel(root, &j, 1).is_err());
+        assert!(recovery::apply_cancel(root, &j, 1, &mut json!({})).is_err());
+        assert_eq!(snapshot(), original, "不得覆盖原始证据：{case}");
+        assert!(!root.join("00_agent/pipeline/cancel-3.json").exists() || case == "middle");
+    }
+}
+
+/// 第 16 条仍有效；全部拒绝也不允许创建第 17 条。若票据也丢失，不能回退直连。
+#[test]
+fn pm71_full_cancel_range_and_no_legacy_fallback() {
+    let (dir, j) = fixture();
+    let root = &dir.0;
+    let slot = |n| root.join(format!("00_agent/pipeline/cancel-{n}.json"));
+    run_store::write_json(&slot(16), &cancel_fixture(&j, 16, "accepted")).unwrap();
+    assert!(load(root).is_err());
+    assert!(
+        dispatch(root, &j.host, &json!({"action":"start_solver"}), || panic!(
+            "不能回退直连"
+        ))
+        .is_err()
+    );
+    run_store::write_json(&root.join(TICKET), &serde_json::to_value(&j).unwrap()).unwrap();
+    assert_eq!(
+        inspect_submission(root).unwrap()["submission"],
+        "review_required"
+    );
+    recovery::mark_send(root, &j).unwrap();
+    receipt(root, &j);
+    run_store::write_json(
+        &root.join(recovery::CANCEL),
+        &cancel_fixture(&j, 1, "rejected"),
+    )
+    .unwrap();
+    for n in 2..16 {
+        run_store::write_json(&slot(n), &cancel_fixture(&j, n, "rejected")).unwrap();
+    }
+    for decision in ["accepted", "unconfirmed", "rejected"] {
+        run_store::write_json(&slot(16), &cancel_fixture(&j, 16, decision)).unwrap();
+        let result = inspect_submission(root).unwrap();
+        assert_eq!(result["submission"], "bound");
+        assert_eq!(result["cancel"]["decision"], decision);
+        assert!(recovery::begin_cancel(root, &j, 1).is_err());
+        assert!(!slot(17).exists());
+    }
 }

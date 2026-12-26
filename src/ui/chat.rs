@@ -1239,9 +1239,22 @@ impl App {
         let pal = self.pal;
         // 「求解任务」区块位于结果文件列表之前，不新增顶级导航。
         self.jobs_ui(ui);
-        ui.add_space(4.0);
         ui.separator();
-        ui.add_space(4.0);
+        // 任务区上方保持可见。将预检、归档说明和文件一起滚动，避免悬浮窗下长路径挤掉内容。
+        ScrollArea::vertical()
+            .id_salt(("case-results", &self.case_dir))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.set_max_width((ui.available_width() - 10.).max(1.));
+                if self.case_dir.is_some() {
+                    self.evidence_ui(ui);
+                    ui.separator();
+                }
+                self.archived_files_ui(ui, pal);
+            });
+    }
+
+    fn archived_files_ui(&mut self, ui: &mut Ui, pal: Palette) {
         ui.horizontal(|ui| {
             ui.heading("结果文件");
             let resp = ui.button("刷新");
@@ -1259,15 +1272,17 @@ impl App {
             ui.label("请先创建案例或从历史案例继续对话，之后可在这里查看结果。");
             return;
         };
+        let folder = case.join("04_results").display().to_string();
         ui.add(
-            egui::Label::new(
-                RichText::new(case.join("04_results").display().to_string())
-                    .size(11.0)
-                    .color(pal.muted),
-            )
-            .wrap()
-            .selectable(true),
-        );
+            egui::Label::new(RichText::new(&folder).size(11.).color(pal.muted))
+                .truncate()
+                .selectable(true),
+        )
+        .on_hover_text(&folder);
+        if self.result_files.is_empty() {
+            ui.label("尚无已归档结果。完成验收和后处理后刷新。");
+            return;
+        }
         ui.label(
             RichText::new(format!(
                 "显示 {} 个文件（最多 200 个）；优先本次归档，其它后处理文件请核对来源。历史求解版本保留在 runs 目录。",
@@ -1276,9 +1291,6 @@ impl App {
             .size(11.0)
             .color(pal.muted),
         );
-        if self.result_files.is_empty() {
-            ui.label("尚无已归档结果。执行后处理后点击刷新；未通过验收的求解结果不会自动归档。");
-        }
         let style = crate::markdown::MdStyle {
             text: pal.text,
             muted: pal.muted,
@@ -1298,67 +1310,64 @@ impl App {
                 .1
                 .push(path);
         }
-        ScrollArea::vertical()
-            .id_salt("case-results")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                for (order, (label, mut files)) in groups {
-                    files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
-                    // 图片是核心交付物默认展开；其余类别折叠，先看分类再看明细。
-                    let group_key = match order {
-                        0 => "images",
-                        1 => "data",
-                        2 => "scripts",
-                        3 => "reports",
-                        4 => "other",
-                        _ => "misc",
-                    };
-                    let resp = egui::CollapsingHeader::new(format!("{label}（{}）", files.len()))
-                        .id_salt(("result-group", order))
-                        .default_open(order == 0)
-                        .show(ui, |ui| {
-                            for path in files {
-                                ui.push_id(path, |ui| {
-                                    egui::Frame::NONE
-                                        .fill(pal.card)
-                                        .stroke(Stroke::new(1.0_f32, pal.stroke))
-                                        .corner_radius(8)
-                                        .inner_margin(Margin::symmetric(12, 10))
-                                        .show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
-                                            let name =
-                                                path.file_name().unwrap_or_default().to_string_lossy();
-                                            self.output_viewer.begin_document(ui.id().with(path));
-                                            if crate::media::is_image(path) {
-                                                self.output_viewer.picture(
-                                                    ui,
-                                                    &name,
-                                                    &path.to_string_lossy(),
-                                                    &[],
-                                                    &style,
-                                                );
-                                            } else {
-                                                self.output_viewer.link(
-                                                    ui,
-                                                    &name,
-                                                    &path.to_string_lossy(),
-                                                    &[],
-                                                    &style,
-                                                );
-                                            }
-                                        });
-                                    ui.add_space(6.0);
-                                });
-                            }
-                        });
-                    crate::harness::on(
-                        &format!("h:chat.results.group.{group_key}"),
-                        crate::harness::Role::Collapse,
-                        &resp.header_response,
-                        label,
-                    );
-                }
-            });
+        ui.push_id("file-groups", |ui| {
+            for (order, (label, mut files)) in groups {
+                files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+                // 图片是核心交付物默认展开；其余类别折叠，先看分类再看明细。
+                let group_key = match order {
+                    0 => "images",
+                    1 => "data",
+                    2 => "scripts",
+                    3 => "reports",
+                    4 => "other",
+                    _ => "misc",
+                };
+                let resp = egui::CollapsingHeader::new(format!("{label}（{}）", files.len()))
+                    .id_salt(("result-group", order))
+                    .default_open(order == 0)
+                    .show(ui, |ui| {
+                        for path in files {
+                            ui.push_id(path, |ui| {
+                                egui::Frame::NONE
+                                    .fill(pal.card)
+                                    .stroke(Stroke::new(1.0_f32, pal.stroke))
+                                    .corner_radius(8)
+                                    .inner_margin(Margin::symmetric(12, 10))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        let name =
+                                            path.file_name().unwrap_or_default().to_string_lossy();
+                                        self.output_viewer.begin_document(ui.id().with(path));
+                                        if crate::media::is_image(path) {
+                                            self.output_viewer.picture(
+                                                ui,
+                                                &name,
+                                                &path.to_string_lossy(),
+                                                &[],
+                                                &style,
+                                            );
+                                        } else {
+                                            self.output_viewer.link(
+                                                ui,
+                                                &name,
+                                                &path.to_string_lossy(),
+                                                &[],
+                                                &style,
+                                            );
+                                        }
+                                    });
+                                ui.add_space(6.0);
+                            });
+                        }
+                    });
+                crate::harness::on(
+                    &format!("h:chat.results.group.{group_key}"),
+                    crate::harness::Role::Collapse,
+                    &resp.header_response,
+                    label,
+                );
+            }
+        });
     }
 
     /// 底部面板先布局，输入、附件增减都不再依赖上一帧估计高度。

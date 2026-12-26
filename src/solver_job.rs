@@ -1,4 +1,5 @@
 //! One independent QSolver supervisor per local case. Querying is always read-only.
+pub(crate) mod tasks;
 use crate::{
     run_store::{unique_id, write_json},
     tools::{
@@ -196,6 +197,8 @@ pub(crate) struct JobRow {
     pub error: Option<String>,
 }
 
+// 旧后台专用列表仅用于兼容性回归；生产结果页使用 task_view 的同一次扫描。
+#[cfg(test)]
 #[derive(Clone, Debug, Default)]
 pub(crate) struct JobList {
     pub rows: Vec<JobRow>,
@@ -204,6 +207,7 @@ pub(crate) struct JobList {
 }
 
 /// 面板展示上限：按提交时间倒序，最多 20 条。
+#[cfg(test)]
 const LIST_LIMIT: usize = 20;
 /// 单次列表最多检查的任务目录数，避免超大运行目录拖慢刷新。
 const LIST_SCAN_LIMIT: usize = 200;
@@ -258,6 +262,7 @@ fn row(id: &str, state: &Value, dir: &Path) -> JobRow {
 }
 
 /// 只读任务列表：扫描当前案例的任务目录，跳过损坏记录，按提交时间倒序。
+#[cfg(test)]
 pub(crate) fn list(root: &Path) -> JobList {
     let runs = root.join(DIR_PROJECT).join("qflux_runs");
     let mut rows = Vec::new();
@@ -540,22 +545,33 @@ pub(crate) fn inspect(root: &Path, id: &str) -> Result<Value> {
         "field".to_string(),
         json!({
             "exists": field.is_some(),
-            "path": field.as_ref().map(|(_, path)| path.display().to_string()),
+            // 仅展示末场文件名，不带本地目录或可疑凭据信息。
+            "path": field.as_ref().and_then(|(_,p)|p.file_name()?.to_str()).filter(|s|crate::task_view::public_label(s)),
             "size": field.as_ref().and_then(|(_, path)| path.metadata().ok()).map(|meta| meta.len()).unwrap_or(0),
             "iteration": field.as_ref().map(|(step, _)| *step),
         }),
     );
-    let mut detail = derived.clone();
-    detail.as_object_mut().unwrap().remove("token");
-    detail["worker_pid"] = raw["worker_pid"].clone();
-    detail["worker_alive"] = json!(record_pid(&raw, "worker_pid").is_some_and(crate::agent::pid_alive));
-    detail["pid"] = raw["pid"].clone();
-    detail["pid_alive"] = json!(record_pid(&raw, "pid").is_some_and(crate::agent::pid_alive));
-    detail["submitted"] = raw["submitted"].clone();
-    detail["started"] = raw["started"].clone();
-    detail["ended"] = raw["ended"].clone();
-    detail["files"] = Value::Object(files);
-    detail["readonly"] = json!(true);
+    // 核查仅输出白名单字段，不把完整 state、日志、嵌套配置或凭据送入 UI。
+    let public = crate::task_view::public_label;
+    let safe_state = |v: &Value| v.as_str().and_then(crate::task_view::public_state);
+    let time = |key: &str| raw[key].as_str().filter(|s| parse_local(s).is_some());
+    let mut progress = derived["progress"].clone();
+    for item in progress.as_array_mut().into_iter().flatten() {
+        if let Some(metrics) = item["values"].as_object_mut() {
+            metrics.retain(|k, _| public(k));
+        }
+        if !item["file"].as_str().is_some_and(public) {
+            item["file"] = Value::Null;
+        }
+    }
+    let detail = json!({
+        "readonly":true, "state":safe_state(&derived["state"]), "recorded_state":safe_state(&raw["state"]),
+        "worker_pid":record_pid(&raw,"worker_pid"),"pid":record_pid(&raw,"pid"),
+        "worker_alive":record_pid(&raw, "worker_pid").is_some_and(crate::agent::pid_alive),
+        "pid_alive":record_pid(&raw, "pid").is_some_and(crate::agent::pid_alive),
+        "submitted":time("submitted"),"started":time("started"),"ended":time("ended"),
+        "identity_warning":derived["warning"].is_string(), "files":files, "progress":progress
+    });
     Ok(detail)
 }
 
@@ -761,6 +777,21 @@ pub(crate) fn tool(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
     }
 }
 
+/// 工程必须是提交时复制到本作业的独立非空 QFX；签名正确也不能交换工程和末场。
+/// 老记录可能没有 source，此时仍检查目录、实际文件、扩展名和独立性。
+fn valid_project_slot(dir: &Path, state: &Value) -> bool {
+    let Some(case) = state["qfx"].as_str().map(Path::new) else {
+        return false;
+    };
+    case.parent() == Some(dir)
+        && case.extension().is_some_and(|x| x.eq_ignore_ascii_case("qfx"))
+        && state["source"].as_str().is_none_or(|src| Path::new(src).file_name() == case.file_name())
+        && case.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() > 0)
+        && real_path(case) == real_path(dir).join(case.file_name().unwrap_or_default())
+        // 两种格式的内容也必须独立，防止用指向同一 DAT 的硬链接冒充 QFX。
+        && state["field_sha"] != state["qfx_sha"]
+}
+
 fn verify(dir: &Path, state: &Value) -> Result<()> {
     if state["state"] == "cancelled" {
         bail!("任务已中止（cancelled），不能作为完成结果校验");
@@ -768,6 +799,10 @@ fn verify(dir: &Path, state: &Value) -> Result<()> {
     ensure!(
         state["state"] == "finished" && state["exit"] == 0,
         "任务没有成功退出记录"
+    );
+    ensure!(
+        valid_project_slot(dir, state),
+        "需要同作业内独立、非空的 QFX 工程，不能使用末场或日志"
     );
     let (iteration, field) = latest_field(dir)?;
     ensure!(
@@ -777,10 +812,7 @@ fn verify(dir: &Path, state: &Value) -> Result<()> {
         "末场身份或哈希不符"
     );
     let case = Path::new(state["qfx"].as_str().context("缺少工程记录")?);
-    ensure!(
-        case.parent() == Some(dir) && !case.is_symlink() && state["qfx_sha"] == sha256(case)?,
-        "求解工程哈希不符"
-    );
+    ensure!(state["qfx_sha"] == sha256(case)?, "求解工程哈希不符");
     let progress = state["progress"].as_array().context("残差记录无效")?;
     ensure!(
         !progress.is_empty() && progress.iter().all(|row| row["iteration"] == iteration),
@@ -1076,7 +1108,10 @@ fn monitor(p: &Path) -> Result<Option<Value>> {
     let mut head = vec![0; size.min(8192) as usize];
     f.read_exact(&mut head)?;
     let text = String::from_utf8_lossy(&head);
-    let Some(header) = text.lines().find(|l| l.trim_start().starts_with("#iter")) else {
+    let Some(header) = text
+        .lines()
+        .find(|l| l.split_whitespace().next() == Some("#iter"))
+    else {
         return Ok(None);
     };
     let keys = header
@@ -1123,15 +1158,30 @@ fn monitors(dir: &Path, only_residual: bool) -> Result<Value> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().to_string();
-        if !name.starts_with("region-")
-            || !name.ends_with(".dat")
-            || (only_residual && !name.ends_with("-Residual.dat"))
-            || !entry.file_type()?.is_file()
+        let lower = name.to_ascii_lowercase();
+        if !lower.starts_with("region-")
+            || !lower.ends_with(".dat")
+            || (only_residual && !lower.ends_with("-residual.dat"))
         {
             continue;
         }
-        if let Some(row) = monitor(&entry.path())? {
-            rows.push(row);
+        if only_residual {
+            // 每个已发现区域都要参加末步一致性判断。没有完整有效行时保留文件和空步号，
+            // 不让剩余区域单独通过验收，也不跟随符号链接。monitor 仍容忍尾部半行。
+            let row = entry
+                .file_type()
+                .ok()
+                .filter(|ty| ty.is_file())
+                .and_then(|_| monitor(&entry.path()).ok().flatten());
+            rows.push(row.unwrap_or_else(|| {
+                json!({
+                    "file":name,"iteration":null,"values":{},"incomplete":true
+                })
+            }));
+        } else if entry.file_type()?.is_file() {
+            if let Some(row) = monitor(&entry.path())? {
+                rows.push(row);
+            }
         }
     }
     rows.sort_by_key(|r| r["file"].to_string());

@@ -71,7 +71,7 @@ pub(super) fn fixture() -> (App, Receiver<AgentCmd>, Sender<AgentEv>) {
         jobs_refreshed: None,
         jobs_refresh_count: 0,
         jobs_error: None,
-        jobs_expanded: None,
+        task_panel: Default::default(),
         evidence: None,
         jobs_task: None,
         jobs_pending_stop: None,
@@ -1357,3 +1357,6 @@ fn stop_dialog_shows_progress_while_abort_is_running() {
     drop(tx);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[path = "task_panel_tests.rs"]
+mod task_panel_tests;

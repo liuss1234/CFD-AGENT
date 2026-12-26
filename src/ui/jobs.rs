@@ -1,82 +1,181 @@
-//! 结果页「求解任务」面板：只读任务视图、中止与异常处置。
-//!
-//! 边界：面板不提交任务、不写 `state.json`；中止与标记失败通过 `solver_job` 的
-//! 显式接口执行，只读操作只取 `state.json` 与残差文件尾部。
+//! 结果页：GUI 和本机后台共享同一份只读快照。
+//! 旧的后台中止/异常处置保留独立入口，不向 GUI 任务授予任何执行权限。
 
 use super::*;
-use crate::solver_job::{state_label, JobRow};
+use crate::{
+    solver_job::{state_label, JobRow},
+    task_view::{self, Acceptance, Execution, Key, Next, Origin, Snapshot, Task},
+};
 use std::sync::mpsc::TryRecvError;
 
-/// 标题里 job_id 的显示上限：超长编号截断，避免 440px 下横向溢出。
-const JOB_TITLE_ID_CHARS: usize = 26;
+mod guard;
+mod view;
+pub(super) use guard::Action;
+use guard::Offer;
 
-fn short_id(id: &str) -> String {
-    if id.chars().count() <= JOB_TITLE_ID_CHARS {
-        return id.to_string();
-    }
-    let cut: String = id.chars().take(JOB_TITLE_ID_CHARS - 1).collect();
-    format!("{cut}…")
-}
-
-/// 自动刷新最短间隔：2 秒，避免轮询拖慢界面。
+/// 后台刷新最短间隔从上次读取结束计时，大末场验算不会导致连续重扫。
 const JOBS_AUTO_REFRESH_MS: u64 = 2000;
-/// 面板最大高度，超出后在面板内部滚动。
-const JOBS_PANEL_MAX_H: f32 = 260.0;
+// 回信属于发起核查时的快照，键相同不表示证据仍然有效。
+type InspectResult = (usize, Key, Result<serde_json::Value, String>);
+pub(super) type ReadResult = Result<(Snapshot, Vec<JobRow>), &'static str>;
+
+#[derive(Default)]
+pub(super) struct TaskPanel {
+    /// 请求时选中的目录。规范化路径由工作线程产生，UI 不查询文件系统。
+    case: Option<PathBuf>,
+    rows: Arc<[Task]>,
+    selected: Option<Key>,
+    offer: Option<Offer>,
+    /// 只在当前快照和选中任务下展开，不持久化核查状态。
+    review_open: bool,
+    truncated: bool,
+    error: Option<&'static str>,
+    pub(super) inspect_rx: Option<Receiver<InspectResult>>,
+}
 
 fn abnormal_state(state: &str) -> bool {
     matches!(state, "unknown" | "untracked")
 }
 
-fn stoppable(state: &str) -> bool {
-    matches!(state, "queued" | "running")
-}
-
 impl App {
-    /// 刷新任务列表；`force=false` 时受 2 秒节流限制。
-    ///
-    /// 目录扫描与残差读取放在后台线程，UI 线程只取回结果，避免长案例卡顿。
+    /// 每个刷新使用独立的一次性通道。即使 A → B → A，先前 A 的接收端也已释放。
+    pub(super) fn reset_job_panel(&mut self) {
+        self.jobs_rx = None;
+        self.clear_job_offer();
+        self.jobs.clear();
+        self.jobs_error = None;
+        self.jobs_refreshed = None;
+        self.jobs_unreadable = 0;
+        self.jobs_inspect = None;
+        self.task_panel = TaskPanel {
+            case: self.case_dir.clone(),
+            // 已发动作独立收尾，切换案例不丢接收端，也不借用新案例的目录。
+            offer: self.task_panel.offer.take(),
+            ..Default::default()
+        };
+    }
+
     pub(super) fn refresh_jobs(&mut self, force: bool) {
-        if !force
-            && self
-                .jobs_refreshed
-                .is_some_and(|at| at.elapsed() < Duration::from_millis(JOBS_AUTO_REFRESH_MS))
+        self.request_job_read(force, |root| {
+            let (mut view, jobs) = task_view::snapshot_with_jobs(&root)
+                .map_err(|_| "读取任务失败，请检查案例目录后刷新")?;
+            // 原生窗口单列，后台沿用最近提交在前；排序不参与身份判断或任务认领。
+            view.tasks.sort_by(|a, b| {
+                let local = |t: &Task| matches!(t.key.origin, Origin::Background { .. });
+                local(a)
+                    .cmp(&local(b))
+                    .then_with(|| b.submitted_at.cmp(&a.submitted_at))
+            });
+            Ok((view, jobs))
+        });
+    }
+
+    /// 扫描、指纹和原生图校验均在工作线程完成。注入读取函数便于确定性验证迟到回复。
+    pub(super) fn request_job_read(
+        &mut self,
+        force: bool,
+        read: impl FnOnce(PathBuf) -> ReadResult + Send + 'static,
+    ) {
+        if self.task_panel.case != self.case_dir {
+            self.reset_job_panel();
+        }
+        let Some(case) = self.case_dir.clone() else {
+            return;
+        };
+        if self.jobs_rx.is_some()
+            || (!force
+                && self
+                    .jobs_refreshed
+                    .is_some_and(|at| at.elapsed() < Duration::from_millis(JOBS_AUTO_REFRESH_MS)))
         {
             return;
         }
-        self.jobs_refreshed = Some(Instant::now());
         self.jobs_refresh_count += 1;
-        let Some(case) = self.case_dir.clone() else {
-            self.jobs.clear();
-            self.jobs_unreadable = 0;
-            return;
-        };
-        if self.jobs_rx.is_some() {
-            return;
-        }
+        self.jobs_refreshed = Some(Instant::now());
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(crate::solver_job::list(&case));
-        });
         self.jobs_rx = Some(rx);
+        // 创建线程失败时发送端也会释放，轮询统一显示读取失败，避免 UI panic。
+        let _ = std::thread::Builder::new()
+            .name("case-tasks".into())
+            .spawn(move || {
+                let _ = tx.send(read(case));
+            });
     }
 
-    /// 取回后台任务列表（每帧调用；未就绪时保持上一份结果）。
     pub(super) fn poll_jobs_list(&mut self) {
-        let Some(rx) = &self.jobs_rx else {
+        if self.task_panel.case != self.case_dir {
+            self.reset_job_panel();
+            return;
+        }
+        if let Some(rx) = &self.task_panel.inspect_rx {
+            match rx.try_recv() {
+                Ok((revision, key, detail)) => {
+                    self.task_panel.inspect_rx = None;
+                    if revision == self.jobs_refresh_count && self.can_inspect(&key) {
+                        if let Origin::Background { job_id } = key.origin {
+                            self.jobs_inspect = Some((job_id, detail));
+                        }
+                    }
+                }
+                Err(TryRecvError::Disconnected) => self.task_panel.inspect_rx = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        let Some(rx) = &self.jobs_rx else { return };
+        let reply = match rx.try_recv() {
+            Ok(v) => v,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("任务读取中断，请刷新"),
+        };
+        self.jobs_rx = None;
+        self.jobs_refreshed = Some(Instant::now());
+        self.clear_inspection();
+        match reply {
+            Ok((view, jobs)) => {
+                self.jobs = jobs;
+                self.jobs_unreadable = view.unreadable;
+                self.task_panel.error = None;
+                self.task_panel.truncated = view.truncated;
+                let found = view
+                    .tasks
+                    .iter()
+                    .any(|t| Some(&t.key) == self.task_panel.selected.as_ref());
+                if !found {
+                    self.task_panel.selected = view.tasks.first().map(|t| t.key.clone());
+                }
+                self.task_panel.rows = view.tasks.into();
+                self.reconcile_job_offer();
+            }
+            Err(message) => {
+                // 已失效的快照不得显示成当前任务或沿用其操作入口。
+                self.clear_job_offer();
+                self.jobs.clear();
+                self.jobs_unreadable = 0;
+                self.task_panel.rows = Default::default();
+                self.task_panel.selected = None;
+                self.task_panel.truncated = false;
+                self.task_panel.error = Some(message);
+            }
+        }
+    }
+
+    fn inspect_background(&mut self, key: &Key) {
+        if !self.can_inspect(key) {
+            return;
+        }
+        let revision = self.jobs_refresh_count;
+        let Origin::Background { job_id } = &key.origin else {
             return;
         };
-        match rx.try_recv() {
-            Ok(list) => {
-                self.jobs = list.rows;
-                self.jobs_unreadable = list.unreadable;
-                if self.jobs_expanded.is_none() {
-                    self.jobs_expanded = self.jobs.first().map(|job| job.job_id.clone());
-                }
-                self.jobs_rx = None;
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.jobs_rx = None,
-        }
+        let (key, id) = (key.clone(), job_id.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.jobs_inspect = None;
+        self.task_panel.inspect_rx = Some(rx);
+        std::thread::spawn(move || {
+            let detail = crate::solver_job::inspect(&key.case, &id)
+                .map_err(|_| "请核对原作业目录和状态文件".to_owned());
+            let _ = tx.send((revision, key, detail));
+        });
     }
 
     /// 后台扫描知识库并按预算预热 PDF，返回后替换列表；不阻塞界面。
@@ -106,14 +205,24 @@ impl App {
         }
     }
 
-    /// 结果页顶部区块：状态、进度、模式引导与异常处置入口。
+    /// 结果页入口：任务和详情占用有上限的空间，下方仍是原来的预检与结果文件。
     pub(super) fn jobs_ui(&mut self, ui: &mut Ui) {
-        // 先取回后台列表，保证渲染看到的是最新一次读取结果。
         self.poll_jobs_list();
+        if self.jobs_refreshed.is_none() {
+            self.refresh_jobs(false);
+        }
         let pal = self.pal;
-        ui.horizontal(|ui| {
+        let busy = self.jobs_rx.is_some();
+        ui.horizontal_wrapped(|ui| {
             ui.heading("求解任务");
-            let resp = ui.button("刷新");
+            let n = self.task_panel.rows.len();
+            if n > 0 {
+                ui.label(RichText::new(format!("{n} 项")).size(11.).color(pal.muted));
+            }
+            let resp = ui.add_enabled(
+                !busy && self.case_dir.is_some(),
+                egui::Button::new(if busy { "读取中…" } else { "刷新" }),
+            );
             crate::harness::on(
                 "h:chat.results.jobs.refresh",
                 crate::harness::Role::Button,
@@ -123,232 +232,174 @@ impl App {
             if resp.clicked() {
                 self.refresh_jobs(true);
             }
-            ui.label(
-                RichText::new("只读视图")
-                    .size(9.5)
-                    .color(pal.muted),
-            );
-        });
-        if self.cfg.qflux.live_gui {
-            ui.label(
-                RichText::new(
-                    "当前为实时 GUI 模式，不能提交离线任务；如需后台求解，请在设置关闭「实时操作 QFLUX 窗口」",
+            if self.cfg.qflux.live_gui {
+                ui.label(
+                    RichText::new("实时操作 QFLUX 窗口")
+                        .size(10.5)
+                        .color(pal.accent),
                 )
-                .size(10.5)
-                .color(pal.accent),
-            )
-            .on_hover_text("设置项名称：实时操作 QFLUX 窗口");
-        }
+                .on_hover_text("实时模式下不提交离线任务；切换模式不会隐藏已有任务。");
+            }
+        });
         if self.case_dir.is_none() {
             ui.label("请先创建或恢复案例，之后可在这里查看本案例的求解任务。");
             return;
         }
-        self.evidence_ui(ui);
-        ui.separator();
-        if self.jobs.is_empty() {
-            ui.label(
-                RichText::new("本案例暂无离线求解任务。任务仍由对话或 qflux_job 发起。")
-                    .size(11.0)
-                    .color(pal.muted),
+        if let Some(error) = self.task_panel.error {
+            view::line(ui, error, pal.err);
+        } else if self.task_panel.rows.is_empty() {
+            view::line(
+                ui,
+                if busy {
+                    "正在读取本案例的任务证据…"
+                } else {
+                    "未发现原生窗口任务，暂无离线求解任务。"
+                },
+                pal.muted,
             );
+        } else {
+            self.task_list(ui);
         }
-        let jobs = self.jobs.clone();
-        ScrollArea::vertical()
-            .id_salt("jobs-panel")
-            .max_height(JOBS_PANEL_MAX_H)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                for job in jobs.iter() {
-                    let expanded = self.jobs_expanded.as_deref() == Some(job.job_id.as_str());
-                    self.job_card(ui, job, expanded);
-                }
-            });
         if self.jobs_unreadable > 0 {
-            ui.label(
-                RichText::new(format!("{} 个任务记录无法读取", self.jobs_unreadable))
-                    .size(10.0)
-                    .color(pal.accent),
+            view::line(
+                ui,
+                format!(
+                    "{} 条任务记录无法完整读取，请核查原文件",
+                    self.jobs_unreadable
+                ),
+                pal.warn,
             );
         }
-        if let Some(error) = &self.jobs_error {
-            ui.label(RichText::new(error).size(10.0).color(pal.accent));
+        if self.task_panel.truncated {
+            view::line(ui, "作业目录达到扫描上限，列表可能不完整。", pal.warn);
+        }
+        if let Some(message) = &self.jobs_error {
+            view::line(ui, message, pal.err);
         }
         self.jobs_auto_refresh(ui.ctx());
     }
 
-    /// 单条任务卡片；最新任务默认展开，其余折叠。
-    fn job_card(&mut self, ui: &mut Ui, job: &JobRow, expanded: bool) {
+    /// 保留原后台处置入口，身份完整、来源为后台且状态匹配时才显示。GUI 不经此路径。
+    fn background_actions(&mut self, ui: &mut Ui, task: &Task, job: &JobRow) {
         let pal = self.pal;
-        let abnormal = abnormal_state(&job.state);
-        let title = format!(
-            "{} · {}{}",
-            short_id(&job.job_id),
-            state_label(&job.state),
-            if abnormal { "（需核查）" } else { "" }
-        );
+        let abnormal = Action::Resolve.eligible(task.execution, &job.state);
+        if task.manual_review.is_some() {
+            // 记录身份、监控状态或验收证据待核实时，唯一入口是只读人工核查。
+            return;
+        }
         if abnormal {
-            ui.label(
-                RichText::new("该任务状态异常：先核查记录与产物，再决定标记失败。")
-                    .size(10.0)
-                    .color(pal.accent),
+            view::line(
+                ui,
+                "状态不明（需核查） · 状态异常，请先核查原进程和产物",
+                pal.warn,
             );
         }
-        let header = egui::CollapsingHeader::new(RichText::new(title).size(11.5).color(
-            if abnormal {
-                pal.accent
-            } else {
-                pal.text
-            },
-        ))
-        .id_salt(("job-item", &job.job_id))
-        .default_open(expanded)
-        .show(ui, |ui| {
-            ui.add(
-                egui::Label::new(RichText::new(format!(
-                    "PID：{}    提交：{}",
-                    job.pid
-                        .map(|pid| pid.to_string())
-                        .unwrap_or_else(|| "未启动".into()),
-                    if job.submitted.is_empty() {
-                        "未知"
-                    } else {
-                        job.submitted.as_str()
-                    }
-                ))
-                .size(10.0)
-                .color(pal.muted)).wrap(),
-            );
-            let elapsed = job
-                .elapsed_s
-                .map(|value| format!("{:.0} 秒", value))
-                .unwrap_or_else(|| "—".into());
-            ui.add(
-                egui::Label::new(RichText::new(format!(
-                    "耗时：{}    当前迭代：{}",
-                    elapsed,
-                    job.iteration
-                        .map(|step| step.to_string())
-                        .unwrap_or_else(|| "—".into())
-                ))
-                .size(10.0)
-                .color(pal.muted)).wrap(),
-            );
-            if job.residual.is_empty() {
-                ui.label(RichText::new("最新残差：暂无").size(10.0).color(pal.muted));
-            } else {
-                let text = job
-                    .residual
-                    .iter()
-                    .map(|(name, value)| format!("{name}={value:.3e}"))
-                    .collect::<Vec<_>>()
-                    .join("  ");
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(format!("最新残差：{text}"))
-                            .size(10.0)
-                            .color(pal.muted),
-                    )
-                    .wrap(),
-                );
-            }
-            let converged = match job.residual_converged {
-                Some(true) => "残差收敛标记：已收敛",
-                Some(false) => "残差收敛标记：未收敛",
-                None => "残差收敛标记：—",
-            };
-            ui.add(egui::Label::new(RichText::new(converged).size(10.0).color(pal.muted)).wrap());
-            if let Some(warning) = &job.warning {
-                ui.add(egui::Label::new(RichText::new(warning).size(10.0).color(pal.accent)).wrap());
-            }
-            if let Some(error) = &job.error {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(format!("错误：{}", error.chars().take(200).collect::<String>()))
-                            .size(10.0)
-                            .color(pal.accent),
-                    )
-                    .wrap(),
-                );
-            }
-            ui.horizontal(|ui| {
-                let busy = self.jobs_task.is_some();
-                if stoppable(&job.state) {
-                    let resp = ui.add_enabled(!busy, egui::Button::new("中止"));
-                    crate::harness::on(
-                        &format!("h:chat.results.jobs.stop.{}", job.job_id),
-                        crate::harness::Role::Button,
-                        &resp,
-                        "中止",
-                    );
-                    if resp.clicked() {
-                        self.jobs_pending_stop = Some(job.job_id.clone());
-                    }
-                }
-                if abnormal {
-                    let inspect = ui.add_enabled(!busy, egui::Button::new("核查"));
-                    crate::harness::on(
-                        &format!("h:chat.results.jobs.inspect.{}", job.job_id),
-                        crate::harness::Role::Button,
-                        &inspect,
-                        "核查",
-                    );
-                    if inspect.clicked() {
-                        let case = self.case_dir.clone().unwrap_or_default();
-                        self.jobs_inspect = Some((
-                            job.job_id.clone(),
-                            crate::solver_job::inspect(&case, &job.job_id)
-                                .map_err(|error| format!("{error:#}")),
-                        ));
-                    }
-                    let resolve = ui.add_enabled(!busy, egui::Button::new("标记为失败（保留产物）"));
-                    crate::harness::on(
-                        &format!("h:chat.results.jobs.resolve.{}", job.job_id),
-                        crate::harness::Role::Button,
-                        &resolve,
-                        "标记为失败",
-                    );
-                    if resolve.clicked() {
-                        self.jobs_pending_resolve = Some(job.job_id.clone());
-                        self.jobs_resolve_reason.clear();
-                    }
-                }
-                let open = ui.button("打开任务目录");
+        ui.horizontal_wrapped(|ui| {
+            let busy = self.jobs_task.is_some() || self.jobs_rx.is_some();
+            if Action::Stop.eligible(task.execution, &job.state) {
+                let resp = ui.add_enabled(!busy, egui::Button::new("中止"));
                 crate::harness::on(
-                    &format!("h:chat.results.jobs.open.{}", job.job_id),
+                    &format!("h:chat.results.jobs.stop.{}", job.job_id),
                     crate::harness::Role::Button,
-                    &open,
-                    "打开任务目录",
+                    &resp,
+                    "中止",
                 );
-                if open.clicked() {
-                    self.open_job_dir(job);
+                if resp.clicked() {
+                    self.open_job_offer(Action::Stop);
                 }
-            });
-            if self
+            }
+            if abnormal {
+                let inspect = ui.add_enabled(!busy, egui::Button::new("核查"));
+                crate::harness::on(
+                    &format!("h:chat.results.jobs.inspect.{}", job.job_id),
+                    crate::harness::Role::Button,
+                    &inspect,
+                    "核查",
+                );
+                if inspect.clicked() {
+                    self.inspect_background(&task.key);
+                }
+                let resolve = ui.add_enabled(!busy, egui::Button::new("标记为失败（保留产物）"));
+                crate::harness::on(
+                    &format!("h:chat.results.jobs.resolve.{}", job.job_id),
+                    crate::harness::Role::Button,
+                    &resolve,
+                    "标记为失败",
+                );
+                if resolve.clicked() {
+                    self.open_job_offer(Action::Resolve);
+                }
+            }
+            let open = ui.button("打开任务目录");
+            crate::harness::on(
+                &format!("h:chat.results.jobs.open.{}", job.job_id),
+                crate::harness::Role::Button,
+                &open,
+                "打开任务目录",
+            );
+            if open.clicked() {
+                self.open_job_dir(job);
+            }
+        });
+        if abnormal
+            && self
                 .jobs_inspect
                 .as_ref()
                 .is_some_and(|(id, _)| id == &job.job_id)
-            {
-                if let Some((_, detail)) = &self.jobs_inspect {
-                    let text = match detail {
-                        Ok(value) => render_detail(value),
-                        Err(error) => format!("核查失败：{error}"),
-                    };
-                    ui.label(
-                        RichText::new(text)
-                            .size(9.5)
-                            .color(pal.muted)
-                            .monospace(),
-                    );
-                }
+        {
+            if let Some((_, detail)) = &self.jobs_inspect {
+                let text = match detail {
+                    Ok(value) => render_detail(value),
+                    Err(error) => format!("核查失败：{error}"),
+                };
+                view::line(ui, text, pal.muted);
+            }
+        }
+    }
+
+    /// 仅展开受控说明或重新读取原件；不打开外部程序，不生成、修改或补发回执。
+    fn review_ui(&mut self, ui: &mut Ui, task: &Task, review: &task_view::ManualReview) {
+        let pal = self.pal;
+        let busy = self.jobs_rx.is_some() || self.jobs_task.is_some();
+        ui.horizontal_wrapped(|ui| {
+            let toggle = ui.button(if self.task_panel.review_open {
+                "收起核查"
+            } else {
+                "人工核查"
+            });
+            crate::harness::on(
+                "h:chat.results.jobs.review",
+                crate::harness::Role::Button,
+                &toggle,
+                "人工核查",
+            );
+            if toggle.clicked() {
+                self.task_panel.review_open = !self.task_panel.review_open;
+            }
+            let refresh = ui.add_enabled(!busy, egui::Button::new("重新核查"));
+            crate::harness::on(
+                "h:chat.results.jobs.recheck",
+                crate::harness::Role::Button,
+                &refresh,
+                "重新核查",
+            );
+            if refresh.clicked() && self.task_panel.selected.as_ref() == Some(&task.key) {
+                self.refresh_jobs(true);
             }
         });
-        crate::harness::on(
-            &format!("h:chat.results.jobs.item.{}", job.job_id),
-            crate::harness::Role::Collapse,
-            &header.header_response,
-            &job.job_id,
+        view::line(
+            ui,
+            format!("{} · {}", review.file.display(), review.reason),
+            pal.warn,
         );
-        ui.add_space(3.0);
+        if self.task_panel.review_open {
+            view::line(ui, review.next, pal.text);
+            view::line(
+                ui,
+                "只读核查本地证据；修复原记录后点“重新核查”，不会启动计算。",
+                pal.muted,
+            );
+        }
     }
 
     /// 打开任务目录：路径必须仍在当前案例内。
@@ -365,17 +416,16 @@ impl App {
         }
     }
 
-    /// 页面可见且存在非终态任务时自动刷新；离开页面后不再调用。
+    /// 只有结果页可见且有需要更新的任务才轮询；只看文件，不向 GUI 发状态请求。
     fn jobs_auto_refresh(&mut self, ctx: &egui::Context) {
-        if !self
-            .jobs
-            .iter()
-            .any(|job| stoppable(&job.state))
+        if self.jobs_rx.is_some() || self.task_panel.inspect_rx.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        } else if !self.task_panel.review_open
+            && self.task_panel.rows.iter().any(|t| t.next == Next::Refresh)
         {
-            return;
+            self.refresh_jobs(false);
+            ctx.request_repaint_after(Duration::from_millis(JOBS_AUTO_REFRESH_MS));
         }
-        self.refresh_jobs(false);
-        ctx.request_repaint_after(Duration::from_millis(JOBS_AUTO_REFRESH_MS));
     }
 
     /// 轮询中止/标记失败的后台结果（每帧调用，页签切走也能收尾）。
@@ -383,50 +433,94 @@ impl App {
         let Some(rx) = &self.jobs_task else {
             return;
         };
-        match rx.try_recv() {
-            Ok(result) => {
-                self.jobs_task = None;
-                self.jobs_pending_stop = None;
-                self.jobs_pending_resolve = None;
-                self.jobs_resolve_reason.clear();
-                match result {
-                    Ok(message) => {
-                        self.jobs_error = None;
-                        self.toast(message, false);
-                    }
-                    Err(error) => {
-                        self.jobs_error = Some(error.clone());
-                        self.toast(format!("任务操作失败：{error}"), true);
-                    }
-                }
-                // 结果可能改变状态，强制刷新一次。
-                self.jobs_inspect = None;
-                self.refresh_jobs(true);
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("操作回执中断，请核查原任务".to_owned()),
+        };
+        let same_case = self
+            .task_panel
+            .offer
+            .as_ref()
+            .is_none_or(|offer| self.case_dir.as_ref() == Some(&offer.request_case));
+        self.jobs_task = None;
+        self.clear_job_offer();
+        if !same_case {
+            // 旧案例只提示回执，不刷新或改写当前案例的列表、核查详情及错误。
+            match result {
+                Ok(message) => self.toast(format!("原案例：{message}"), false),
+                Err(error) => self.toast(format!("原案例任务操作失败：{error}"), true),
             }
-            Err(TryRecvError::Empty) => {}
-            Err(TryRecvError::Disconnected) => self.jobs_task = None,
+            return;
+        }
+        match result {
+            Ok(message) => {
+                self.jobs_error = None;
+                self.toast(message, false);
+            }
+            Err(error) => {
+                self.jobs_error = Some(error.clone());
+                self.toast(format!("任务操作失败：{error}"), true);
+            }
+        }
+        self.clear_inspection();
+        self.jobs_rx = None;
+        self.refresh_jobs(true);
+    }
+
+    /// 唯一的弹窗提交入口。这里重新核验选择、来源和资格，不复用绘制时的 enabled。
+    fn confirm_job(&mut self, kind: Action, id: String) {
+        if !self.can_confirm(kind, &id) {
+            return;
+        }
+        match kind {
+            Action::Stop => self.spawn_job_action("stop", id, String::new()),
+            Action::Resolve if resolve_reason_valid(&self.jobs_resolve_reason) => {
+                self.spawn_job_action("resolve", id, self.jobs_resolve_reason.trim().to_string());
+            }
+            Action::Resolve => {}
         }
     }
 
-    pub(super) fn spawn_job_action(&mut self, action: &'static str, job_id: String, reason: String) {
+    /// 原后台工作线程入口。结果页只能经 confirm_job，不能按列表编号直接发起动作。
+    pub(super) fn spawn_job_action(
+        &mut self,
+        action: &'static str,
+        job_id: String,
+        reason: String,
+    ) {
+        if self.jobs_task.is_some() || self.jobs_rx.is_some() {
+            return;
+        }
         let Some(case) = self.case_dir.clone() else {
             self.toast("请先创建或恢复案例".into(), true);
             return;
         };
         let (tx, rx) = std::sync::mpsc::channel();
-        let id = job_id.clone();
+        let id = job_id;
+        let offer = self.task_panel.offer.clone();
         std::thread::spawn(move || {
+            // 结果页发出的动作使用确认时的规范目录。复读不通过就只返回原因。
+            let case = if let Some(target) = offer {
+                if let Err(error) = target.recheck(action, &id) {
+                    let _ = tx.send(Err(error));
+                    return;
+                }
+                target.key.case
+            } else {
+                case
+            };
             let result = match action {
-                "stop" => crate::solver_job::stop(&case, &id)
-                    .map(|state| {
-                        let message = state["notice"]
-                            .as_str()
-                            .map(str::to_string)
-                            .unwrap_or_else(|| format!("已中止 {id}（状态 {}）", state["state"]));
-                        format!("{message}；任务目录、日志与末场保留，不会自动重投")
-                    }),
-                _ => crate::solver_job::resolve_failed(&case, &id, &reason)
+                "stop" => crate::solver_job::stop(&case, &id).map(|state| {
+                    let message = state["notice"]
+                        .as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("已中止 {id}（状态 {}）", state["state"]));
+                    format!("{message}；任务目录、日志与末场保留，不会自动重投")
+                }),
+                "resolve" => crate::solver_job::resolve_failed(&case, &id, &reason)
                     .map(|_| format!("已将 {id} 标记为失败（保留产物）")),
+                _ => Err(anyhow::anyhow!("未知的后台操作")),
             };
             let _ = tx.send(result.map_err(|error| format!("{error:#}")));
         });
@@ -440,11 +534,11 @@ impl App {
         };
         let pal = self.pal;
         let directory = self
-            .jobs
-            .iter()
-            .find(|job| job.job_id == job_id)
-            .map(|job| job.directory.display().to_string())
-            .unwrap_or_else(|| "未知".into());
+            .task_panel
+            .offer
+            .as_ref()
+            .map(|offer| offer.directory.display().to_string())
+            .unwrap_or_else(|| "操作已失效".into());
         let mut confirmed = false;
         let mut cancelled = false;
         egui::Window::new("确认中止任务")
@@ -453,13 +547,22 @@ impl App {
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.label(format!("任务编号：{job_id}"));
-                ui.label(RichText::new(format!("任务目录：{directory}")).size(10.5).color(pal.muted));
+                ui.label(
+                    RichText::new(format!("任务目录：{directory}"))
+                        .size(10.5)
+                        .color(pal.muted),
+                );
                 ui.label("中止只结束本任务的监督进程与 QSolver 进程树；不删除结果，不会自动重算。");
                 if self.jobs_task.is_some() {
                     ui.label(RichText::new("正在中止…").color(pal.accent));
+                } else if self.jobs_rx.is_some() {
+                    ui.label("正在刷新，暂不能确认");
                 }
                 ui.horizontal(|ui| {
-                    let confirm = ui.add_enabled(self.jobs_task.is_none(), egui::Button::new("确认中止"));
+                    let confirm = ui.add_enabled(
+                        self.can_confirm(Action::Stop, &job_id),
+                        egui::Button::new("确认中止"),
+                    );
                     crate::harness::on(
                         "h:chat.results.jobs.stop_confirm.confirm",
                         crate::harness::Role::Button,
@@ -469,7 +572,8 @@ impl App {
                     if confirm.clicked() {
                         confirmed = true;
                     }
-                    let cancel = ui.button("取消");
+                    let cancel =
+                        ui.add_enabled(self.jobs_task.is_none(), egui::Button::new("取消"));
                     crate::harness::on(
                         "h:chat.results.jobs.stop_confirm.cancel",
                         crate::harness::Role::Button,
@@ -481,12 +585,10 @@ impl App {
                     }
                 });
             });
-        if confirmed && self.jobs_task.is_none() {
-            // 保留待确认项，弹窗在后台执行期间显示「正在中止…」并禁用按钮；
-            // poll_jobs_task 收到回执后再清除。
-            self.spawn_job_action("stop", job_id, String::new());
-        } else if cancelled && self.jobs_task.is_none() {
-            self.jobs_pending_stop = None;
+        if confirmed {
+            self.confirm_job(Action::Stop, job_id);
+        } else if cancelled {
+            self.clear_job_offer();
         }
     }
 
@@ -497,13 +599,11 @@ impl App {
         };
         let pal = self.pal;
         let directory = self
-            .jobs
-            .iter()
-            .find(|job| job.job_id == job_id)
-            .map(|job| job.directory.display().to_string())
-            .unwrap_or_else(|| "未知".into());
-        let length = self.jobs_resolve_reason.trim().chars().count();
-        let valid = resolve_reason_valid(&self.jobs_resolve_reason);
+            .task_panel
+            .offer
+            .as_ref()
+            .map(|offer| offer.directory.display().to_string())
+            .unwrap_or_else(|| "操作已失效".into());
         let mut confirmed = false;
         let mut cancelled = false;
         egui::Window::new("标记为失败（保留产物）")
@@ -512,10 +612,19 @@ impl App {
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.label(format!("任务编号：{job_id}"));
-                ui.label(RichText::new(format!("任务目录：{directory}")).size(10.5).color(pal.muted));
+                ui.label(
+                    RichText::new(format!("任务目录：{directory}"))
+                        .size(10.5)
+                        .color(pal.muted),
+                );
                 ui.label("只把异常记录收口为失败，不删除、不移动任何文件，也不启动或结束进程。");
-                ui.label(RichText::new("失败原因（必填，1-200 字）").size(10.5).color(pal.muted));
-                let input = ui.add(
+                ui.label(
+                    RichText::new("失败原因（必填，1-200 字）")
+                        .size(10.5)
+                        .color(pal.muted),
+                );
+                let input = ui.add_enabled(
+                    self.jobs_task.is_none(),
                     egui::TextEdit::singleline(&mut self.jobs_resolve_reason)
                         .desired_width(ui.available_width())
                         .hint_text("例如：求解进程异常退出，产物需人工核查"),
@@ -527,7 +636,13 @@ impl App {
                     "失败原因",
                     &self.jobs_resolve_reason,
                 );
-                if !valid {
+                let length = self.jobs_resolve_reason.trim().chars().count();
+                let valid = resolve_reason_valid(&self.jobs_resolve_reason);
+                if self.jobs_task.is_some() {
+                    ui.label(RichText::new("正在标记失败…").color(pal.accent));
+                } else if self.jobs_rx.is_some() {
+                    ui.label("正在刷新，暂不能确认");
+                } else if !valid {
                     ui.label(
                         RichText::new(format!("当前 {length} 字，必须为 1-200 字"))
                             .size(10.0)
@@ -535,7 +650,10 @@ impl App {
                     );
                 }
                 ui.horizontal(|ui| {
-                    let confirm = ui.add_enabled(valid && self.jobs_task.is_none(), egui::Button::new("确认标记失败"));
+                    let confirm = ui.add_enabled(
+                        valid && self.can_confirm(Action::Resolve, &job_id),
+                        egui::Button::new("确认标记失败"),
+                    );
                     crate::harness::on(
                         "h:chat.results.jobs.resolve_confirm.confirm",
                         crate::harness::Role::Button,
@@ -545,7 +663,8 @@ impl App {
                     if confirm.clicked() {
                         confirmed = true;
                     }
-                    let cancel = ui.button("取消");
+                    let cancel =
+                        ui.add_enabled(self.jobs_task.is_none(), egui::Button::new("取消"));
                     crate::harness::on(
                         "h:chat.results.jobs.resolve_confirm.cancel",
                         crate::harness::Role::Button,
@@ -557,13 +676,10 @@ impl App {
                     }
                 });
             });
-        if confirmed && self.jobs_task.is_none() {
-            let reason = self.jobs_resolve_reason.trim().to_string();
-            // 同上：执行期间保留弹窗与输入，收尾后统一清理。
-            self.spawn_job_action("resolve", job_id, reason);
-        } else if cancelled && self.jobs_task.is_none() {
-            self.jobs_pending_resolve = None;
-            self.jobs_resolve_reason.clear();
+        if confirmed {
+            self.confirm_job(Action::Resolve, job_id);
+        } else if cancelled {
+            self.clear_job_offer();
         }
     }
 }
@@ -578,13 +694,25 @@ pub(super) fn resolve_reason_valid(reason: &str) -> bool {
 fn render_detail(value: &serde_json::Value) -> String {
     let alive = |key: &str| value[key].as_bool().unwrap_or(false);
     let mut lines = vec![
-        format!("状态：{}（{}）", value["state"].as_str().unwrap_or("?"), state_label(value["state"].as_str().unwrap_or(""))),
+        format!(
+            "状态：{}（{}）",
+            value["state"].as_str().unwrap_or("?"),
+            state_label(value["state"].as_str().unwrap_or(""))
+        ),
         format!(
             "监督进程：{}（{}）；求解进程：{}（{}）",
             value["worker_pid"],
-            if alive("worker_alive") { "存活" } else { "已退出" },
+            if alive("worker_alive") {
+                "存活"
+            } else {
+                "已退出"
+            },
             value["pid"],
-            if alive("pid_alive") { "存活" } else { "已退出" },
+            if alive("pid_alive") {
+                "存活"
+            } else {
+                "已退出"
+            },
         ),
         format!(
             "提交：{}    开始：{}    结束：{}",
@@ -608,15 +736,18 @@ fn render_detail(value: &serde_json::Value) -> String {
             }
         }
         if let Some(field) = files.get("field") {
-            lines.push(format!(
-                "末场：{}（步 {}）",
-                if field["exists"].as_bool().unwrap_or(false) {
+            if field["exists"].as_bool() == Some(true) {
+                let step = field["iteration"]
+                    .as_u64()
+                    .map(|n| format!("步 {n}"))
+                    .unwrap_or_else(|| "步号未知".into());
+                lines.push(format!(
+                    "末场：{}（{step}）",
                     field["path"].as_str().unwrap_or("—")
-                } else {
-                    "未发现"
-                },
-                field["iteration"].as_u64().unwrap_or(0)
-            ));
+                ));
+            } else {
+                lines.push("末场：未发现".into());
+            }
         }
     }
     if let Some(rows) = value["progress"].as_array() {
@@ -631,11 +762,6 @@ fn render_detail(value: &serde_json::Value) -> String {
             }
         }
     }
-    if let Some(warning) = value["warning"].as_str() {
-        lines.push(format!("告警：{warning}"));
-    }
-    if let Some(error) = value["error"].as_str() {
-        lines.push(format!("错误：{error}"));
-    }
+    // 不把日志、配置和原始错误串附加到任务详情。
     lines.join("\n")
 }
