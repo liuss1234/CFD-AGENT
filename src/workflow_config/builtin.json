@@ -713,6 +713,9 @@
   ],
   "passthrough_tools": [
     "qflux_job",
+    "star_status",
+    "case_flow",
+    "star_fan_review",
     "configure",
     "get_state",
     "create_case",

@@ -57,6 +57,8 @@ impl Solver {
     pub fn status(self) -> &'static str {
         if self.is_qflux() {
             "现有后端"
+        } else if self.name() == "STAR-CCM+" {
+            "本机 SIM 批算 · 从工作台单独启动"
         } else {
             "待接入"
         }

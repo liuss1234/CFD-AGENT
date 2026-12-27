@@ -187,8 +187,23 @@ pub fn defs() -> Vec<ToolDef> {
             parameters: solver::recipe::schema(),
         },
         ToolDef {
+            name: "case_flow".into(),
+            description: "只读判断当前案例：发现 QFX/SIM、检查 Local05 任务现场与原生末场证据、返回下一步。多候选须用户选择；不接受路径或提交参数，不授权计算。".into(),
+            parameters: json!({"type":"object","properties":{},"additionalProperties":false}),
+        },
+        ToolDef {
+            name: "star_fan_review".into(),
+            description: "只读复核 Local04 已配置的 AxialFan 基准与 STAR 对照结果。仅限当前案例与预设目录相符，不接受路径或计算指令。按现有证据返回预检、进度、阻断原因或比较结果；workflow_state=completed 不等于数值达标。".into(),
+            parameters: json!({"type":"object","properties":{},"additionalProperties":false}),
+        },
+        ToolDef {
+            name: "star_status".into(),
+            description: "只读核验当前案例的一条本机 STAR-CCM+ 任务：输入与末场指纹、两次原生测量、步号和残差。失败按 next 提示排查。不启动、不重投，不把回读当作收敛。".into(),
+            parameters: json!({"type":"object","properties":{"job_id":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"}},"required":["job_id"],"additionalProperties":false}),
+        },
+        ToolDef {
             name: "qflux_job".into(),
-            description: "管理本地离线 QSolver 任务。仅用户明确要求计算且工程已经回读确认后 start。必须指定唯一 job_id 和当前案例内的 qfx，核数由设置决定。同一编号只查询。切换会话后用 status 或 wait 恢复跟踪，省略编号查询最近一次。monitors 只读监控文件，不加载三维场。verify 校验工程、末场哈希和步数匹配。stop 中止排队中或求解中的任务：只结束该任务记录里的进程，保留任务目录、日志与末场，不自动重投；省略 job_id 作用于最近任务，已是终态时幂等返回。resolve_failed 仅对 unknown/untracked 生效，必须填写 reason（1-200 字），把异常记录标记为失败以便收口；不得在用户未明确要求时自动调用。中断等待不停止求解，取消等待不等于中止。完成记录仅证明进程和末场，仍需核验收敛与物理量。".into(),
+            description: "管理本地离线 QSolver 任务。仅用户明确要求计算且工程已经回读确认后 start。必须指定唯一 job_id 和当前案例内的 qfx，核数由设置决定。同一编号只查询。切换会话后用 status 或 wait 恢复跟踪，省略编号查询最近一次。monitors 只读监控文件，不加载三维场。verify 校验工程、末场哈希和步数匹配。stop 中止排队中或求解中的任务：只结束该任务记录里的进程，保留任务目录、日志与末场，不自动重投；省略 job_id 作用于最近任务，已是终态时幂等返回。resolve_failed 仅对 unknown/untracked 生效，必须填写 reason（1-200 字），把异常记录标记为失败以便收口；不得在用户未明确要求时自动调用。中断等待不停止求解，取消等待不等于中止。完成记录仅证明进程和末场，仍需核验收敛与物理量。同名 .fan.json 绑定的定常风机任务会给出 fan_diagnosis；按 action 提出最小下一步，固定出口不能当性能预测；诊断不得触发重投。".into(),
             parameters: json!({"type":"object","properties":{
                 "action":{"type":"string","enum":["start","status","wait","monitors","verify","stop","resolve_failed"]},
                 "job_id":{"type":"string","description":"1 至 64 个英文字母、数字、横线或下划线；stop/resolve_failed 省略时作用于最近任务"},
@@ -499,6 +514,10 @@ fn dispatch(config: &crate::workflow_config::WorkflowConfig, name: &str, raw_arg
         "list_files" => tool_list_files(&args, ctx),
         "run_geometry" => tool_run_geometry(&args, ctx, outcome),
         "run_mesh" => tool_run_mesh(&args, ctx, outcome),
+        "case_flow" => crate::flow::assistant(&ctx.wf.case_dir, &args),
+        "star_fan_review" if args.as_object().is_some_and(|o| o.is_empty()) => crate::star::fan::assistant_review(&ctx.wf.case_dir),
+        "star_fan_review" => Err(anyhow::anyhow!("只读专项工具不接受参数")),
+        "star_status" => crate::star::status(&ctx.wf.case_dir, args["job_id"].as_str().unwrap_or_default()),
         "qflux_job" => crate::solver_job::tool(&args,ctx),
         "qflux_run" => tool_qflux_run(&args, ctx, outcome),
         "qflux_validate" => tool_qflux_validate(&args, ctx, outcome),

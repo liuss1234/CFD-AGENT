@@ -17,6 +17,15 @@ class PackageAudit(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 audit.historical(value, "C:/old")
 
+    def test_field_uses_signed_step_not_benchmark_iteration(self):
+        for name, step in (("duct_demo-00086.dat", 86), ("zone-1-87.dat", 87), ("pipe-00089.dat", 89)):
+            self.assertEqual(audit.signed_field(name, step), "03_project/" + name)
+        for name, step in (("case-00000.dat", 0), ("case-00087.dat", 86), ("case-00087_0.dat", 87),
+                           ("nested/pipe-89.dat", 89), ("../pipe-89.dat", 89), ("case-1.dat", True),
+                           ("case-1.dat", 1.0), ("case-1.dat", -1), ("fluid-Residual.dat", 1)):
+            with self.subTest(name=name, step=step), self.assertRaises(ValueError):
+                audit.signed_field(name, step)
+
     def test_hash_binds_name_content_and_set(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

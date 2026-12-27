@@ -37,8 +37,8 @@ pub(super) fn prior_work(root: &Path) -> Option<String> {
             }
         }
     }
-    if root.join("03_project/qflux_runs/latest_job.json").exists() {
-        return Some(hold("已有后台任务，核对任务记录，不提交 GUI 求解"));
+    if let Some(reason) = crate::solver_job::tasks::prior_work(root) {
+        return Some(hold(reason));
     }
     if let Some(data) = files(root, "03_project", ".dat") {
         if !data.is_empty() {

@@ -447,10 +447,20 @@ fn read_signed_pipe_task_view() {
     assert_eq!(task.acceptance, Acceptance::GuiResultVerified);
     assert_eq!(task.native_images_verified, Some(true));
     assert_eq!(task.raw_state.as_deref(), Some("succeeded"));
-    assert_eq!(task.iteration, Some(89));
+    let ev = crate::pipeline::qflux::audit(&root).unwrap().unwrap();
+    assert!(task.iteration.is_some_and(|n| (1..=300).contains(&n)));
+    assert_eq!(task.iteration, ev["monitors"]["iteration"].as_u64());
+    assert!(task.max_residual.is_some_and(|v| v <= 1e-6));
+    let reference = task.reference().unwrap();
+    assert!(reference.contains("5280 个单元") && reference.contains("0.01 m/s"));
+    assert!(reference.contains("997 kg/m³") && reference.contains("0.00089 Pa·s"));
+    assert!(reference.contains("质量不平衡") && !reference.contains("gui-") && !reference.contains(":\\"));
     assert_eq!(task.next, Next::ViewResult);
     println!("TASK_VIEW {}", serde_json::to_string(&view).unwrap());
 }
 
 #[path = "recovery_tests.rs"]
 mod recovery_tests;
+
+#[path = "real_case_tests.rs"]
+mod real_case_tests;

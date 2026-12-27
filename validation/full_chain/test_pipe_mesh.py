@@ -94,6 +94,15 @@ class PipeCheck(unittest.TestCase):
             self.assertEqual(result["element_types"], {"Hexahedron 8": SECTION * LAYERS})
             self.assertAlmostEqual(result["min_volume"], float(min(volumes)), delta=1e-19)
             self.assertGreater(result["min_det_jac"], 0)
+            sections = result["circular_sections"]
+            for end in ("inlet", "outlet"):
+                cap = sections[end]
+                self.assertEqual(cap["axis"], 0)
+                self.assertEqual(cap["edges"], 4 * CORE)
+                self.assertAlmostEqual(cap["radius"], RADIUS, delta=1e-9)
+                self.assertAlmostEqual(cap["area"], 2*CORE*math.sin(math.pi/(2*CORE))*RADIUS**2, delta=1e-11)
+                self.assertGreater(1 - cap["area"] / (math.pi * RADIUS**2), 0.011)
+            self.assertNotIn("Wall", sections)
             self.assertNotIn("units", result)  # 没有 manifest，不能推断原始长度单位。
 
     def test_handoff_never_guesses_tetrahedra_from_cell_count(self):

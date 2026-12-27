@@ -27,8 +27,15 @@ pub(crate) enum Origin {
         operation_id: Option<String>,
         host: Option<String>,
     },
+    Star { job_id: String },
     Background {
         job_id: String,
+    },
+    /// 仅原始文件，不存在可认领的 Agent 作业编号。
+    Standalone,
+    /// run_store 的直算批次不属于后台 worker，绝不按 job_id 处置。
+    Direct {
+        run_id: String,
     },
 }
 
@@ -60,6 +67,7 @@ pub(crate) enum ResidualIssue {
 pub(crate) enum Acceptance {
     Unverified,
     BackgroundArtifactsVerified,
+    StarFieldVerified,
     GuiResultVerified,
     Conflict,
 }
@@ -80,6 +88,36 @@ pub(crate) struct Evidence {
     /// 文件已发现但缺有效记录时，定位到具体证据；不暴露原始错误输出。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<&'static str>,
+}
+
+/// 只从重新审计通过的 GUI 结果中摘取，绝不把后台退出码当作物理量签收。
+#[derive(Debug, Serialize)]
+pub(crate) struct VerifiedMetrics {
+    pub pressure_drop_pa: f64,
+    pub mass_imbalance_pct: f64,
+    pub residual_limit: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conditions: Option<ReferenceConditions>,
+}
+
+/// 来自同一份签收工况的数值白名单。路径、备注、脚本和自由文本不进入核对单。
+#[derive(Debug, Serialize)]
+pub(crate) struct ReferenceConditions {
+    pub size_m: [f64; 3],
+    pub cells: u64,
+    pub density_kg_m3: f64,
+    pub viscosity_pa_s: f64,
+    pub inlet_m_s: f64,
+    pub outlet_gauge_pa: f64,
+}
+
+/// 数值来自同一监测表的末十个连续步。不是判定是否稳定的通用阈值。
+#[derive(Debug, Serialize)]
+pub(crate) struct MonitorWindow {
+    pub file: String,
+    pub column: &'static str,
+    pub last: f64,
+    pub span_pct: f64,
 }
 
 /// 只传递固定诊断和案例内相对位置，不透传错误栈、日志、厂商回信和命令。
@@ -135,6 +173,17 @@ pub(crate) struct Task {
     pub submission: Option<String>,
     pub verified_native_task: Option<u64>,
     pub iteration: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_residual: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verified_metrics: Option<VerifiedMetrics>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub last_ten: Vec<MonitorWindow>,
+    /// Independent advisory finding; never changes execution, signatures or action rights.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fan_diagnosis: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub star_field: Option<serde_json::Value>,
     /// 仅用于现有结果页，不改变只读 CLI 的字段契约和验收逻辑。
     #[serde(skip)]
     pub residual_issue: Option<ResidualIssue>,
@@ -163,6 +212,11 @@ impl Task {
             submission: None,
             verified_native_task: None,
             iteration: None,
+            max_residual: None,
+            verified_metrics: None,
+            last_ten: vec![],
+            fan_diagnosis: None,
+            star_field: None,
             residual_issue: None,
             acceptance: Acceptance::Unverified,
             native_images_verified: None,
@@ -215,6 +269,11 @@ impl Task {
             Origin::Gui { .. } => {
                 "人工核查：核对原窗口、工程、操作回执与任务号；保留原件，勿删票或重投。"
             }
+            Origin::Star { .. } => "核对 STAR 任务与独立重开记录；不得按 QFlux 任务处置。",
+            Origin::Standalone => "人工核查：核对 QFX、求解日志、同一步残差与实际 DAT，勿混用或重投。",
+            Origin::Direct { .. } => {
+                "人工核查：核对本批次 run.json、core/data、退出记录与末场。前处理就绪不是求解成功，勿重投。"
+            }
             Origin::Background { .. } => {
                 "人工核查：核对原作业目录、状态记录与进程身份；保留日志及产物，勿重投。"
             }
@@ -227,15 +286,30 @@ impl Task {
         self.note = Some(reason);
     }
 
+    /// 复用的是核对方法与对照值，不是结果文件或重新提交的许可。
+    pub fn reference(&self) -> Option<String> {
+        if self.next != Next::ViewResult || self.acceptance != Acceptance::GuiResultVerified {
+            return None;
+        }
+        let m = self.verified_metrics.as_ref()?;
+        let c = m.conditions.as_ref()?;
+        let [x, y, z] = c.size_m;
+        Some(format!(
+            "同工况对照 · 第 {} 步：静压差 {:.6} Pa，质量不平衡 {:.4e}%，最大残差 {:.4e}（限值 {:.2e}）。\n包围盒 {x:.6} × {y:.6} × {z:.6} m · {} 个单元 · 入口 {} m/s · 出口表压 {} Pa\n密度 {} kg/m³ · 动力黏度 {} Pa·s。先核对几何尺寸、网格与单位、物性、边界和离散格式，再比较同末步残差、质量守恒与压差。不同工况须重新验收，以上数值不是通用阈值。",
+            self.iteration?, m.pressure_drop_pa, m.mass_imbalance_pct, self.max_residual?, m.residual_limit,
+            c.cells, c.inlet_m_s, c.outlet_gauge_pa, c.density_kg_m3, c.viscosity_pa_s,
+        ))
+    }
+
     /// T01 的“下一步”只有读操作，即使可核实为运行中也不授予停止权限。
-    fn finish(&mut self) {
+    pub(crate) fn finish(&mut self) {
         use Execution::*;
         self.next = match (self.execution, self.acceptance) {
             _ if self.manual_review.is_some() && self.execution != CancelPending => {
                 Next::InspectEvidence
             }
             (_, Acceptance::Conflict) | (ReviewRequired, _) => Next::InspectEvidence,
-            (Ended, Acceptance::GuiResultVerified | Acceptance::BackgroundArtifactsVerified)
+            (Ended, Acceptance::GuiResultVerified | Acceptance::BackgroundArtifactsVerified | Acceptance::StarFieldVerified)
                 if self.native_images_verified != Some(false) =>
             {
                 Next::ViewResult
@@ -287,6 +361,14 @@ pub(crate) fn snapshot_with_jobs(root: &Path) -> Result<(Snapshot, Vec<solver_jo
     }
     let mut jobs = Vec::new();
     solver_job::tasks::append(&case, &mut view, &mut jobs);
+    if view.tasks.is_empty() && view.unreadable == 0 && !view.truncated {
+        match solver_job::standalone::observe(&case) {
+            Ok(Some(row)) => view.tasks.push(row),
+            Ok(None) => {}
+            Err(_) => view.unreadable += 1,
+        }
+    }
+    crate::star::append(&case, &mut view);
     for row in &mut view.tasks {
         row.finish();
     }

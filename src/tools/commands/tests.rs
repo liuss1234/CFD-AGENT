@@ -498,3 +498,18 @@ fn packaged_hex_export_is_preprocessing_in_live_mode() {
     guard_live_qflux_command("python", &args, Some(root), &cfg).unwrap();
     assert!(!looks_like_solver_in("python", &args, &cfg, Some(root)));
 }
+
+#[test]
+fn model_cannot_submit_star_even_if_a_program_is_whitelisted() {
+    let (mut cfg, mut wf, cancel) = ctx_setup();
+    cfg.extra_programs.push("starccm+".into());
+    let mut emit = |_e: ToolEv| {};
+    let mut ctx = ToolCtx { cfg: &mut cfg, wf: &mut wf, cancel: &cancel, emit: &mut emit };
+    for args in [json!({"program":"starccm+","args":["-version"]}),
+                 json!({"program":"missing-cli","args":["--STAR-RUN"]}),
+                 json!({"program":"missing-cli","args":["--star-fan-run"]}),
+                 json!({"program":"missing-cli","args":["--flow","run"]})] {
+        let err = tool_run_command(&args, &mut ctx).unwrap_err();
+        assert!(err.to_string().contains("工作台确认"));
+    }
+}

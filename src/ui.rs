@@ -19,6 +19,10 @@ mod mesh_view;
 mod plans;
 mod run_view;
 mod workbench;
+mod flow_panel;
+mod viewport;
+mod studio;
+mod star_panel;
 use workbench::{panel, LayoutMode};
 mod history;
 mod evidence;
@@ -152,14 +156,14 @@ impl Palette {
     /// QFLUX 风格：浅灰底 + 白卡片 + 品牌蓝点缀（瑞士极简）
     const QFLUX: Palette = Palette {
         theme: Theme::Qflux,
-        bg: Color32::from_rgb(248, 250, 252),
-        panel: Color32::from_rgb(255, 255, 255),
+        bg: Color32::from_rgb(250, 251, 253),
+        panel: Color32::from_rgb(244, 247, 251),
         card: Color32::from_rgb(255, 255, 255),
         card_hover: Color32::from_rgb(241, 245, 249),
-        text: Color32::from_rgb(15, 23, 42),
-        muted: Color32::from_rgb(71, 85, 105),
-        accent: Color32::from_rgb(3, 105, 161),
-        accent_soft: Color32::from_rgb(224, 242, 254),
+        text: Color32::from_rgb(17, 39, 64),
+        muted: Color32::from_rgb(80, 98, 123),
+        accent: Color32::from_rgb(32, 92, 218),
+        accent_soft: Color32::from_rgb(228, 237, 255),
         on_accent: Color32::from_rgb(255, 255, 255),
         user_bg: Color32::from_rgb(219, 234, 254),
         ok: Color32::from_rgb(4, 120, 87),
@@ -196,6 +200,7 @@ impl Palette {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
     Chat,
+    Library,
     Workbench,
     Plans,
     History,
@@ -1182,6 +1187,10 @@ impl App {
 
     /// 选择结果回填：聊天附件追加，设置页写入对应路径并触发自动关联。
     fn apply_pick(&mut self, target: picker::Target, picked: Option<Vec<PathBuf>>) {
+        if target == picker::Target::ReviewCase {
+            self.finish_review_pick(picked.and_then(|paths| paths.into_iter().next()));
+            return;
+        }
         let Some(paths) = picked else {
             return;
         };
@@ -1194,8 +1203,8 @@ impl App {
         };
         let path = path.to_string_lossy().into_owned();
         match target {
-            // 附件已在上面单独处理
-            picker::Target::AttachFiles => {}
+            // 附件和只读核查已在上面单独处理。
+            picker::Target::AttachFiles | picker::Target::ReviewCase => {}
             picker::Target::GeometryExe => {
                 self.draft.geometry.exe = path;
                 self.link_geometry();
@@ -1387,6 +1396,7 @@ impl eframe::App for App {
         let view = match self.view {
             View::Chat => "chat",
             View::Workbench => "workbench",
+            View::Library => "library",
             View::Plans => "plans",
             View::History => "history",
             View::Results => "results",

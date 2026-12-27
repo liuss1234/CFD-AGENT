@@ -54,10 +54,13 @@ mod repro;
 mod report;
 mod run_store;
 mod solver_catalog;
+mod flow;
 mod solver_job;
 mod skill;
 mod store;
 mod sweep;
+mod mesh_study;
+mod star;
 mod task_view;
 mod telemetry;
 mod templates;
@@ -72,7 +75,16 @@ mod workflow_config;
 static TEST_TURN_LIMIT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
 
 fn main() -> eframe::Result<()> {
+    if std::env::args_os().nth(1).is_some_and(|s| s == "--flow") {
+        std::process::exit(flow::cli(&std::env::args_os().skip(2).collect::<Vec<_>>()));
+    }
+    if std::env::args_os().nth(1).is_some_and(|s| s == "--star-check" || s == "--star-run" || s.to_string_lossy().starts_with("--star-fan-")) {
+        std::process::exit(star::cli(&std::env::args_os().skip(1).collect::<Vec<_>>()));
+    }
     // 只读任务列表早于配置、模型和 GUI 初始化，不允许用此入口发起或取消任务。
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--mesh-study") {
+        std::process::exit(mesh_study::cli(&std::env::args_os().skip(2).collect::<Vec<_>>()));
+    }
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "--list-tasks") {
         std::process::exit(task_view::cli(&std::env::args_os().skip(2).collect::<Vec<_>>()));
     }

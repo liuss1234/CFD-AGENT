@@ -32,6 +32,15 @@ def safe_name(name):
     return name
 
 
+def signed_field(dat, step):
+    """票据只能指向当前工程目录中的一个非零步末场；不猜测工程名、位数或步数。"""
+    safe_name(dat)
+    match = re.fullmatch(r"[^/]+-([0-9]+)\.dat", dat)
+    require(match and type(step) is int and step > 0 and int(match[1]) == step,
+            "初始化场、文件名或末步不符")
+    return "03_project/" + dat
+
+
 def historical(raw, prefix):
     """旧绝对路径仅作字符串比较，不 resolve、不 stat，也不在另一个目录查找同名文件。"""
     text = raw.replace("\\", "/")
@@ -108,7 +117,7 @@ def audit(root, anchor):
             and job["host"] == native["host"] and state["task"] == result["native_task"]
             and state["state"] == "succeeded" and state["exit_code"] == 0, "任务不一致或未结束")
     qfx = safe_name(job["qfx"])
-    dat = safe_name("03_project/" + result["dat"])
+    dat = signed_field(result["dat"], result["monitors"]["iteration"])
     require(historical(state["project"], base) == qfx and historical(state["current_result"], base) == dat,
             "原生工程或末场位置不符")
     for name, key in [(dat, "dat_sha256"), (qfx, "qfx_sha256")]:
@@ -129,7 +138,6 @@ def audit(root, anchor):
             "独立末场证据错配")
     m = result["monitors"]
     step = m["iteration"]
-    require(step > 0 and int(re.search(r"-(\d+)\.dat$", dat)[1]) == step, "初始化场或末步不符")
     for name, keys in (("mass_inlet", ["mass_in"]), ("mass_outlet", ["mass_out"]),
                        ("pressure_inlet", ["pressure_in"]), ("pressure_outlet", ["pressure_out"]),
                        ("Residual", ["continuity", "U.x", "U.y", "U.z"])):
@@ -154,7 +162,7 @@ def audit(root, anchor):
     if card["agent_version"] == "0.1.70":
         missing.append("旧卡未分别记录建网 CLI 和 Python 版本；只验原件，不以当前环境补写")
     return dict(status="verified", executable=False, files=len(files), tree_sha256=tree, version=card["agent_version"],
-                iteration=step, images=3, missing=missing, monitors=m)
+                iteration=step, field=dat, images=3, missing=missing, monitors=m)
 
 
 if __name__ == "__main__":

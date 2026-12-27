@@ -1,5 +1,11 @@
 //! One independent QSolver supervisor per local case. Querying is always read-only.
+mod direct;
+mod fan;
+mod monitors;
+pub(crate) use monitors::final_tables;
+pub(crate) mod standalone;
 pub(crate) mod tasks;
+use monitors::{monitors, Tables};
 use crate::{
     run_store::{unique_id, write_json},
     tools::{
@@ -13,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     fs::{self, File},
-    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::Ordering,
@@ -167,15 +173,21 @@ fn derive_with(
                 json!("无法确认监控进程身份（读不到映像名），状态保持当前值；请用进程管理器核查后再操作");
         }
     }
-    s["progress"] = monitors(dir, true).unwrap_or_else(|_| json!([]));
+    // 忽略尚未换行的尾段。结束后必须核对最后一个完整行，不能跳过已落盘的坏行。
+    let mode = if s["state"] == "finished" {
+        Tables::Final
+    } else {
+        Tables::Progress
+    };
+    s["progress"] = monitors(dir, mode).unwrap_or_else(|_| json!([]));
     s
 }
 
-fn snapshot(root: &Path, id: &str) -> Result<Value> {
+pub(crate) fn snapshot(root: &Path, id: &str) -> Result<Value> {
     let dir = directory(root, id)?;
     let s = read(&dir.join("state.json")).context("请核对任务记录，勿自动重投")?;
     ensure!(
-        s["job_id"] == id && s["directory"] == json!(dir),
+        s["job_id"] == id && s["directory"].as_str().is_some_and(|d| Path::new(d) == dir),
         "任务记录不匹配"
     );
     Ok(derive(s, &dir))
@@ -635,20 +647,27 @@ fn guarded_write(path: &Path, expected: &Value, state: &Value) -> Result<()> {
 pub(crate) fn summary(root: &Path) -> Option<String> {
     let id = match latest(root) {
         Ok(Some(id)) => id,
-        Ok(None) => return None,
+        Ok(None) => return tasks::prior_work(root).map(str::to_owned),
         Err(e) => return Some(format!("本地任务索引异常：{e}")),
     };
     Some(match snapshot(root, &id) {
-        Ok(s) => format!(
-            "QSolver {id} · {} · PID {} · 第 {} 步。用 qflux_job 查询详情。",
-            s["state"].as_str().unwrap_or("?"),
-            s["pid"],
-            s["progress"]
-                .as_array()
-                .and_then(|a| a.first())
-                .and_then(|m| m["iteration"].as_u64())
-                .unwrap_or(0)
-        ),
+        Ok(s) => {
+            let progress = s["progress"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let step = match tasks::common_step(progress) {
+                Ok(n) => format!("第 {n} 步"),
+                Err(crate::task_view::ResidualIssue::DifferentSteps) => "各区末步不一致".into(),
+                Err(_) => "缺完整残差，步号未知".into(),
+            };
+            let advice = directory(root, &id).ok()
+                .and_then(|d| fan::diagnose(&d, &s, false))
+                .map(|v| format!("\n风机诊断：{} {}", v["summary"].as_str().unwrap_or_default(), v["action"].as_str().unwrap_or_default()))
+                .unwrap_or_default();
+            format!(
+                "QSolver {id} · {} · PID {} · {step}。用 qflux_job 查询详情，勿重复提交。{advice}",
+                s["state"].as_str().unwrap_or("?"),
+                s["pid"]
+            )
+        }
         Err(e) => format!("QSolver {id} 状态未知，勿重投：{e}"),
     })
 }
@@ -667,7 +686,10 @@ pub(crate) fn tool(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
         None if action == "start" => bail!("启动必须提供 job_id"),
         None => match latest(root)? {
             Some(id) => id,
-            None => return Ok(json!({"state":"none"}).to_string()),
+            None => return Ok(match tasks::prior_work(root) {
+                Some(hint) => json!({"state":"review_required", "note":hint}),
+                None => json!({"state":"none"}),
+            }.to_string()),
         },
     };
     let dir = directory(root, &id)?;
@@ -752,7 +774,7 @@ pub(crate) fn tool(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
             s["hashes_verified"] = json!(true);
         }
         if action == "monitors" {
-            s["monitors"] = monitors(&dir, false)?;
+            s["monitors"] = monitors(&dir, Tables::All)?;
             s["query_s"] = json!(start.elapsed().as_secs_f64());
         }
         if action != "wait"
@@ -760,6 +782,9 @@ pub(crate) fn tool(args: &Value, ctx: &mut ToolCtx) -> Result<String> {
             || matches!(s["state"].as_str(), Some("unknown" | "untracked"))
             || start.elapsed().as_secs() >= limit
         {
+            if let Some(review) = fan::diagnose(&dir, &s, action == "verify") {
+                s["fan_diagnosis"] = review;
+            }
             s.as_object_mut().unwrap().remove("token");
             return Ok(s.to_string());
         }
@@ -821,6 +846,45 @@ fn verify(dir: &Path, state: &Value) -> Result<()> {
     Ok(())
 }
 
+/// Flow owns a new case. Keep admission and the private supervisor on the same side of this API.
+pub(crate) fn start_flow(
+    root: &Path,
+    id: &str,
+    input: &Path,
+    expected: &str,
+    cfg: &crate::config::Config,
+) -> Result<()> {
+    let q = &cfg.qflux;
+    ensure!(
+        !q.live_gui && (1..=8).contains(&q.cores) && input == root.join("03_project/model.qfx"),
+        "离线任务参数不符"
+    );
+    let report = crate::precheck::solve_gate(root, cfg)?;
+    ensure!(
+        report.gate.waived.is_empty()
+            && report.inputs["setup"] == "03_project/model.setup.json"
+            && report.inputs["qfx"]["path"] == "03_project/model.qfx"
+            && sha256(input)? == expected,
+        "预检记录未绑定到当前工程或存在豁免"
+    );
+    // A later precheck may replace latest.json. Bind this job to its own admitted report.
+    let mut file = File::create_new(root.join(crate::flow::GATE))?;
+    file.write_all(&serde_json::to_vec_pretty(&report)?)?;
+    file.sync_all()?;
+    ensure!(
+        start(
+            root,
+            id,
+            input,
+            PathBuf::from(&q.root),
+            q.cores,
+            q.solve_timeout_mins * 60
+        )?,
+        "已提交，不可重复运行"
+    );
+    Ok(())
+}
+
 fn start(
     root: &Path,
     id: &str,
@@ -859,6 +923,7 @@ fn start(
     let mark = Instant::now();
     let hash = sha256(path)?;
     let hash_source = mark.elapsed().as_secs_f64();
+    let policy = fan::prepare(path, &hash)?;
     fs::create_dir(&dir)?;
     let mark = Instant::now();
     let dest = dir.join(path.file_name().context("缺少文件名")?);
@@ -867,6 +932,7 @@ fn start(
     let mark = Instant::now();
     ensure!(hash == sha256(&dest)?, "输入复制校验失败");
     let hash_copy = mark.elapsed().as_secs_f64();
+    let fan_hash = policy.as_deref().map(|bytes| fan::freeze(&dir, bytes)).transpose()?;
     let req = Request {
         root: root.to_path_buf(),
         dir: dir.clone(),
@@ -890,6 +956,7 @@ fn start(
     let mut state = json!({"job_id":id,"state":"queued","worker_pid":proc.id(),"token":req.token,
  "directory":dir,"source":path,"source_sha":hash,"qfx":dest,"cores":cores,"submitted":crate::store::now_text(),
  "times":{"hash_source":hash_source,"copy":copy,"hash_copy":hash_copy}});
+    if let Some(digest) = fan_hash { state["fan_policy_sha256"] = json!(digest); }
     write_json(&path_state, &state)?;
     write_json(&pointer(root), &json!({"job_id":id}))?;
     let mut stdin = proc.stdin.take().context("无法与监控进程通信")?;
@@ -1057,6 +1124,7 @@ fn supervise(req: &Request, s: &mut Value) -> Result<()> {
     s["times"]["hash_final_qfx"] = json!(mark.elapsed().as_secs_f64());
     s["field"] = json!(field);
     s["iteration"] = json!(step);
+    fan::seal(dir, s);
     s["state"] = json!("finished");
     Ok(())
 }
@@ -1092,102 +1160,6 @@ fn latest_field(dir: &Path) -> Result<(u64, PathBuf)> {
         .context("未发现非零步末场，不能确认结果")
 }
 
-/// S2-08：监控文件列名大小写不敏感，统一输出规范键，避免同一指标出现重复键。
-fn normalize_metric_key(key: &str) -> String {
-    if key.eq_ignore_ascii_case("minsicn") || key.eq_ignore_ascii_case("min_sicn") {
-        "minSICN".into()
-    } else {
-        key.to_string()
-    }
-}
-
-// Read headers and the last complete row only. Never load 3D DAT files to read monitors.
-fn monitor(p: &Path) -> Result<Option<Value>> {
-    let mut f = File::open(p)?;
-    let size = f.metadata()?.len();
-    let mut head = vec![0; size.min(8192) as usize];
-    f.read_exact(&mut head)?;
-    let text = String::from_utf8_lossy(&head);
-    let Some(header) = text
-        .lines()
-        .find(|l| l.split_whitespace().next() == Some("#iter"))
-    else {
-        return Ok(None);
-    };
-    let keys = header
-        .split_whitespace()
-        .skip(1)
-        .map(normalize_metric_key)
-        .collect::<Vec<_>>();
-    if keys.is_empty() {
-        return Ok(None);
-    }
-    let offset = size.saturating_sub(32768);
-    f.seek(SeekFrom::Start(offset))?;
-    let mut buf = Vec::new();
-    f.take(32768).read_to_end(&mut buf)?;
-    let content = String::from_utf8_lossy(&buf);
-    let Some((complete, _)) = content.rsplit_once('\n') else {
-        return Ok(None);
-    };
-    let complete = if offset > 0 {
-        complete.split_once('\n').map_or("", |(_, rest)| rest)
-    } else {
-        complete
-    };
-    for line in complete.lines().rev().take(10) {
-        let mut words = line.split_whitespace();
-        let Some(iter) = words.next().and_then(|v| v.parse::<u64>().ok()) else {
-            continue;
-        };
-        let Ok(values) = words.map(str::parse::<f64>).collect::<Result<Vec<_>, _>>() else {
-            continue;
-        };
-        if values.len() != keys.len() || !values.iter().all(|x| x.is_finite()) {
-            continue;
-        }
-        let fields: std::collections::BTreeMap<_, _> = keys.iter().cloned().zip(values).collect();
-        return Ok(Some(
-            json!({"file":p.file_name().and_then(|v|v.to_str()),"iteration":iter,"values":fields}),
-        ));
-    }
-    Ok(None)
-}
-fn monitors(dir: &Path, only_residual: bool) -> Result<Value> {
-    let mut rows = vec![];
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let name = entry.file_name().to_string_lossy().to_string();
-        let lower = name.to_ascii_lowercase();
-        if !lower.starts_with("region-")
-            || !lower.ends_with(".dat")
-            || (only_residual && !lower.ends_with("-residual.dat"))
-        {
-            continue;
-        }
-        if only_residual {
-            // 每个已发现区域都要参加末步一致性判断。没有完整有效行时保留文件和空步号，
-            // 不让剩余区域单独通过验收，也不跟随符号链接。monitor 仍容忍尾部半行。
-            let row = entry
-                .file_type()
-                .ok()
-                .filter(|ty| ty.is_file())
-                .and_then(|_| monitor(&entry.path()).ok().flatten());
-            rows.push(row.unwrap_or_else(|| {
-                json!({
-                    "file":name,"iteration":null,"values":{},"incomplete":true
-                })
-            }));
-        } else if entry.file_type()?.is_file() {
-            if let Some(row) = monitor(&entry.path())? {
-                rows.push(row);
-            }
-        }
-    }
-    rows.sort_by_key(|r| r["file"].to_string());
-    Ok(json!(rows))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1212,10 +1184,10 @@ mod tests {
             "#moment unit: Nm\n#iter Total.z\n2999 2.5e-3\n",
         )
         .unwrap();
-        let m = monitors(&root, true).unwrap();
+        let m = monitors(&root, Tables::Progress).unwrap();
         assert_eq!(m[0]["iteration"], 2999);
         assert_eq!(m[0]["values"]["continuity"], 0.25);
-        let all = monitors(&root, false).unwrap();
+        let all = monitors(&root, Tables::All).unwrap();
         assert_eq!(all.as_array().unwrap().len(), 2);
         assert_eq!(all[0]["values"]["Total.z"], 0.0025);
         fs::remove_dir_all(root).unwrap();
@@ -1228,7 +1200,7 @@ mod tests {
             let file = root.join(format!("region-00-{name}.dat"));
             fs::write(&file, format!("#iter {name}\n1 0.5\n")).unwrap();
         }
-        let rows = monitors(&root, false).unwrap();
+        let rows = monitors(&root, Tables::All).unwrap();
         for row in rows.as_array().unwrap() {
             let values = row["values"].as_object().unwrap();
             assert_eq!(values.len(), 1, "规范键必须唯一：{values:?}");
@@ -1570,28 +1542,32 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    /// 复制一个简单可执行文件并把映像名改成 `name`，用于模拟「同名进程仍存活」。
-    ///
-    /// 优先用 `sleep`：解释器会按自身真实路径重新执行，`/proc/<pid>/exe` 拿不到改后的名字。
-    fn spawn_named(name: &str) -> Option<std::process::Child> {
-        let dir =
-            std::env::temp_dir().join(format!("qflux-named-{}", crate::run_store::unique_id()));
-        fs::create_dir_all(&dir).ok()?;
-        let exe = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-        let sleeper = cfg!(unix) && std::path::Path::new("/bin/sleep").exists();
-        let source = if sleeper {
-            "/bin/sleep".to_string()
-        } else {
-            crate::test_python()
-        };
-        fs::copy(&source, &exe).ok()?;
-        let mut command = std::process::Command::new(&exe);
-        if sleeper {
-            command.arg("30");
-        } else {
-            command.args(["-c", "import time; time.sleep(30)"]);
-        }
-        command.spawn().ok()
+    /// Windows 的 Python 安装管理器可能只提供带 .__target__ 的启动别名；
+    /// 复制别名会立即退出。只对夹具子进程使用实际解释器和它的 DLL 搜索路径。
+    #[cfg(windows)]
+    fn spawn_named(dir: &Path, name: &str) -> Option<std::process::Child> {
+        let probe = std::process::Command::new(crate::test_python())
+            .args(["-I", "-S", "-c", "import sys; sys.stdout.buffer.write(sys.executable.encode('utf-8'))"])
+            .output().unwrap();
+        assert!(probe.status.success(), "无法解析测试 Python 解释器");
+        let source = PathBuf::from(String::from_utf8(probe.stdout).unwrap());
+        let home = source.parent().unwrap();
+        let exe = dir.join(format!("{name}.exe"));
+        fs::copy(&source, &exe).unwrap();
+        let child = std::process::Command::new(exe)
+            .env("PATH", home)
+            .env("PYTHONHOME", home)
+            .args(["-S", "-c", "import time; time.sleep(30)"])
+            .spawn().unwrap();
+        Some(child)
+    }
+
+    #[cfg(not(windows))]
+    fn spawn_named(dir: &Path, name: &str) -> Option<std::process::Child> {
+        // /proc/<pid>/exe 必须是复制出的名称，不能是解释器的真实路径。
+        let exe = dir.join(name);
+        fs::copy("/bin/sleep", &exe).ok()?;
+        std::process::Command::new(exe).arg("30").spawn().ok()
     }
 
     #[test]
@@ -1708,7 +1684,7 @@ mod tests {
             let mut named = None;
             if id == "untracked" {
                 // untracked = 监督进程已退出但求解进程仍存活（映像名须是 QSolver）。
-                if let Some(child) = spawn_named("qsolver") {
+                if let Some(child) = spawn_named(&root, "qsolver") {
                     let path = dir.join("state.json");
                     let mut state = read(&path).unwrap();
                     state["pid"] = json!(child.id());
@@ -1733,7 +1709,19 @@ mod tests {
             assert_eq!(saved["resolved_reason"], "求解进程异常退出");
             if let Some(mut child) = named {
                 let _ = child.kill();
-                let _ = child.wait();
+                child.wait().unwrap();
+                drop(child);
+                // Windows 有时在 wait 返回后才释放测试映像。只重试自己创建的单个夹具文件。
+                #[cfg(windows)]
+                for attempt in 0..=20 {
+                    match fs::remove_file(root.join("qsolver.exe")) {
+                        Ok(()) => break,
+                        Err(e) if attempt < 20 && matches!(e.raw_os_error(), Some(5 | 32)) => {
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                        Err(e) => panic!("清理测试进程映像失败：{e}"),
+                    }
+                }
             }
         }
         fs::remove_dir_all(root).unwrap();

@@ -8,6 +8,7 @@ use crate::{
 };
 use std::sync::mpsc::TryRecvError;
 
+mod external;
 mod guard;
 mod view;
 pub(super) use guard::Action;
@@ -23,8 +24,13 @@ pub(super) type ReadResult = Result<(Snapshot, Vec<JobRow>), &'static str>;
 pub(super) struct TaskPanel {
     /// 请求时选中的目录。规范化路径由工作线程产生，UI 不查询文件系统。
     case: Option<PathBuf>,
+    /// 只属于这个面板；不作为对话、操作、结果文件或历史记录的工作目录。
+    review_root: Option<PathBuf>,
+    picking_review: bool,
     rows: Arc<[Task]>,
     selected: Option<Key>,
+    filter: view::TaskFilter,
+    last_read: Option<String>,
     offer: Option<Offer>,
     /// 只在当前快照和选中任务下展开，不持久化核查状态。
     review_open: bool,
@@ -56,12 +62,25 @@ impl App {
     }
 
     pub(super) fn refresh_jobs(&mut self, force: bool) {
-        self.request_job_read(force, |root| {
+        let external = self.reviewing_case();
+        self.request_job_read(force, move |root| {
             let (mut view, jobs) = task_view::snapshot_with_jobs(&root)
                 .map_err(|_| "读取任务失败，请检查案例目录后刷新")?;
+            if external && view.tasks.is_empty()
+                && !root.join(crate::store::DIR_AGENT).is_dir()
+                && !root.join(crate::tools::DIR_PROJECT).is_dir()
+            {
+                return Err("请选择原案例根目录，或只含一个 QFX 的 QSolver 输出目录（残差及末场在本层或 dat/，勿混放多批结果）。");
+            }
             // 原生窗口单列，后台沿用最近提交在前；排序不参与身份判断或任务认领。
             view.tasks.sort_by(|a, b| {
-                let local = |t: &Task| matches!(t.key.origin, Origin::Background { .. });
+                let local = |t: &Task| match t.key.origin {
+                    Origin::Gui { .. } => 0,
+                    Origin::Background { .. } => 1,
+                    Origin::Direct { .. } => 2,
+                    Origin::Standalone => 3,
+                    Origin::Star { .. } => 4,
+                };
                 local(a)
                     .cmp(&local(b))
                     .then_with(|| b.submitted_at.cmp(&a.submitted_at))
@@ -79,7 +98,7 @@ impl App {
         if self.task_panel.case != self.case_dir {
             self.reset_job_panel();
         }
-        let Some(case) = self.case_dir.clone() else {
+        let Some(case) = self.task_panel.source().cloned() else {
             return;
         };
         if self.jobs_rx.is_some()
@@ -103,7 +122,10 @@ impl App {
     }
 
     pub(super) fn poll_jobs_list(&mut self) {
-        if self.task_panel.case != self.case_dir {
+        if self.task_panel.case != self.case_dir
+            || (self.view != View::Results
+                && (self.reviewing_case() || self.task_panel.picking_review))
+        {
             self.reset_job_panel();
             return;
         }
@@ -136,14 +158,10 @@ impl App {
                 self.jobs_unreadable = view.unreadable;
                 self.task_panel.error = None;
                 self.task_panel.truncated = view.truncated;
-                let found = view
-                    .tasks
-                    .iter()
-                    .any(|t| Some(&t.key) == self.task_panel.selected.as_ref());
-                if !found {
-                    self.task_panel.selected = view.tasks.first().map(|t| t.key.clone());
-                }
+                self.task_panel.last_read =
+                    Some(chrono::Local::now().format("%H:%M:%S").to_string());
                 self.task_panel.rows = view.tasks.into();
+                self.task_panel.select_visible();
                 self.reconcile_job_offer();
             }
             Err(message) => {
@@ -153,6 +171,7 @@ impl App {
                 self.jobs_unreadable = 0;
                 self.task_panel.rows = Default::default();
                 self.task_panel.selected = None;
+                self.task_panel.last_read = None;
                 self.task_panel.truncated = false;
                 self.task_panel.error = Some(message);
             }
@@ -214,13 +233,18 @@ impl App {
         let pal = self.pal;
         let busy = self.jobs_rx.is_some();
         ui.horizontal_wrapped(|ui| {
+            let compact = ui.available_width() < 520.;
+            if compact {
+                ui.spacing_mut().item_spacing.x = 5.;
+                ui.spacing_mut().button_padding.x = 6.;
+            }
             ui.heading("求解任务");
             let n = self.task_panel.rows.len();
-            if n > 0 {
+            if n > 0 && !compact {
                 ui.label(RichText::new(format!("{n} 项")).size(11.).color(pal.muted));
             }
             let resp = ui.add_enabled(
-                !busy && self.case_dir.is_some(),
+                !busy && self.task_panel.source().is_some(),
                 egui::Button::new(if busy { "读取中…" } else { "刷新" }),
             );
             crate::harness::on(
@@ -232,7 +256,17 @@ impl App {
             if resp.clicked() {
                 self.refresh_jobs(true);
             }
-            if self.cfg.qflux.live_gui {
+            self.review_picker_ui(ui);
+            if let Some(at) = &self.task_panel.last_read {
+                let hint = if busy { "上次快照" } else { "读取于" };
+                ui.label(
+                    RichText::new(format!("{hint} {at}"))
+                        .size(11.)
+                        .color(pal.muted),
+                )
+                .on_hover_text("本机读取案例记录的时间，不是求解结束时间，也不代表宿主在线。");
+            }
+            if self.cfg.qflux.live_gui && !self.reviewing_case() {
                 ui.label(
                     RichText::new("实时操作 QFLUX 窗口")
                         .size(10.5)
@@ -241,8 +275,11 @@ impl App {
                 .on_hover_text("实时模式下不提交离线任务；切换模式不会隐藏已有任务。");
             }
         });
-        if self.case_dir.is_none() {
-            ui.label("请先创建或恢复案例，之后可在这里查看本案例的求解任务。");
+        if self.reviewing_case() {
+            self.review_banner(ui);
+        }
+        if self.task_panel.source().is_none() {
+            ui.label("请先创建或恢复案例，也可点“只读打开案例”核对已有任务。");
             return;
         }
         if let Some(error) = self.task_panel.error {
@@ -250,8 +287,10 @@ impl App {
         } else if self.task_panel.rows.is_empty() {
             view::line(
                 ui,
-                if busy {
+                if self.jobs_rx.is_some() {
                     "正在读取本案例的任务证据…"
+                } else if self.jobs_unreadable > 0 || self.task_panel.truncated {
+                    "未能确认任务列表是否完整，请核查原目录后刷新，勿重复提交。"
                 } else {
                     "未发现原生窗口任务，暂无离线求解任务。"
                 },
@@ -283,7 +322,7 @@ impl App {
     fn background_actions(&mut self, ui: &mut Ui, task: &Task, job: &JobRow) {
         let pal = self.pal;
         let abnormal = Action::Resolve.eligible(task.execution, &job.state);
-        if task.manual_review.is_some() {
+        if self.reviewing_case() || task.manual_review.is_some() {
             // 记录身份、监控状态或验收证据待核实时，唯一入口是只读人工核查。
             return;
         }
@@ -386,6 +425,19 @@ impl App {
             if refresh.clicked() && self.task_panel.selected.as_ref() == Some(&task.key) {
                 self.refresh_jobs(true);
             }
+            let copy = ui
+                .add_enabled(!busy, egui::Button::new("复制核查摘要"))
+                .on_hover_text("只复制状态、问题与核查建议，不含任务标识、路径、日志或配置。");
+            crate::harness::on(
+                "h:chat.results.jobs.copy_review",
+                crate::harness::Role::Button,
+                &copy,
+                "复制核查摘要",
+            );
+            if copy.clicked() {
+                ui.ctx().copy_text(view::review_summary(task, review));
+                self.toast("已复制核查摘要，不含路径和日志".into(), false);
+            }
         });
         view::line(
             ui,
@@ -418,12 +470,16 @@ impl App {
 
     /// 只有结果页可见且有需要更新的任务才轮询；只看文件，不向 GUI 发状态请求。
     fn jobs_auto_refresh(&mut self, ctx: &egui::Context) {
+        // 筛选只影响展示；隐藏的在途任务也必须继续更新。发起读取后及时收取结果。
+        let watching = !self.reviewing_case()
+            && !self.task_panel.review_open
+            && self.task_panel.rows.iter().any(|t| t.next == Next::Refresh);
+        if watching && self.task_panel.inspect_rx.is_none() {
+            self.refresh_jobs(false);
+        }
         if self.jobs_rx.is_some() || self.task_panel.inspect_rx.is_some() {
             ctx.request_repaint_after(Duration::from_millis(100));
-        } else if !self.task_panel.review_open
-            && self.task_panel.rows.iter().any(|t| t.next == Next::Refresh)
-        {
-            self.refresh_jobs(false);
+        } else if watching {
             ctx.request_repaint_after(Duration::from_millis(JOBS_AUTO_REFRESH_MS));
         }
     }
@@ -489,7 +545,7 @@ impl App {
         job_id: String,
         reason: String,
     ) {
-        if self.jobs_task.is_some() || self.jobs_rx.is_some() {
+        if self.reviewing_case() || self.jobs_task.is_some() || self.jobs_rx.is_some() {
             return;
         }
         let Some(case) = self.case_dir.clone() else {

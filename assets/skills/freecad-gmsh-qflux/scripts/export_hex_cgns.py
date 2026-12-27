@@ -103,7 +103,7 @@ def read_mesh(path, units):
         gmsh.finalize()
 
 
-def write_cgns(path, freecad_bin, zone, points, hexes, patches):
+def write_cgns(path, freecad_bin, zone, points, hexes, patches, *, kinds=(HEXA_8, QUAD_4), bc_types=BOUNDARIES):
     """调用 VTK 前缀的 CGNS C API；本适配器使用 64 位 cgsize_t、双精度坐标。"""
     dll = freecad_bin / LIBRARY
     if os.name != "nt" or ct.sizeof(ct.c_void_p) != 8 or not dll.is_file():
@@ -136,12 +136,12 @@ def write_cgns(path, freecad_bin, zone, points, hexes, patches):
             for name, cells in [("fluid_cells", hexes), *patches.items()]:
                 data = np.ascontiguousarray(cells, dtype=np.int64)
                 first, last = offset + 1, offset + len(cells)
-                kind = HEXA_8 if name == "fluid_cells" else QUAD_4
+                kind = kinds[0] if name == "fluid_cells" else kinds[1]
                 call("section_write", file_id, base, z, name.encode(), kind, size(first), size(last),
                      0, ct.c_void_p(data.ctypes.data), ct.byref(idx))
-                if kind == QUAD_4:
+                if kind == kinds[1]:
                     limits = (size * 2)(first, last)
-                    call("boco_write", file_id, base, z, name.encode(), BOUNDARIES[name],
+                    call("boco_write", file_id, base, z, name.encode(), bc_types[name],
                          4, size(2), limits, ct.byref(idx))
                     call("boco_gridlocation_write", file_id, base, z, idx, 4)  # FaceCenter
                 offset = last
@@ -149,7 +149,7 @@ def write_cgns(path, freecad_bin, zone, points, hexes, patches):
             call("close", file_id)
 
 
-def verify(path, zone, points, hexes, patches):
+def verify(path, zone, points, hexes, patches, *, kinds=(HEXA_8, QUAD_4)):
     """回读实际节点与拓扑，不用写入参数冒充输出；软件兼容性仍需 qflux_validate。"""
     with h5py.File(path, "r") as h:
         root = h["Flow"][zone]
@@ -164,13 +164,13 @@ def verify(path, zone, points, hexes, patches):
         offset = 0
         for name, cells in [("fluid_cells", hexes), *patches.items()]:
             section = root[name]
-            kind = HEXA_8 if name == "fluid_cells" else QUAD_4
+            kind = kinds[0] if name == "fluid_cells" else kinds[1]
             limits = [offset + 1, offset + len(cells)]
             if (int(section[" data"][()].ravel()[0]) != kind
                     or list(section["ElementRange/ data"][()].ravel()) != limits
                     or not np.array_equal(section["ElementConnectivity/ data"][()].ravel(), cells.ravel())):
                 raise ValueError("CGNS 单元类型、范围或连接改变：" + name)
-            if kind == QUAD_4:
+            if kind == kinds[1]:
                 bc = root["ZoneBC"][name]
                 if (list(bc["PointRange/ data"][()].ravel()) != limits
                         or bc["GridLocation/ data"][()].tobytes() != b"FaceCenter"):

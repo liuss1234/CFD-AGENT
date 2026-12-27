@@ -1,10 +1,39 @@
 # 验证脚本与覆盖范围
 
+Local05：见 [通用工作流](../docs/local05.md)。`cargo test --locked` 的 `flow::tests` 和 `python -m unittest discover -s validation/full_chain` 覆盖候选歧义、身份、控制权、原生设置映射、恢复与证据冲突。`validation/interaction/workbench_smoke.py EXE --flow-only` 验证表单与确认撤销；加 `--flow-result CASE` 只读验证真实结果。实机验收 `validation/interaction/flow_roundtrip.py --help`：需指定可信原生输入、安装路径、新临时案例、核数或新增步数、期望网格和停步原因，且显式 `--authorize-local`。QFlux 的独立输出路径核查需配置 `QAGENT_FLOW_PYTHON`（Python 3.11+，安装 h5py）。实测脚本仅在本次独占的新目录中注入缺件和冲突，验证补建、重复请求、原件与同名 GUI 监测表内容及修改时间不变。测试不应被计为真实大模型推理或物理精度验证。
+
+Local03 实机回归：参见[双后端验证与复跑](../docs/local03.md)。标准测试和选做实机用例分开计数；STAR 工程和 QFX 不互换。
+
 **v0.1.70.1**：[稳定性验收与复测方法](pipeline/pipe-v0.1.70.1.md)｜[原件离线核验](pipeline/audit_package.py)｜[独立副本反例](pipeline/check_migration.py)。`--inspect-submission` 仅用于原案例的只读任务核查。
 
 **v0.1.70**：[TF-QFLUX 结构化圆管程序接口真机验收与复测方法](pipeline/pipe-v0.1.70.md)｜[脱敏实测数据](pipeline/pipe-v0.1.70.json)。本轮不包含付费模型自主测试。
 
 这些脚本用于区分 Agent 调度/解析缺陷、参数传递错误和外部 CFD 工具限制。Agent 不原生实现 CAD、网格或 CFD 算法。
+
+<a id="local02-qflux"></a>
+
+## Local02 · 非默认区名、旧直算与原始文件
+
+- `cargo test --locked real_case_tests -- --test-threads=1`：由本机真实输出结构提炼的最小夹具，不是求解。覆盖自定义区名、混合区域末步冲突、已落盘坏行、尚未落盘半行、跨案例路径、直算就绪和复用限制、十步连续性、原始输出及 `dat/` 布局。
+- `cargo test --locked task_filter_tests -- --test-threads=1`：只读选择器、按完整运行号搜索、错误目录、同号后台记录、旧直算与 QSolver 原始输出的操作隔离。
+- `qflux-agent.exe --list-tasks "目录"`：不加载模型、宿主或运行已有工程。`key.source` 的 `direct`、`standalone` 是观察记录，不能据此自动提交、签收或停止。`max_residual` 排除计时列；`last_ten` 是可读物理监测量与同一末步的连续 10 行，统计 `(最大−最小)/|均值|×100%`，均值接近零、缺行或异步则不显示。不提供通用的稳定性阈值。`verified_metrics` 仅由已复查的原生回执给出；`conditions` 还须与绑定的工况文件指纹一致。
+- 真实链路另按 [圆管真机说明](pipeline/pipe-v0.1.70.1.md) 显式选择**独立空白宿主与全新目录**执行 `agent::pipe_live::structured_pipe`。这是实算而非单元测试，不能对原件或已有提交重复执行。已签收的圆管只读回归：设置 `QFA_SOLVED_ROOT` 为原案例根目录，执行 `cargo test --locked -- --ignored --test-threads=1 audit_delivered_pipe handoff_solved_receipt read_signed_pipe_task_view results_signed_gui_display`。按实际末场与监测末步对照，不要求固定步数。原厂 GUI、后台输出、旧直算和脱离 Agent 的原始文件不相互借用验收结论。
+
+<a id="local01-tasks"></a>
+
+## Local01 · 任务读取与工作台回归
+
+在 Windows 图形桌面运行，Python 3.10+，只使用标准库。第一条跑 Rust 全量；第二条构建用于最后一条真实程序交互检查的 EXE。若要复测深路径，在当前终端把 `TEMP` 与 `TMP` 指向同一可写深目录，无须更改系统长路径策略。
+
+```powershell
+cargo test --locked -- --test-threads=1
+cargo build --release --locked
+python validation/interaction/workbench_smoke.py target/release/qflux-agent.exe --tasks-only --cycles 3
+```
+
+- 隐藏窗口模式使用本机模型与宿主桩。先验证无案例也能看到只读入口，来回切页不丢草稿；再在子进程专用目录创建模拟历史，恢复后检查任务筛选、大小写搜索、刷新和本地回复落盘。三条任务均不得被判成可查看结果，任务文件内容和修改时间必须保持不变。可加 `--out` 指定隔离测试目录。
+- `cargo test --locked task_filter_tests -- --test-threads=1` 覆盖目录选择回调、只读模式与当前会话隔离、同号任务和迟到回复。隐藏窗口检查不操作系统文件选择器，不代表原生窗口视觉验收。手测时选原案例根目录，核对「只读核查」路径、手动刷新、无中止/改写入口、退出后原草稿仍在。
+- `cargo test --locked results_in_floating_and_workspace_at_125_percent` 可配合 `QFA_T02_LAYOUT` 输出三种宽度的 egui 排版预览。以上测试均不代表真实厂商求解或物理精度验证。
 
 <a id="pipeline-v1"></a>
 

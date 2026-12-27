@@ -92,7 +92,7 @@ fn path(root: &Path, name: &str) -> Result<PathBuf> {
     );
     Ok(p)
 }
-fn read(file: &Path) -> Result<Value> {
+fn record_bytes(file: &Path) -> Result<Vec<u8>> {
     let info = file
         .symlink_metadata()
         .with_context(|| format!("缺少回执：{}", file.display()))?;
@@ -100,7 +100,10 @@ fn read(file: &Path) -> Result<Value> {
         info.is_file() && info.len() <= 1024 * 1024,
         "无效回执或超出大小限制"
     );
-    Ok(serde_json::from_slice(&fs::read(file)?)?)
+    Ok(fs::read(file)?)
+}
+fn read(file: &Path) -> Result<Value> {
+    Ok(serde_json::from_slice(&record_bytes(file)?)?)
 }
 fn output(text: &str) -> Result<Value> {
     Ok(serde_json::from_str(

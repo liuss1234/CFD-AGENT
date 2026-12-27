@@ -530,7 +530,7 @@ fn workbench_layout_preserves_conversation_and_bounds() {
         }
         if name == "checks" {
             app.board.chart = 3;
-            app.board.detail = 1;
+            app.board.page = 4;
         }
         if name == "plan" || name == "solver" {
             app.new_plan(crate::solver_catalog::Solver::lookup("OpenFOAM").unwrap());

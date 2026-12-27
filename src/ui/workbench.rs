@@ -33,12 +33,17 @@ impl LayoutMode {
 
 #[derive(Default)]
 pub(super) struct Board {
+    pub(super) flow: super::flow_panel::Panel,
+    catalog: studio::Catalogue,
+    pub(super) page: usize,
+    projects: bool,
+    initial_read: bool,
+    star: super::star_panel::Panel,
     pub reader: Reader,
     pub restore_maximized: bool,
     mode: LayoutMode,
     pub chart: usize,
     zoom: bool,
-    pub detail: usize,
     axis: usize,
     recent: Vec<crate::store::HistoryItem>,
     recent_workspace: Option<String>,
@@ -59,30 +64,65 @@ pub(super) fn panel(ui: &mut Ui, pal: Palette, body: impl FnOnce(&mut Ui)) {
 }
 
 fn nav(ui: &mut Ui, pal: Palette, label: &str, id: &str, selected: bool, primary: bool) -> bool {
+    use widgets::NavIcon;
+    let icon = match label {
+        "对话" => NavIcon::Chat,
+        "项目库" => NavIcon::History,
+        "任务中心" => NavIcon::Results,
+        "经验库" => NavIcon::Plans,
+        "设置" => NavIcon::Settings,
+        _ => NavIcon::Progress,
+    };
+    let (rect, r) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 36.), egui::Sense::click());
+    let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
     let (color, bg) = if primary {
         (pal.on_accent, pal.accent)
     } else if selected {
         (pal.accent, pal.accent_soft)
+    } else if r.hovered() {
+        (pal.accent, pal.card)
     } else {
         (pal.text, Color32::TRANSPARENT)
     };
-    let resp = ui.add_sized(
-        [ui.available_width(), 34.],
-        egui::Button::new(RichText::new(label).size(12.5).color(color).strong())
-            .fill(bg)
-            .stroke(Stroke::NONE)
-            .corner_radius(8),
+    let p = ui.painter();
+    p.rect_filled(rect, 7., bg);
+    let pos = egui::pos2(rect.left() + 21., rect.center().y);
+    if !primary {
+        widgets::nav_icon(
+            p,
+            egui::Rect::from_center_size(pos, Vec2::splat(16.)),
+            color,
+            icon,
+        );
+    }
+    p.text(
+        if primary {
+            rect.center()
+        } else {
+            pos + egui::vec2(19., 0.)
+        },
+        if primary {
+            egui::Align2::CENTER_CENTER
+        } else {
+            egui::Align2::LEFT_CENTER
+        },
+        label,
+        egui::FontId::proportional(13.5),
+        color,
     );
-    crate::harness::on(id, crate::harness::Role::Button, &resp, label);
-    resp.clicked()
+    crate::harness::on(id, crate::harness::Role::Button, &r, label);
+    r.clicked()
 }
 
 impl App {
     pub(super) fn case_changed(&mut self) {
+        self.board.flow.changed_case();
+        self.board.star.changed_case();
         self.board.reader.invalidate();
         self.board.zoom = false;
         self.board.chart = 0;
-        self.board.detail = 0;
+        self.board.page = 0;
         self.board.axis = 0;
         self.board.recent_workspace = None;
         self.evidence = None;
@@ -141,6 +181,27 @@ impl App {
             }
             self.board.mode = mode;
         }
+        if !self.board.initial_read {
+            self.board.initial_read = true;
+            if let Ok(s) = std::env::var("QAGENT_OPEN_MISSION") {
+                if std::path::Path::new(&s).is_absolute()
+                    && !self.board.flow.editing()
+                    && self.case_dir.is_none()
+                {
+                    self.board.flow.inspect_at(s);
+                }
+            }
+        }
+        self.board.flow.poll(ui, &self.cfg.qflux.root);
+        self.board.star.poll(ui);
+        if std::mem::take(&mut self.board.flow.dirty_index) {
+            self.board.catalog.refresh();
+        }
+        if mode != LayoutMode::Floating
+            || matches!(self.view, View::History | View::Library | View::Results)
+        {
+            self.board.catalog.poll(ui);
+        }
         self.title_bar(ui, ctx);
         let pal = self.pal;
         if mode == LayoutMode::Floating && self.view == View::Chat {
@@ -180,7 +241,7 @@ impl App {
                     egui::SidePanel::right("simulation-advisor")
                         .exact_width(width)
                         .resizable(false)
-                        .frame(egui::Frame::NONE.fill(pal.panel))
+                        .frame(egui::Frame::NONE.fill(pal.card))
                         .show_inside(ui, |ui| {
                             egui::Frame::NONE
                                 .inner_margin(Margin::symmetric(14, 6))
@@ -192,7 +253,12 @@ impl App {
                                                 .strong()
                                                 .color(pal.text),
                                         );
-                                        ui.colored_label(pal.muted, "TF-QFLUX");
+                                        if self.board.flow.active() {
+                                            ui.colored_label(
+                                                pal.muted,
+                                                studio::solver(&self.board.flow.plan["solver"]),
+                                            );
+                                        }
                                         ui.with_layout(
                                             Layout::right_to_left(Align::Center),
                                             |ui| {
@@ -212,13 +278,95 @@ impl App {
                                     });
                                 });
                             ui.separator();
-                            self.advisor_summary(ui);
-                            example = self.chat_panel(ui, ctx);
+                            if self.board.flow.active() && !self.board.flow.busy() {
+                                egui::Frame::NONE
+                                    .inner_margin(Margin::symmetric(14, 4))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            for (chat, name) in
+                                                [(false, "决策记录"), (true, "对话")]
+                                            {
+                                                let r = ui.selectable_label(
+                                                    self.board.flow.assistant_chat == chat,
+                                                    name,
+                                                );
+                                                crate::harness::on(
+                                                    if chat {
+                                                        "h:studio.chat"
+                                                    } else {
+                                                        "h:studio.decisions"
+                                                    },
+                                                    crate::harness::Role::Button,
+                                                    &r,
+                                                    name,
+                                                );
+                                                if r.clicked() {
+                                                    self.board.flow.assistant_chat = chat;
+                                                }
+                                            }
+                                        });
+                                    });
+                            }
+                            if self.board.flow.busy() && !self.busy {
+                                egui::Frame::NONE
+                                    .inner_margin(Margin::symmetric(17, 14))
+                                    .show(ui, |ui| {
+                                        studio::live(
+                                            ui,
+                                            pal,
+                                            &self.board.flow,
+                                            &mut self.board.page,
+                                        )
+                                    });
+                            } else if self.board.flow.active() && !self.board.flow.assistant_chat {
+                                egui::TopBottomPanel::bottom("engineering-answers")
+                                    .resizable(false)
+                                    .frame(
+                                        egui::Frame::NONE
+                                            .fill(pal.card)
+                                            .inner_margin(Margin::symmetric(14, 8)),
+                                    )
+                                    .show_inside(ui, |ui| {
+                                        studio::questions(ui, pal, &mut self.board.flow)
+                                    });
+                                egui::Frame::NONE
+                                    .inner_margin(Margin::symmetric(15, 8))
+                                    .show(ui, |ui| {
+                                        ScrollArea::vertical()
+                                            .id_salt((
+                                                "advisor-record",
+                                                self.board.flow.plan["plan"]["root"].as_str(),
+                                            ))
+                                            .show(ui, |ui| {
+                                                studio::advisor(
+                                                    ui,
+                                                    pal,
+                                                    &self.board.flow.plan,
+                                                    &mut self.board.page,
+                                                    false,
+                                                )
+                                            });
+                                    });
+                            } else {
+                                if !self.board.flow.active() {
+                                    if !self.board.flow.editing() {
+                                        self.advisor_summary(ui);
+                                    }
+                                } else {
+                                    ui.weak("  对话工作区与已核验工程独立，消息不改写回执。");
+                                }
+                                example = self.chat_panel(ui, ctx);
+                            }
                         });
                 }
                 egui::Frame::NONE
                     .inner_margin(Margin::symmetric(16, 8))
                     .show(ui, |ui| self.dashboard(ui));
+            }
+            View::Library => {
+                egui::Frame::NONE
+                    .inner_margin(Margin::symmetric(20, 16))
+                    .show(ui, |ui| self.browse(ui, mode, true));
             }
             View::Plans => {
                 egui::Frame::NONE
@@ -228,7 +376,32 @@ impl App {
             View::History => {
                 egui::Frame::NONE
                     .inner_margin(Margin::symmetric(12, 6))
-                    .show(ui, |ui| self.history_ui(ui));
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.heading("项目库");
+                            ui.selectable_value(&mut self.board.projects, false, "对话案例");
+                            ui.selectable_value(&mut self.board.projects, true, "仿真工程");
+                            let r = ui.button("方案草稿");
+                            crate::harness::on(
+                                "h:widgets.nav.plans",
+                                crate::harness::Role::Button,
+                                &r,
+                                "方案草稿",
+                            );
+                            if r.clicked() {
+                                self.navigate(View::Plans);
+                            }
+                            if mode == LayoutMode::Floating && ui.button("经验库").clicked() {
+                                self.navigate(View::Library);
+                            }
+                        });
+                        ui.separator();
+                        if self.board.projects {
+                            self.browse(ui, mode, false);
+                        } else {
+                            self.history_ui(ui);
+                        }
+                    });
             }
             View::Results => {
                 if self.prev_view != View::Results {
@@ -236,7 +409,31 @@ impl App {
                 }
                 egui::Frame::NONE
                     .inner_margin(Margin::symmetric(16, 8))
-                    .show(ui, |ui| self.results_ui(ui));
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.heading("任务中心");
+                            if ui
+                                .button(if self.board.flow.busy() {
+                                    "查看运行中的智能任务"
+                                } else {
+                                    "查看智能工程"
+                                })
+                                .clicked()
+                            {
+                                if self.board.flow.busy() {
+                                    self.navigate(if mode == LayoutMode::Desktop {
+                                        View::Chat
+                                    } else {
+                                        View::Workbench
+                                    });
+                                } else {
+                                    self.board.projects = true;
+                                    self.navigate(View::History);
+                                }
+                            }
+                        });
+                        self.results_ui(ui);
+                    });
             }
             View::Settings => {
                 if self.prev_view != View::Settings {
@@ -307,7 +504,7 @@ impl App {
                     ui.colored_label(pal.muted, hint);
                     ui.horizontal(|ui| {
                         if ui.small_button("查看验收").clicked() {
-                            self.board.detail = 1;
+                            self.board.page = 4;
                         }
                         request = ui
                             .small_button("填入核对要求")
@@ -330,18 +527,41 @@ impl App {
         } else {
             View::Workbench
         };
-        if nav(ui, pal, "＋  新建计算方案", "h:plans.new", false, true) {
-            self.open_plans(true);
+        egui::TopBottomPanel::bottom("workspace-settings")
+            .resizable(false)
+            .exact_height(48.)
+            .frame(egui::Frame::NONE.fill(pal.panel))
+            .show_inside(ui, |ui| {
+                ui.separator();
+                if nav(
+                    ui,
+                    pal,
+                    "设置",
+                    "h:widgets.nav.settings",
+                    self.view == View::Settings,
+                    false,
+                ) {
+                    self.navigate(View::Settings);
+                }
+            });
+        if ui
+            .add_enabled_ui(!self.board.flow.busy(), |ui| {
+                nav(ui, pal, "＋   新建任务", "h:studio.new", false, true)
+            })
+            .inner
+        {
+            self.navigate(home);
+            self.board.page = 0;
+            self.board.flow.new_task();
         }
-        ui.add_space(10.);
+        ui.add_space(14.);
         let desktop = mode == LayoutMode::Desktop;
-        let home_active = self.view == View::Workbench || (desktop && self.view == View::Chat);
         if nav(
             ui,
             pal,
             "工作台",
             "h:widgets.nav.workbench",
-            home_active,
+            self.view == View::Workbench || (desktop && self.view == View::Chat),
             false,
         ) {
             self.navigate(home);
@@ -359,37 +579,54 @@ impl App {
             self.navigate(View::Chat);
         }
         for (view, label, id) in [
-            (View::History, "历史案例", "h:widgets.nav.history"),
-            (View::Plans, "方案草稿", "h:widgets.nav.plans"),
-            (View::Results, "结果文件", "h:widgets.nav.results"),
-            (
-                View::Settings,
-                if desktop { "软件设置" } else { "设置" },
-                "h:widgets.nav.settings",
-            ),
+            (View::History, "项目库", "h:widgets.nav.history"),
+            (View::Results, "任务中心", "h:widgets.nav.results"),
+            (View::Library, "经验库", "h:widgets.nav.library"),
         ] {
-            let current = self.view == view;
-            if nav(ui, pal, label, id, current, false) {
+            if nav(
+                ui,
+                pal,
+                label,
+                id,
+                self.view == view || (self.view == View::Plans && view == View::History),
+                false,
+            ) {
                 self.navigate(view);
             }
         }
-        ui.add_space(6.);
+        ui.add_space(12.);
         ui.separator();
+        ui.add_space(6.);
         ui.horizontal(|ui| {
-            ui.colored_label(pal.muted, "最近案例");
-            if ui.small_button("刷新").clicked() {
-                self.board.recent_workspace = None;
-            }
+            ui.colored_label(pal.muted, "最近项目");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let r = ui.small_button("＋ 草稿");
+                crate::harness::on(
+                    "h:plans.new",
+                    crate::harness::Role::Button,
+                    &r,
+                    "新建计算方案",
+                );
+                if r.clicked() {
+                    self.open_plans(true);
+                }
+            });
         });
+        ui.add_space(6.);
         self.poll_recent();
         let mut resume = None;
+        let mut inspect = None;
         ScrollArea::vertical()
             .id_salt("recent-cases")
             .show(ui, |ui| {
+                let enabled = !self.busy && !self.board.flow.busy() && !self.board.star.busy();
+                inspect = self
+                    .board
+                    .catalog
+                    .recent(ui, pal, &self.board.flow.plan, enabled);
                 for item in &self.board.recent {
                     let active = self.case_dir.as_ref() == Some(&item.dir);
-                    let enabled =
-                        !self.busy && self.history_job.is_none() && self.pending.is_empty();
+                    let enabled = enabled && self.history_job.is_none() && self.pending.is_empty();
                     ui.add_enabled_ui(enabled || active, |ui| {
                         let name = RichText::new(&item.name)
                             .color(if active { pal.accent } else { pal.text })
@@ -412,12 +649,20 @@ impl App {
                     });
                     ui.add_space(3.);
                 }
-                if self.board.recent.is_empty() {
-                    ui.colored_label(pal.muted, "暂无可继续的案例");
+                if ui.small_button("刷新列表").clicked() {
+                    self.board.recent_workspace = None;
+                    self.board.catalog.refresh();
                 }
             });
+        if let Some(p) = inspect {
+            self.open_project(home, p);
+        }
         if let Some((item, active)) = resume {
             if active {
+                if !self.board.flow.busy() {
+                    self.board.flow.changed_case();
+                    self.board.page = 0;
+                }
                 self.navigate(home);
             } else {
                 self.resume_case(&item);
@@ -454,159 +699,294 @@ impl App {
         }
     }
 
+    fn open_project(&mut self, home: View, path: String) {
+        if self.board.flow.busy() || self.board.star.busy() || self.busy {
+            return;
+        }
+        self.navigate(home);
+        self.board.page = 0;
+        self.board.flow.inspect_at(path);
+    }
+    fn browse(&mut self, ui: &mut Ui, mode: LayoutMode, library: bool) {
+        let enabled = !self.busy && !self.board.flow.busy() && !self.board.star.busy();
+        if let Some(p) = self.board.catalog.list(ui, self.pal, library, enabled) {
+            self.open_project(
+                if mode == LayoutMode::Desktop {
+                    View::Chat
+                } else {
+                    View::Workbench
+                },
+                p,
+            );
+        }
+    }
     fn dashboard(&mut self, ui: &mut Ui) {
         let pal = self.pal;
-        let title = source_id(self.case_dir.as_deref()).unwrap_or_default();
-        let name = if title.is_empty() {
-            "仿真工作台".into()
+        let active = self.board.flow.active();
+        let legacy = self.case_dir.is_some() && !self.board.flow.editing();
+        let title = if active {
+            self.board.flow.plan["plan"]["root"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        } else if legacy {
+            source_id(self.case_dir.as_deref()).unwrap_or_default()
         } else {
-            crate::store::display_name(&title)
+            String::new()
         };
+        let name = if active {
+            studio::project_title(&title, &self.board.flow.plan["plan"]["request"])
+        } else if !title.is_empty() {
+            crate::store::display_name(&title)
+        } else if self.board.flow.busy() {
+            "正在处理工程".into()
+        } else {
+            "仿真工作台".into()
+        };
+        let compact = ui.available_width() < 490.;
         ui.horizontal(|ui| {
-            let w = (ui.available_width() - 158.).max(70.);
+            let w = (ui.available_width() - if compact { 127. } else { 192. }).max(70.);
             ui.allocate_ui_with_layout(
-                egui::vec2(w, 32.),
+                egui::vec2(w, 34.),
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.add(
-                        egui::Label::new(RichText::new(name).color(pal.text).size(18.).strong())
-                            .truncate(),
+                        egui::Label::new(
+                            RichText::new(&name)
+                                .color(pal.text)
+                                .size(if compact { 16. } else { 19. })
+                                .strong(),
+                        )
+                        .truncate(),
                     )
                     .on_hover_text(&title);
+                    if active && !compact && ui.available_width() > 101. {
+                        ui.colored_label(
+                            pal.accent,
+                            studio::solver(&self.board.flow.plan["solver"]),
+                        );
+                    }
                 },
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let solver = ui.button(RichText::new("TF-QFLUX  ▼").color(pal.accent));
+                let intake = ui.add_enabled(
+                    !self.board.flow.busy(),
+                    egui::Button::new(if self.board.flow.intake {
+                        "收起"
+                    } else if compact {
+                        "打开"
+                    } else {
+                        "打开工程"
+                    }),
+                );
+                crate::harness::on(
+                    "h:flow.open",
+                    crate::harness::Role::Button,
+                    &intake,
+                    "工程检查",
+                );
+                if intake.clicked() {
+                    self.board.flow.toggle();
+                    if !self.board.flow.active() {
+                        self.board.page = 0;
+                    }
+                }
+                let b = ui.button(if compact { "方案" } else { "起草方案" });
                 crate::harness::on(
                     "h:plans.choose",
                     crate::harness::Role::Button,
-                    &solver,
+                    &b,
                     "选择求解器",
                 );
-                if solver.on_hover_text("选择目标软件并起草独立方案").clicked() {
+                if b.clicked() {
                     self.open_plans(true);
-                }
-                if ui
-                    .add_enabled(!self.busy, egui::Button::new("刷新"))
-                    .on_hover_text("重新核对本案例证据")
-                    .clicked()
-                {
-                    self.board.reader.invalidate();
                 }
             });
         });
-        ui.horizontal_wrapped(|ui| {
-            ui.colored_label(if self.busy { pal.accent } else { pal.muted }, &self.stage);
-            if self.busy {
-                ui.colored_label(pal.muted, "任务执行中，结束后刷新验收记录");
-                if ui
-                    .add_enabled(!self.stopping, egui::Button::new("停止"))
-                    .clicked()
-                {
-                    self.stop();
-                }
-            } else if let Some(data) = &self.board.reader.data {
-                ui.colored_label(pal.muted, format!("只读快照 · {}", data.read_at));
-            } else if self.case_dir.is_some() {
-                if let Some(msg) = &self.board.reader.error {
-                    ui.colored_label(pal.warn, msg);
+        if self.board.flow.complete() {
+            self.board.flow.receipt_bar(ui, pal);
+        }
+        if legacy || self.busy {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(pal.muted, &self.stage);
+                if self.busy {
+                    if ui
+                        .add_enabled(!self.stopping, egui::Button::new("停止"))
+                        .clicked()
+                    {
+                        self.stop();
+                    }
                 } else {
-                    ui.spinner();
-                    ui.colored_label(pal.muted, "正在核验案例文件");
+                    if let Some(data) = &self.board.reader.data {
+                        ui.weak(format!("快照 · {}", data.read_at));
+                    } else if let Some(msg) = &self.board.reader.error {
+                        ui.colored_label(pal.warn, msg);
+                    } else {
+                        ui.spinner();
+                    }
+                    if ui.small_button("刷新").clicked() {
+                        self.board.reader.invalidate();
+                    }
                 }
-            } else {
-                ui.colored_label(pal.muted, "从助手开始新任务，或继续历史案例");
+            });
+            if legacy {
+                self.stage_bar(ui);
             }
-        });
-        self.stage_bar(ui);
-        let height = (ui.available_height() - 425.).clamp(168., 455.);
+        }
+        if let Some(page) = ui
+            .add_enabled_ui(active || !self.board.flow.busy(), |ui| {
+                studio::tabs(ui, pal, self.board.page)
+            })
+            .inner
+        {
+            self.board.page = page;
+            if legacy {
+                self.board.chart = match page {
+                    1 => 0,
+                    3 => 3,
+                    4 => 1,
+                    _ => self.board.chart,
+                };
+            }
+        }
+        let page = self.board.page;
+        let height = ui.available_height();
         ScrollArea::vertical()
-            .id_salt(("workbench", &title))
+            .id_salt(("workbench", &title, page))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                if self.case_dir.is_none() {
-                    self.welcome(ui);
-                } else {
-                    panel(ui, pal, |ui| self.board.gallery(ui, pal, height, self.busy));
+                ui.add_space(6.);
+                if self.board.flow.editing()
+                    && (!self.board.flow.complete() || self.board.flow.intake)
+                {
+                    panel(ui, pal, |ui| {
+                        self.board.flow.show(
+                            ui,
+                            self.case_dir.as_deref(),
+                            self.busy || self.board.star.busy(),
+                        )
+                    });
                     ui.add_space(8.);
-                    panel(ui, pal, |ui| self.details(ui));
+                }
+                if self.board.flow.active() {
+                    studio::project(
+                        ui,
+                        pal,
+                        &mut self.board.flow,
+                        &mut self.board.page,
+                        height,
+                        self.view != View::Chat,
+                    );
+                } else if !self.board.flow.editing() {
+                    if page == 0 || page == 2 || self.board.star.busy() {
+                        self.board.star.show(
+                            ui,
+                            self.case_dir.as_deref(),
+                            self.busy || self.board.flow.busy(),
+                        );
+                        ui.add_space(8.);
+                    }
+                    if self.case_dir.is_none() {
+                        self.welcome(ui);
+                    } else {
+                        if page != 2 {
+                            panel(ui, pal, |ui| {
+                                self.board.gallery(
+                                    ui,
+                                    pal,
+                                    (height - 180.).clamp(168., 455.),
+                                    self.busy,
+                                )
+                            });
+                            ui.add_space(8.);
+                        }
+                        if matches!(page, 0 | 2 | 4) {
+                            panel(ui, pal, |ui| {
+                                if let Some(data) = &self.board.reader.data {
+                                    if page == 4 {
+                                        checks(ui, pal, data);
+                                    } else {
+                                        conditions(ui, pal, data);
+                                    }
+                                } else {
+                                    ui.colored_label(pal.muted, "暂无当前案例的已核验快照");
+                                }
+                                if page == 4 && ui.button("打开预检、报告与复现卡").clicked()
+                                {
+                                    self.navigate(View::Results);
+                                }
+                            });
+                        }
+                    }
                 }
             });
     }
-
     fn welcome(&mut self, ui: &mut Ui) {
         let pal = self.pal;
         panel(ui, pal, |ui| {
-            ui.add_space(8.);
-            ui.label(
-                RichText::new("从哪里开始？")
-                    .size(17.)
-                    .strong()
-                    .color(pal.text),
-            );
-            ui.label("在助手中描述需求或附加几何、网格、工程。当前可执行后端为 TF-QFLUX。");
-            ui.add_space(8.);
+            ui.add_space(6.);
+            let (title,note)=match self.board.page{
+                1=>("还没有网格","打开已核验的任务，查看表面、剖切和中截面。"),
+                2=>("从需求生成工况","选取源文件并描述流体、方向、边界与迭代预算。确认方案后才会提交。"),
+                3=>("暂无监控数据","从项目库打开计算回执，查看残差采样与守恒检查。"),
+                4=>("暂无已核验结果","打开工程目录核验末场、诊断记录与中文报告。"),
+                _=>("从一项仿真需求开始","选择 STEP、QFX 或 SIM 文件。Agent 先检查输入和求解器能力，再生成供你确认的方案。"),
+            };
+            ui.label(RichText::new(title).size(18.).strong().color(pal.text));
+            ui.add_space(4.);
+            ui.colored_label(pal.muted, note);
+            ui.add_space(10.);
             ui.horizontal_wrapped(|ui| {
-                if ui.button("打开助手").clicked() {
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new("新建智能任务").color(pal.on_accent))
+                            .fill(pal.accent),
+                    )
+                    .clicked()
+                {
+                    self.board.flow.new_task();
+                }
+                if ui.button("浏览项目库").clicked() {
+                    self.board.projects = true;
+                    self.navigate(View::History);
+                }
+                if ui.button("打开对话").clicked() {
                     self.navigate(View::Chat);
                     self.focus_input = true;
                 }
-                if ui.button("继续历史案例").clicked() {
-                    self.navigate(View::History);
-                }
-                if ui.button("新建计算方案").clicked() {
-                    self.open_plans(true);
+            });
+            ui.add_space(6.);
+        });
+        ui.add_space(10.);
+        panel(ui, pal, |ui| {
+            ui.strong("工程流程");
+            ui.add_space(5.);
+            for (i, (k, v)) in [
+                ("需求与选型", "根据工况和已安装软件选择 QFlux 或 STAR-CCM+"),
+                ("建模与检查", "核验几何、网格和边界，匹配本机修复经验"),
+                ("求解与交付", "确认后计算，重开原生工程，核对末场并生成报告"),
+            ]
+            .iter()
+            .enumerate()
+            {
+                ui.horizontal(|ui| {
+                    ui.colored_label(pal.accent, format!("0{}", i + 1));
+                    ui.strong(*k);
+                });
+                ui.colored_label(pal.muted, *v);
+                ui.add_space(6.);
+            }
+            ui.collapsing("查看求解器与格式支持", |ui| {
+                for solver in crate::solver_catalog::catalog() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(pal.accent, solver.name());
+                        ui.label(solver.descriptor().format.as_str());
+                        ui.label(solver.status());
+                    });
                 }
             });
-            ui.add_space(8.);
         });
-        ui.add_space(8.);
-        panel(ui, pal, |ui| {
-            ui.label(RichText::new("求解器与数据格式").strong().color(pal.text));
-            for solver in crate::solver_catalog::catalog() {
-                ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(pal.accent, solver.name());
-                    ui.colored_label(pal.muted, solver.descriptor().format.as_str());
-                    ui.label(solver.status());
-                });
-            }
-        });
-    }
-
-    fn details(&mut self, ui: &mut Ui) {
-        let pal = self.pal;
-        ui.horizontal_wrapped(|ui| {
-            for (i, label) in ["工况参数", "验收记录", "结果文件"].iter().enumerate() {
-                if ui
-                    .selectable_label(self.board.detail == i, *label)
-                    .clicked()
-                {
-                    if i == 2 {
-                        self.navigate(View::Results);
-                    } else {
-                        self.board.detail = i;
-                    }
-                }
-            }
-        });
-        ui.separator();
-        if let Some(data) = &self.board.reader.data {
-            if self.board.detail == 0 {
-                conditions(ui, pal, data);
-            } else {
-                checks(ui, pal, data);
-            }
-        } else {
-            ui.colored_label(pal.muted, "暂无当前案例的已核验快照");
-        }
-        if self.board.detail == 1 {
-            ui.add_space(6.);
-            if ui.button("打开预检、报告与复现卡").clicked() {
-                self.navigate(View::Results);
-            }
-        }
     }
 }
 
@@ -778,7 +1158,7 @@ impl Board {
 fn integer(v: Option<u64>) -> String {
     v.map_or_else(|| "—".into(), |n| n.to_string())
 }
-fn number(v: &serde_json::Value, unit: &str) -> String {
+pub(super) fn number(v: &serde_json::Value, unit: &str) -> String {
     v.as_f64().map_or_else(
         || "—".into(),
         |v| {
@@ -796,7 +1176,7 @@ fn number(v: &serde_json::Value, unit: &str) -> String {
     )
 }
 
-fn matrix(ui: &mut Ui, pal: Palette, values: &[(&str, String)], cols: usize) {
+pub(super) fn matrix(ui: &mut Ui, pal: Palette, values: &[(&str, String)], cols: usize) {
     for row in values.chunks(cols) {
         ui.columns(cols, |uis| {
             for (col, (key, value)) in uis.iter_mut().zip(row) {
@@ -895,12 +1275,14 @@ fn iconic_frame_never_becomes_a_floating_navigation_target() {
     app.view = View::Workbench;
     for (w, h, paused) in [(159.1875, 27.1875, true), (880., 720., false)] {
         let raw = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(w,h))),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(w, h))),
             ..Default::default()
         };
         let _ = ctx.run(raw, |ctx| {
             assert_eq!(layout_suspended(ctx), paused);
-            egui::CentralPanel::default().show(ctx, |ui| { app.screen(ui, ctx); });
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.screen(ui, ctx);
+            });
         });
         assert_eq!(app.board.mode, LayoutMode::Split);
         assert!(app.view == View::Workbench && !app.collapsed);

@@ -87,7 +87,7 @@ impl App {
 
     fn current_offer(&self, kind: Action) -> Option<Offer> {
         let panel = &self.task_panel;
-        if panel.error.is_some() || panel.case != self.case_dir {
+        if self.reviewing_case() || panel.error.is_some() || panel.case != self.case_dir {
             return None;
         }
         let key = panel.selected.as_ref()?;

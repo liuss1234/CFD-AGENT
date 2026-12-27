@@ -320,7 +320,7 @@ pub(super) enum NavIcon {
 }
 
 /// 在 `rect` 内自绘页签小图标，线宽 1.2，与文字同色。
-fn nav_icon(p: &egui::Painter, rect: egui::Rect, color: Color32, icon: NavIcon) {
+pub(super) fn nav_icon(p: &egui::Painter, rect: egui::Rect, color: Color32, icon: NavIcon) {
     let s = rect.width();
     let c = rect.center();
     let stroke = Stroke::new(1.2_f32, color);
@@ -464,8 +464,9 @@ pub(super) fn nav_seg(
         "对话" => "chat".to_string(),
         "进度" => "workbench".to_string(),
         "方案" => "plans".to_string(),
-        "历史案例" => "history".to_string(),
-        "结果文件" => "results".to_string(),
+        "历史案例" | "项目库" => "history".to_string(),
+        "结果文件" | "任务" | "任务中心" => "results".to_string(),
+        "工程" => "workbench".to_string(),
         "设置" => "settings".to_string(),
         other => id_slug(other),
     };

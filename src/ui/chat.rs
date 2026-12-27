@@ -1239,6 +1239,10 @@ impl App {
         let pal = self.pal;
         // 「求解任务」区块位于结果文件列表之前，不新增顶级导航。
         self.jobs_ui(ui);
+        // 外部核查不得混入当前对话的预检、报告、复现卡和归档文件入口。
+        if self.reviewing_case() {
+            return;
+        }
         ui.separator();
         // 任务区上方保持可见。将预检、归档说明和文件一起滚动，避免悬浮窗下长路径挤掉内容。
         ScrollArea::vertical()

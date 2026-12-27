@@ -551,8 +551,10 @@ fn controls_stay_visible_at_supported_window_sizes() {
         for required in [
             action,
             "对话",
-            "历史案例",
-            "结果文件",
+            "项目库",
+            if size.x < 760.0 { "任务" } else { "任务中心" },
+            if size.x < 760.0 { "工程" } else { "工作台" },
+            if size.x < 760.0 { "方案" } else { "经验库" },
             "设置",
             "收起",
             "＋ 附件",

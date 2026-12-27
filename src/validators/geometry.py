@@ -7,6 +7,30 @@ import math
 import traceback
 import sys
 
+
+
+def cylinder(shape):
+    """Only a single solid with two complete circular caps, not an annulus or a fan."""
+    if len(shape.Solids) != 1 or len(shape.Faces) != 3 or not shape.isClosed():
+        return None
+    caps = [f for f in shape.Faces if isinstance(f.Surface, Part.Plane)]
+    if len(caps) != 2 or not any(isinstance(f.Surface, Part.Cylinder) for f in shape.Faces):
+        return None
+    if not all(len(f.Edges) == 1 and isinstance(f.Edges[0].Curve, Part.Circle) for f in caps):
+        return None
+    r = caps[0].Edges[0].Curve.Radius
+    area = math.pi * r**2
+    delta = caps[0].CenterOfMass - caps[1].CenterOfMass
+    axis = max(range(3), key=lambda k: abs(delta[k]))
+    length = abs(delta[axis])
+    if length <= 0 or not math.isclose(length, delta.Length, rel_tol=1e-12):
+        return None
+    if not all(math.isclose(f.Area, area, rel_tol=1e-8) for f in caps):
+        return None
+    if not math.isclose(shape.Volume, area * length, rel_tol=1e-8):
+        return None
+    return dict(axis=axis, length_mm=length, radius_mm=r, area_mm2=area)
+
 request=json.loads(Path(__file__).with_suffix('.json').read_text(encoding='utf-8'))
 source=Path(request['input'])
 result={'kind':'geometry','valid':False,'agent_version':request.get('agent_version'),
@@ -36,6 +60,9 @@ try:
         if shape.isNull() or not shape.isValid() or not shape.Faces:
             raise ValueError('FreeCAD 回读为空或几何无效')
         result.update(faces=len(shape.Faces),solids=len(shape.Solids),closed=shape.isClosed(),units='mm')
+        section = cylinder(shape)
+        if section is not None:
+            result['cylinder'] = section
     box=shape.BoundBox
     bounds=[box.XMin,box.YMin,box.ZMin,box.XMax,box.YMax,box.ZMax]
     if not all(math.isfinite(value) for value in bounds):

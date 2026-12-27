@@ -275,17 +275,19 @@ fn results_in_floating_and_workspace_at_125_percent() {
     let (mut app, _, _) = fixture();
     show(&mut app, &c.0);
     app.prev_view = View::Results;
+    app.cfg.workspace = c.0.join("no-history").display().to_string();
     app.input = "保留未发送的工况".into();
     app.cfg.qflux.live_gui = true;
     let scale = 1.25_f32;
     for (name, w, h, palette) in [
         ("floating", 440.0, 600.0, Palette::DARK),
         ("workspace", 880.0, 720.0, Palette::QFLUX),
+        ("desktop", 1280.0, 800.0, Palette::QFLUX),
     ] {
-        // 两种尺寸分别选中不同来源，核实真实点击后的详情，而不是仅渲染两张静态卡片。
+        // 不同尺寸分别选中不同来源，核实真实点击后的详情，而不是仅渲染两张静态卡片。
         sync_jobs(&mut app);
         app.jobs_refreshed = Some(Instant::now());
-        if name == "workspace" {
+        if name != "floating" {
             let selector = context();
             let size = Vec2::new(w, h);
             page(&mut app, &selector, size);
@@ -335,6 +337,9 @@ fn results_in_floating_and_workspace_at_125_percent() {
                         if title.starts_with("原生窗口 · 1")
                             || title.starts_with("本机后台 · 1")
                             || title.contains("下一步：")
+                            || title == "跟踪中 1"
+                            || title == "待核查 1"
+                            || title == "查任务号 / 运行号"
                             || title == "求解任务"
                             || title == "结果文件"
                             || title.starts_with("尚无已归档结果")
@@ -358,9 +363,12 @@ fn results_in_floating_and_workspace_at_125_percent() {
                 for needed in [
                     "原生窗口 · 1",
                     "本机后台 · 1",
+                    "跟踪中 1",
+                    "待核查 1",
+                    "查任务号 / 运行号",
                     "取消待确认",
                     "验收冲突",
-                    if name == "workspace" {
+                    if name != "floating" {
                         "下一步：核查证据"
                     } else {
                         "下一步：刷新状态"
@@ -422,7 +430,9 @@ fn results_signed_gui_display() {
     let text = page(&mut app, &ctx, Vec2::new(880., 720.));
     for s in [
         "原生窗口",
-        "第 89 步",
+        "复制复用核对单",
+        "静压差",
+        "质量不平衡",
         "原状态：succeeded",
         "执行：已结束",
         "结果已验收",
@@ -433,7 +443,10 @@ fn results_signed_gui_display() {
         assert!(text.contains(s), "{s}: {text}");
     }
     assert!(!text.contains("打开任务目录") && !text.contains("中止"));
-    println!("T02 signed GUI: 89 / ended / verified / native image receipt verified; no background button.");
+    let ev = crate::pipeline::qflux::audit(&root).unwrap().unwrap();
+    let step=ev["monitors"]["iteration"].as_u64().unwrap();
+    assert!(text.contains(&format!("第 {step} 步")));
+    println!("Signed GUI: {step} / ended / verified / native image receipt verified; no background button.");
 }
 
 #[path = "task_guard_tests.rs"]
@@ -441,3 +454,6 @@ mod task_guard_tests;
 
 #[path = "task_recovery_tests.rs"]
 mod task_recovery_tests;
+
+#[path = "task_filter_tests.rs"]
+mod task_filter_tests;

@@ -182,6 +182,16 @@ pub(super) fn tool_run_command(args: &Value, ctx: &mut ToolCtx) -> Result<String
             "命令被安全策略拦截：{program}"
         ))));
     }
+    let base = program_basename(&program);
+    if base.starts_with("starccm+") || base == "starserver"
+        || args["args"].as_array().is_some_and(|parts| parts.iter().filter_map(Value::as_str)
+            .any(|s| ["--star-run", "--star-fan-run", "--flow"].iter()
+                .any(|flag| s.to_ascii_lowercase().contains(flag))))
+    {
+        return Err(anyhow::Error::new(PolicyReject(
+            "跨求解器流程与 STAR 实算须由用户在工作台确认；不能通过命令工具提交。".into(),
+        )));
+    }
     // 白名单：默认只放行配置中的几何/网格/QFLUX/MCP 程序与常见解释器
     if !is_allowed_program(&program, ctx.cfg) {
         return Err(anyhow::Error::new(PolicyReject(format!(

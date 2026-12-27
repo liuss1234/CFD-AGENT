@@ -142,7 +142,23 @@ fn observe(local: &Local<'_>, j: &Job, row: &mut Task) -> Result<()> {
         // audit 只读重算并逐项对照已有 result；绝不调用可签发新回执的 verify。
         if let Ok(Some(ev)) = audit(root) {
             row.acceptance = Acceptance::GuiResultVerified;
-            row.iteration = ev["monitors"]["iteration"].as_u64();
+            let m = &ev["monitors"];
+            row.iteration = m["iteration"].as_u64();
+            row.max_residual = m["residuals"]
+                .as_object()
+                .and_then(|values| values.values().filter_map(Value::as_f64).reduce(f64::max));
+            if let (Some(pressure_drop_pa), Some(mass_imbalance_pct), Some(residual_limit)) = (
+                m["pressure_drop"].as_f64(),
+                m["imbalance_pct"].as_f64(),
+                ev["residual_limit"].as_f64(),
+            ) {
+                row.verified_metrics = Some(crate::task_view::VerifiedMetrics {
+                    pressure_drop_pa,
+                    mass_imbalance_pct,
+                    residual_limit,
+                    conditions: reference_conditions(root, &ev),
+                });
+            }
             if row.native_images_verified.is_some() {
                 row.native_images_verified = Some(matches!(native_receipt(root, &ev), Ok(Some(_))));
             }
@@ -173,4 +189,35 @@ fn observe(local: &Local<'_>, j: &Job, row: &mut Task) -> Result<()> {
         row.review(NATIVE, "原生出图回执未通过核查");
     }
     Ok(())
+}
+
+/// 仅用审计回执绑定的配套工况，按本次读到的同一批字节计算摘要；不读 latest。
+fn reference_conditions(
+    root: &Path,
+    evidence: &Value,
+) -> Option<crate::task_view::ReferenceConditions> {
+    use sha2::{Digest, Sha256};
+    let run = &evidence["run"];
+    let setup = path(root, run["qfx"].as_str()?)
+        .ok()?
+        .with_extension("setup.json");
+    let raw = record_bytes(&setup).ok()?;
+    if run["setup_sha256"] != format!("{:x}", Sha256::digest(&raw)) {
+        return None;
+    }
+    let cfg: Value = serde_json::from_slice(&raw).ok()?;
+    let [lo, hi]: [[f64; 3]; 2] = serde_json::from_value(cfg["bbox_m"].clone()).ok()?;
+    let size_m = std::array::from_fn(|i| hi[i] - lo[i]);
+    if !size_m.iter().all(|x| x.is_finite() && *x > 0.) {
+        return None;
+    }
+    let physics = &cfg["physics"];
+    Some(crate::task_view::ReferenceConditions {
+        size_m,
+        cells: cfg["mesh"]["cells"].as_u64().filter(|v| *v > 0)?,
+        density_kg_m3: physics["density_kg_m3"].as_f64().filter(|v| *v > 0.)?,
+        viscosity_pa_s: physics["viscosity_Pa_s"].as_f64().filter(|v| *v > 0.)?,
+        inlet_m_s: physics["inlet_velocity"].as_f64()?,
+        outlet_gauge_pa: physics["outlet_gauge_pressure_Pa"].as_f64()?,
+    })
 }

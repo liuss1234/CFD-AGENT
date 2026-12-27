@@ -26,6 +26,7 @@ pub(super) fn summarize_call(call: &llm::ToolCall) -> String {
             Some("export_slice") => "从原生窗口导出切片与残差曲线",
             _ => "在绑定的 QFLUX GUI 中执行；无后台回退",
         }.into(),
+        "star_status" => args["job_id"].as_str().unwrap_or_default().into(),
         "qflux_job" => format!("{} · {}", args["action"].as_str().unwrap_or(""), args["job_id"].as_str().unwrap_or("最近任务")),
         "qflux_run" => format!(
             "阶段：{}",
@@ -69,6 +70,9 @@ pub(super) fn default_purpose(name: &str) -> &'static str {
     match name {
         "run_geometry" => "建立/转换几何并检查有效性",
         "run_mesh" => "划分网格并检查网格质量",
+        "case_flow" => "识别工程并核对求解流程",
+        "star_fan_review" => "复核 AxialFan 同工况对照",
+        "star_status" => "核查 STAR 末场",
         "qflux_job" => "管理本地求解任务",
         "qflux_run" => "执行求解计算",
         "qflux_check_exe" => "独立回读结果并验收",

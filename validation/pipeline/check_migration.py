@@ -34,12 +34,13 @@ def exercise(source, anchor):
 
         with patch.object(Path, "open", guarded):
             result = audit(root, anchor)
-        require(result["iteration"] == 89 and result["images"] == 3, "证据不完整")
+        require(result["iteration"] > 0 and result["images"] == 3, "证据不完整")
         require(inventory(root) == (files, digest), "复核改动了原件")
         print("PASS: moved, read only, no access outside package, members:", len(files))
         for raw in ["C:/old/../x", "D:/other/02_mesh/pipe.cgns", "//server/test", "C:/old/x:stream"]:
             refused(lambda: historical(raw, "C:/old"), raw)
-        dat = root / "03_project/pipe-00089.dat"
+        # 只操作 audit 已核对的案例内普通文件，不能按某次基准算例的固定步号选场。
+        dat = root / result["field"]
         saved = dat.read_bytes()
         dat.unlink()
         refused(lambda: audit(root, anchor), "missing DAT")

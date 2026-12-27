@@ -107,29 +107,47 @@ pub(crate) fn kill_pid_tree(pid: u32) {
     }
 }
 
-/// 等待 PID 消失，返回是否确认已结束。用于中止后核对残留进程。
-/// 取进程映像名（小写，不含路径），用于中止前的 PID 复用防护。
-///
-/// 只读查询；查询不到返回 None，调用方据此拒绝结束进程而不是冒险误杀。
+/// 仅查询指定 PID，不为每一行启动 tasklist 或解析本地化 CSV。
+/// 进程退出、权限不足、路径无法确认都返回 None，调用方不得据此授权中止。
 #[cfg(windows)]
 pub(crate) fn pid_image_name(pid: u32) -> Option<String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let output = Command::new("tasklist")
-        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&output.stdout).to_string();
-    let line = text.lines().next()?.trim();
-    let name = line.split("\",\"").next()?.trim_matches('"').trim();
-    if name.is_empty() || name.contains("INFO") || name.contains("信息") {
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    // SAFETY: 只申请受限查询权限，非空句柄的所有权只转移一次，所有返回路径均自动关闭。
+    let handle = unsafe {
+        let raw = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if raw.is_null() {
+            return None;
+        }
+        OwnedHandle::from_raw_handle(raw)
+    };
+    let mut path = vec![0u16; 512];
+    loop {
+        let mut len = path.len() as u32;
+        // SAFETY: 同一个进程句柄贯穿查询，len 是可写缓冲区的 UTF-16 容量。
+        if unsafe { QueryFullProcessImageNameW(handle.as_raw_handle(), 0, path.as_mut_ptr(), &mut len) } != 0 {
+            path.truncate(len as usize);
+            break;
+        }
+        if std::io::Error::last_os_error().raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as i32)
+            || path.len() >= 32_768
+        {
+            return None;
+        }
+        path.resize(32_768, 0);
+    }
+    let mut code = 0;
+    // SAFETY: 句柄仍有效，code 指向可写的退出码。不能把刚退出的进程当作存活。
+    if unsafe { GetExitCodeProcess(handle.as_raw_handle(), &mut code) } == 0 || code != STILL_ACTIVE as u32 {
         return None;
     }
-    Some(name.to_ascii_lowercase())
+    let path = PathBuf::from(std::ffi::OsString::from_wide(&path));
+    Some(path.file_name()?.to_str()?.to_ascii_lowercase())
 }
 
 #[cfg(target_os = "linux")]
@@ -164,6 +182,7 @@ pub(crate) fn pid_image_name(pid: u32) -> Option<String> {
     })
 }
 
+/// 等待 PID 消失，返回是否确认已结束。用于中止后核对残留进程。
 pub(crate) fn wait_pid_gone(pid: u32, limit: Duration) -> bool {
     let start = Instant::now();
     while start.elapsed() < limit {
@@ -406,6 +425,16 @@ fn decode(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn image_lookup_returns_only_the_running_executable_name() {
+        let exe = std::env::current_exe().unwrap();
+        let name = exe.file_name().unwrap().to_str().unwrap().to_ascii_lowercase();
+        assert_eq!(pid_image_name(std::process::id()).as_deref(), Some(name.as_str()));
+        assert!(pid_image_name(0).is_none());
+        assert!(pid_image_name(u32::MAX).is_none());
+    }
 
     #[test]
     fn display_quotes_spaces() {

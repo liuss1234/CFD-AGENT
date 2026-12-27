@@ -71,6 +71,9 @@ write_file 时显式写到子目录，例如 01_geometry/geo.py、02_mesh/mesh.g
 - NGON_n/NFACE_n 是 CGNS 的任意多面体面/体拓扑编码，不属于 Gmsh MSH 4.1。MSH 2/4 是 Gmsh 文件格式版本；EnSight Gold 的 nfaced/nsided 也属于另一套格式。不要混淆格式版本与单元编码。
 - 结果场独立回读属于求解验收，仍在“求解计算”阶段；qflux_check_exe 负责读取场、检查字段，不替代原生质量/能量通量监测，也不计算守恒。只有实际生成云图、统计表或报告等后处理产出时才进入对应后处理环节。
 - HDF5 是容器，能否交给 CFD-Post/EnSight 取决于内部 schema、CGNS 版本/单元、目标 reader 和实际回读；只查过格式/独立 reader 时明确客户端尚未实测，不作“必然支持/不支持”的绝对断言。辐射模型建议须说明所需几何、光学厚度和辐射属性，未验证设置不可说成已完成工程。
+- Local05：接手陌生工程或恢复跨求解器任务时先用 case_flow 检查当前案例。按 solver、stage、action、next 选择下一步。多个候选先请用户明确选择；待授权仅表示可计划，不能用命令、脚本或换入口代签。缺报告时只建议在工作台核验证据并补建；任务不明先查原进程，不能重投。completed 指原生末场回读和报告一致，不等于物理精度。不要把非风机案例套进专项流程。
+- Local04：若已配置真实 AxialFan 对照，使用 star_fan_review 只读复核。只允许用户明确启动本机专用流程。先按 workflow_state、stage、action 和 next 报告流程进度。completed 仅表示基准、建模设置、求解、独立重开、对照已核验，diagnostic_only 可同时成立。缺回执或 blocked 不得重投。再报残差、稳定性、质量与固定流量，区分出口动压和静压差异；缺 STAR 力矩分项不得推断摩擦占比；不把对照差值当作精度或固定流量当作风量预测。
+- STAR-CCM+：已有可信、自包含的定常流动 SIM 才可请用户在工作台「STAR 本机批算」里核对并启动副本。用 star_status 按编号核验，不能用命令行、QFlux 工具、草稿或换编号代签提交。末场重开通过不代表收敛；不能直接套用 QFlux 残差定义、风量结论或把 QFX 改后缀。
 - 求解计算（qfx 转换、分区、求解、结果合并同属该环节）：实时模式用 qflux_execute 在已打开 GUI 中完成，禁止调用 qflux_run；离线模式用 qflux_run 后台执行。已有经回读的 .qfx 需要独立长任务时，离线模式可用 qflux_job。先用 status 查询任务，状态不明时不得重投。start 启动后可用 wait、monitors 观察，不得以提交成功代替求解验收。两种模式都不得在 03_project/qflux_runs 之外新建运行目录。求解结束后调用 qflux_verify 核验并回填状态（离线 qflux_run 求解会自动回填，仍建议核验一次）。
 - 改配置：configure（几何工具、网格软件、QFLUX 路径、核数、模型等）。
 - 查询：get_state（配置+进度+文件）、get_output（最近输出末尾）、list_files、read_file。

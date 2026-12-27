@@ -62,7 +62,27 @@ impl App {
                     ui.spacing_mut().button_padding.x = 5.0;
                 }
                 ui.add_space(12.0);
-                if width >= 325.0 {
+                if wide {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(25., 25.), egui::Sense::hover());
+                    ui.painter()
+                        .rect_filled(rect, 6., Color32::from_rgb(32, 92, 218));
+                    for n in 0..3 {
+                        ui.painter().add(egui::Shape::line(
+                            (0..18)
+                                .map(|i| {
+                                    rect.min
+                                        + egui::vec2(
+                                            4. + i as f32,
+                                            7.5 + n as f32 * 5.
+                                                + (i as f32 * 0.30 + 1.).sin() * 1.9,
+                                        )
+                                })
+                                .collect(),
+                            Stroke::new(1.6_f32, Color32::WHITE),
+                        ));
+                    }
+                } else if width >= 325.0 {
                     draw_avatar_logo(ui, &self.logo, pal);
                 }
                 // 品牌名紧跟编译期版本号，形如 仿真助手-v0.1.26；间距置零避免中间出现空隙。
@@ -70,13 +90,13 @@ impl App {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     ui.label(
                         RichText::new(if wide { "CFD Agent" } else { "仿真助手" })
-                            .size(14.0)
+                            .size(if wide { 16. } else { 14. })
                             .strong()
-                            .color(pal.text),
+                            .color(if wide { pal.accent } else { pal.text }),
                     );
                     version_rect = ui
                         .label(
-                            RichText::new(format!("-v{}", crate::VERSION))
+                            RichText::new(format!("   v{}", crate::VERSION))
                                 .size(10.0)
                                 .color(pal.muted),
                         )
@@ -150,6 +170,21 @@ impl App {
                                 View::Chat
                             });
                         }
+                        if width >= 1000. {
+                            let dark = matches!(self.cfg.theme, Theme::Dark);
+                            if chrome_button_ex(
+                                ui,
+                                if dark { "浅色" } else { "深色" },
+                                pal,
+                                Some("h:studio.theme"),
+                            )
+                            .on_hover_text("切换当前界面主题")
+                            .clicked()
+                            {
+                                self.cfg.theme = if dark { Theme::Qflux } else { Theme::Dark };
+                                self.draft.theme = self.cfg.theme;
+                            }
+                        }
                         if self.busy && !self.stopping && ui.small_button("停止").clicked() {
                             self.stop();
                         }
@@ -157,7 +192,7 @@ impl App {
                             if self.busy { pal.accent } else { pal.muted },
                             if self.stopping {
                                 "停止中"
-                            } else if self.busy {
+                            } else if self.busy || self.board.flow.busy() {
                                 "任务执行中"
                             } else {
                                 "就绪"
@@ -217,9 +252,9 @@ impl App {
                 let with_icon = width >= 510.0;
                 for (view, label, icon) in [
                     (View::Chat, "对话", NavIcon::Chat),
-                    (View::Workbench, "进度", NavIcon::Progress),
-                    (View::History, "历史案例", NavIcon::History),
-                    (View::Results, "结果文件", NavIcon::Results),
+                    (View::Workbench, "工程", NavIcon::Progress),
+                    (View::History, "项目库", NavIcon::History),
+                    (View::Results, "任务", NavIcon::Results),
                     (View::Plans, "方案", NavIcon::Plans),
                     (View::Settings, "设置", NavIcon::Settings),
                 ] {
@@ -434,7 +469,12 @@ impl App {
             .show(ctx, |ui| {
                 ui.set_min_width(320.0);
                 ui.add_space(2.0);
-                ui.label(RichText::new("仿真助手").size(18.0).strong().color(pal.text));
+                ui.label(
+                    RichText::new("仿真助手")
+                        .size(18.0)
+                        .strong()
+                        .color(pal.text),
+                );
                 ui.label(
                     RichText::new(format!("版本 v{}", crate::VERSION))
                         .size(12.0)

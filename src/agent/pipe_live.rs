@@ -163,7 +163,18 @@ fn structured_pipe() -> Result<()> {
         (length - 0.12).abs() < 1e-8 && (radius - 0.005).abs() < 1e-8,
         "管道尺寸不匹配"
     );
+    // No change to the default case. Refine all three directions, not only the rim.
+    let (nc, nr, nx): (u64, u64, u64) = match env::var("QFA_PIPE_LEVEL").as_deref() {
+        Err(env::VarError::NotPresent) | Ok("coarse") => (6, 4, 40),
+        Ok("medium") => (9, 6, 60),
+        Ok("fine") => (12, 8, 80),
+        Ok("extra") => (15, 10, 100),
+        _ => anyhow::bail!("QFA_PIPE_LEVEL 只支持 coarse、medium、fine 或 extra"),
+    };
     let geo = TEMPLATE
+        .replace("nc = 6;", &format!("nc = {nc};"))
+        .replace("nr = 4;", &format!("nr = {nr};"))
+        .replace("nx = 40;", &format!("nx = {nx};"))
         .replace("L = 0.120;", &format!("L = {length:.9};"))
         .replace("R = 0.005;", &format!("R = {radius:.9};"));
     fs::write(root.join("02_mesh/pipe.geo"), geo)?;
@@ -183,10 +194,11 @@ fn structured_pipe() -> Result<()> {
     ensure!(status.success(), "CGNS 转换失败");
     let mesh: Value = serde_json::from_slice(&fs::read(root.join(EXPECTED))?)?;
     let zone = &mesh["regions"]["fluid_main"];
+    let ends = nc*nc + 4*nc*nr;
     ensure!(
-        zone["cells"] == 5280
-            && zone["nodes"] == 5945
-            && zone["boundaries"] == json!({"inlet":132,"outlet":132,"Wall":960}),
+        zone["cells"] == ends*nx
+            && zone["nodes"] == (ends + 2*nc + 1)*(nx+1)
+            && zone["boundaries"] == json!({"inlet":ends,"outlet":ends,"Wall":4*nc*nx}),
         "网格不符合圆管基线"
     );
     run(
@@ -194,6 +206,9 @@ fn structured_pipe() -> Result<()> {
         "qflux_validate",
         json!({"input":CGNS,"expected":EXPECTED}),
     )?;
+    let measured = crate::mesh_study::review(&root).context("缺少独立几何偏差测量")?;
+    println!("SECTION {}", serde_json::to_string(&measured)?);
+    ensure!(measured.exceeds_screen() == (nc < 10), "圆截面面积偏差判断错误");
     let init = live(&mut a, json!({"action":"inspect"}))?;
     ensure!(
         init["pid"] == target

@@ -90,7 +90,7 @@ impl Waiver {
 pub fn known_codes() -> &'static [&'static str] {
     &[
         "R0_NO_EVIDENCE", "R0_SETUP_MISSING",
-        "R1_UNITS_NOT_METRIC", "R1_UNITS_UNKNOWN", "R1_BBOX_SCALE",
+        "R1_UNITS_NOT_METRIC", "R1_UNITS_UNKNOWN", "R1_BBOX_SCALE", "R1_SECTION_AREA",
         "R2_LEGACY_BOUNDARY_NAME", "R2_UNKNOWN_BOUNDARY_NAME", "R2_INTERFACE_UNPAIRED",
         "R2_NO_BOUNDARY_NAMES", "R2_REFERENCE_FRAME_CONFLICT", "R2_REFERENCE_FRAME_UNSUPPORTED", "R2_EXCEPTION_NOT_ENABLED", "R2_INTERFACE_MISSING",
         "R3_MATERIAL_INVALID",
@@ -392,6 +392,12 @@ fn rules(facts: &Facts, cfg: &crate::config::Config) -> Vec<Finding> {
     material_rule(facts, &mut findings);
     initial_rule(facts, &mut findings);
     mesh_rule(facts, &mut findings);
+    if let Some(section) = crate::mesh_study::review(&facts.root) {
+        let (detail, next) = section.finding();
+        let severity = if section.exceeds_screen() { Severity::Warning } else { Severity::Info };
+        push(&mut findings, "R1", "R1_SECTION_AREA", severity, "圆截面离散偏差", detail,
+            facts.mesh_evidence("/circular_sections"), next);
+    }
     conservation_rule(facts, &mut findings);
     solver_rule(facts, &mut findings, cfg);
     files_rule(facts, &mut findings, cfg);

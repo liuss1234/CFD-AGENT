@@ -21,6 +21,8 @@ pub(super) enum Target {
     MeshCheck,
     QfluxCheck,
     QfluxRoot,
+    /// 临时核查原案例，不改变工作区或对话。
+    ReviewCase,
     /// 案例根目录
     Workspace,
 }
@@ -40,7 +42,7 @@ impl Target {
     fn mode(self) -> Mode {
         match self {
             Target::AttachFiles => Mode::Files,
-            Target::QfluxRoot | Target::Workspace => Mode::Folder,
+            Target::QfluxRoot | Target::Workspace | Target::ReviewCase => Mode::Folder,
             _ => Mode::File,
         }
     }
