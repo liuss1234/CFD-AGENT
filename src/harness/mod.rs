@@ -204,6 +204,13 @@ pub fn frame_end(ctx: &egui::Context, view: &str, alive: bool, busy: bool, colla
     if !active() {
         return;
     }
+    // Hidden WGL windows stop receiving paint events. Keep only test
+    // viewports off the desktop after eframe's first paint instead.
+    if BUF.with(|buf| buf.borrow().frame == 2)
+        && std::env::args_os().any(|arg| arg == "--hidden")
+    {
+        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(-16000., -16000.)));
+    }
     if UI_CTX.get().is_none() {
         let _ = UI_CTX.set(ctx.clone());
     }

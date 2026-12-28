@@ -381,18 +381,22 @@ impl App {
                             ui.heading("项目库");
                             ui.selectable_value(&mut self.board.projects, false, "对话案例");
                             ui.selectable_value(&mut self.board.projects, true, "仿真工程");
-                            let r = ui.button("方案草稿");
-                            crate::harness::on(
-                                "h:widgets.nav.plans",
-                                crate::harness::Role::Button,
-                                &r,
-                                "方案草稿",
-                            );
-                            if r.clicked() {
-                                self.navigate(View::Plans);
-                            }
-                            if mode == LayoutMode::Floating && ui.button("经验库").clicked() {
-                                self.navigate(View::Library);
+                            // 浮窗顶栏已有「方案」，宽窗侧栏已有「经验库」。
+                            if mode == LayoutMode::Floating {
+                                if ui.button("经验库").clicked() {
+                                    self.navigate(View::Library);
+                                }
+                            } else {
+                                let r = ui.button("方案草稿");
+                                crate::harness::on(
+                                    "h:widgets.nav.plans",
+                                    crate::harness::Role::Button,
+                                    &r,
+                                    "方案草稿",
+                                );
+                                if r.clicked() {
+                                    self.navigate(View::Plans);
+                                }
                             }
                         });
                         ui.separator();
@@ -960,7 +964,7 @@ impl App {
         });
         ui.add_space(10.);
         panel(ui, pal, |ui| {
-            ui.strong("工程流程");
+            ui.label(RichText::new("工程流程").strong().color(pal.text));
             ui.add_space(5.);
             for (i, (k, v)) in [
                 ("需求与选型", "根据工况和已安装软件选择 QFlux 或 STAR-CCM+"),
@@ -972,7 +976,7 @@ impl App {
             {
                 ui.horizontal(|ui| {
                     ui.colored_label(pal.accent, format!("0{}", i + 1));
-                    ui.strong(*k);
+                    ui.label(RichText::new(*k).strong().color(pal.text));
                 });
                 ui.colored_label(pal.muted, *v);
                 ui.add_space(6.);

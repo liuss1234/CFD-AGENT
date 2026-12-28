@@ -311,7 +311,11 @@ impl Panel {
     pub(super) fn show(&mut self, ui: &mut egui::Ui, case: Option<&Path>, busy: bool) {
         if self.busy() {
             let stage = self.steps.last().copied().unwrap_or("处理本机工程");
-            let r = ui.strong(format!("当前阶段    {stage}"));
+            let r = ui.label(
+                egui::RichText::new(format!("当前阶段    {stage}"))
+                    .strong()
+                    .color(ui.visuals().text_color()),
+            );
             on("h:studio.progress", Role::Label, &r, stage);
             if self.active() {
                 ui.weak("当前显示已确认的方案。等待本机回读，切换页签不会重复提交。");
@@ -592,16 +596,17 @@ fn describe(v: &Value) -> String {
             super::studio::focus(t)
         ));
         if p["kind"] == "step" {
-            if let Some(a) = p["adaptive"].as_object() {
-                let via = if a["selected_by"] == "model" {
-                    "模型在两套可用后端间选择"
-                } else {
-                    "按安装和分析能力筛选"
+            let a = &p["adaptive"];
+            if a.is_object() {
+                let via = match a["selected_by"].as_str() {
+                    Some("model") => "模型在两套可用后端间选择",
+                    Some("capability") => "按安装和分析能力筛选",
+                    _ => "方案记录",
                 };
-                s.push_str(&format!(
-                    "\n{via} → {name} · 网格处理共 {} 步",
-                    a["mesh_trace"].as_array().map_or(0, Vec::len)
-                ));
+                s.push_str(&format!("\n{via} → {name}"));
+                if let Some(trace) = a["mesh_trace"].as_array() {
+                    s.push_str(&format!(" · 网格处理共 {} 步", trace.len()));
+                }
                 if p["remedy"]["source"] == "cross_project" {
                     s.push_str(&format!(
                         " · 跨项目经验 {} 分（只复用动作）",
@@ -683,6 +688,15 @@ mod local08_tests {
             assert!(text.contains(s), "{text}");
         }
         assert!(!text.contains("网格节点") && !text.contains('"'));
+    }
+
+    #[test]
+    fn partial_adaptive_record_does_not_invent_steps_or_routing() {
+        let text = describe(&json!({"solver":"star","plan":{"kind":"step","adaptive":{}}}));
+        assert!(text.contains("方案记录 → STAR-CCM+"));
+        assert!(
+            !text.contains("按安装") && !text.contains("模型在") && !text.contains("网格处理共")
+        );
     }
 
     #[test]

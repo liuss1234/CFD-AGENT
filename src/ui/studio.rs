@@ -1037,7 +1037,7 @@ impl Catalogue {
                     }
                     panel(ui, pal, |ui| {
                         ui.horizontal_wrapped(|ui| {
-                            ui.strong(&display);
+                            ui.label(RichText::new(&display).strong().color(pal.text));
                             ui.colored_label(pal.accent, engine);
                             ui.colored_label(
                                 if ok { pal.ok } else { pal.warn },

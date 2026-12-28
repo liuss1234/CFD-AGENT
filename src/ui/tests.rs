@@ -529,6 +529,29 @@ fn direct_solve_displays_prerequisites_without_changing_validation_flags() {
 }
 
 #[test]
+fn project_history_has_one_plans_entry_across_layouts() {
+    let (mut app, _rx, _events) = fixture();
+    let ctx = context();
+    app.view = View::History;
+    for (width, expected) in [
+        (560.0, "方案"),
+        (760.0, "方案草稿"),
+        (1280.0, "方案草稿"),
+        (440.0, "方案"),
+    ] {
+        let size = Vec2::new(width, 780.0);
+        render(&mut app, &ctx, size, Vec::new());
+        let labels = render(&mut app, &ctx, size, Vec::new());
+        let entries: Vec<_> = labels
+            .iter()
+            .map(|(label, _)| label.as_str())
+            .filter(|s| matches!(*s, "方案" | "方案草稿"))
+            .collect();
+        assert_eq!(entries, [expected], "width={width}");
+    }
+}
+
+#[test]
 fn controls_stay_visible_at_supported_window_sizes() {
     let (mut app, _rx, _events) = fixture();
     let ctx = context();

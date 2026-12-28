@@ -177,7 +177,7 @@ fn main() -> eframe::Result<()> {
     // 内嵌测试桩：显式 --test-harness 才开启，未开启时不影响正常启动。
     // ui profile 用 Mock LLM + 假宿主；e2e profile 用真实配置、真实宿主与真实求解。
     let harness_mode = std::env::args_os().any(|arg| arg == "--test-harness");
-    let harness_hidden = std::env::args_os().any(|arg| arg == "--hidden");
+    let harness_hidden = harness_mode && std::env::args_os().any(|arg| arg == "--hidden");
     if harness_mode {
         if std::env::args_os().any(|a| a == "--test-token-limit") {
             let Some(n) = arg_value("--test-token-limit").and_then(|s| s.parse::<u64>().ok()).filter(|n| *n > 0) else {
@@ -251,11 +251,16 @@ fn main() -> eframe::Result<()> {
     );
     let always_on_top = cfg.always_on_top;
 
+    let open_workbench = std::env::args_os().any(|a| a == "--workbench");
     let viewport = egui::ViewportBuilder::default()
         .with_title("仿真助手")
         // 保留悬浮窗为启动默认值，显式入口可直接展开同一窗口。
-        .with_maximized(std::env::args_os().any(|a| a == "--workbench"))
-        .with_inner_size([ui::WIN_W, ui::WIN_H])
+        .with_maximized(open_workbench && !harness_hidden)
+        .with_inner_size(if open_workbench && harness_hidden {
+            [1370., 780.]
+        } else {
+            [ui::WIN_W, ui::WIN_H]
+        })
         .with_min_inner_size([ui::MIN_WIN_W, ui::MIN_WIN_H])
         .with_decorations(false)
         .with_transparent(false)
@@ -266,9 +271,12 @@ fn main() -> eframe::Result<()> {
             egui::WindowLevel::Normal
         })
         .with_icon(media::app_icon().unwrap_or_else(build_icon));
-    // --hidden 只用于状态树巡检：窗口不可见时不能承诺截图与真实布局。
+    // Windows 会暂停隐藏窗口的绘制。自动化窗口放在屏幕外，保留实际布局和帧回执。
     let viewport = if harness_hidden {
-        viewport.with_visible(false)
+        viewport
+            .with_active(false)
+            .with_taskbar(false)
+            .with_position(egui::pos2(-16000., -16000.))
     } else {
         viewport
     };
@@ -276,7 +284,7 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
         viewport,
-        centered: true,
+        centered: !harness_hidden,
         ..Default::default()
     };
 
