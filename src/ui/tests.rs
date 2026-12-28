@@ -47,8 +47,8 @@ pub(super) fn fixture() -> (App, Receiver<AgentCmd>, Sender<AgentEv>) {
         skill_install_input: String::new(),
         skill_job: None,
         polish_job: None,
-            diagnostic_rx: None,
-            diagnostic_lines: Vec::new(),
+        diagnostic_rx: None,
+        diagnostic_lines: Vec::new(),
         skill_delete_confirm: None,
         prev_view: View::Chat,
         logo: None,
@@ -104,15 +104,31 @@ pub(super) fn fixture() -> (App, Receiver<AgentCmd>, Sender<AgentEv>) {
 
 #[test]
 fn experience_prompt_does_not_request_a_model_until_user_clicks_organize() {
-    let (mut app,commands,_events)=fixture();
-    let source=PathBuf::from("isolated-task-evidence.json");
+    let (mut app, commands, _events) = fixture();
+    let source = PathBuf::from("isolated-task-evidence.json");
     app.on_event(AgentEv::ExperienceReady(crate::experience::TaskPrompt {
-        id:"task-test".into(),goal:"核对网格边界".into(),evidence:source.clone(),target:String::new(),dismissed:false,saved:false,
+        id: "task-test".into(),
+        goal: "核对网格边界".into(),
+        evidence: source.clone(),
+        target: String::new(),
+        dismissed: false,
+        saved: false,
     }));
-    assert!(commands.try_recv().is_err(),"任务结束不能自动请求整理或修改 Skill");
-    assert!(app.bubbles.iter().any(|bubble|matches!(bubble,Bubble::Experience(_))));
-    app.experience_action(super::experience_ui::ExperienceAction::Generate(source.clone(),"workflow".into()));
-    assert!(matches!(commands.recv().unwrap(),AgentCmd::DraftExperience {source:path,skill} if path==source && skill=="workflow"));
+    assert!(
+        commands.try_recv().is_err(),
+        "任务结束不能自动请求整理或修改 Skill"
+    );
+    assert!(app
+        .bubbles
+        .iter()
+        .any(|bubble| matches!(bubble, Bubble::Experience(_))));
+    app.experience_action(super::experience_ui::ExperienceAction::Generate(
+        source.clone(),
+        "workflow".into(),
+    ));
+    assert!(
+        matches!(commands.recv().unwrap(),AgentCmd::DraftExperience {source:path,skill} if path==source && skill=="workflow")
+    );
     assert!(app.busy && app.experience_dialog.as_ref().unwrap().generating);
 }
 
@@ -205,11 +221,7 @@ fn frame_shapes(
     if let Some(text) = example {
         app.insert_example(text);
     }
-    output
-        .shapes
-        .into_iter()
-        .map(|shape| shape.shape)
-        .collect()
+    output.shapes.into_iter().map(|shape| shape.shape).collect()
 }
 
 /// 收集真正绘制的文字矩形，检查按钮是否越界。
@@ -533,12 +545,22 @@ fn project_history_has_one_plans_entry_across_layouts() {
     let (mut app, _rx, _events) = fixture();
     let ctx = context();
     app.view = View::History;
-    for (width, expected) in [
-        (560.0, "方案"),
-        (760.0, "方案草稿"),
-        (1280.0, "方案草稿"),
-        (440.0, "方案"),
-    ] {
+    for width in [560.0, 760.0, 1280.0, 440.0] {
+        app.board.browser.tools = false;
+        let size = Vec2::new(width, 780.0);
+        render(&mut app, &ctx, size, Vec::new());
+        let labels = render(&mut app, &ctx, size, Vec::new());
+        for required in ["项目", "更多", "工作台"] {
+            assert!(
+                labels.iter().any(|(s, _)| s == required),
+                "{required}, width={width}"
+            );
+        }
+        assert!(!labels
+            .iter()
+            .any(|(s, _)| matches!(s.as_str(), "方案草稿" | "任务中心" | "经验库" | "作业管理")));
+        app.board.browser.tools = true;
+        let expected = "方案草稿";
         let size = Vec2::new(width, 780.0);
         render(&mut app, &ctx, size, Vec::new());
         let labels = render(&mut app, &ctx, size, Vec::new());
@@ -573,11 +595,13 @@ fn controls_stay_visible_at_supported_window_sizes() {
         let labels = render(&mut app, &ctx, size, Vec::new());
         for required in [
             action,
-            "对话",
-            "项目库",
-            if size.x < 760.0 { "任务" } else { "任务中心" },
-            if size.x < 760.0 { "工程" } else { "工作台" },
-            if size.x < 760.0 { "方案" } else { "经验库" },
+            if size.x < 760.0 {
+                "对话"
+            } else {
+                "返回工作台"
+            },
+            "项目",
+            "工作台",
             "设置",
             "收起",
             "＋ 附件",
@@ -661,20 +685,41 @@ fn collapsed_bar_keeps_stage_status_and_controls_in_all_states() {
 fn empty_streaming_messages_do_not_push_the_answer_down() {
     let (mut app, _rx, _events) = fixture();
     let ctx = context();
-    app.bubbles.push(Bubble::User { text: "继续".into(), files: vec![] });
-    app.bubbles.push(Bubble::Assistant { text: "可见结果".into(), process: false });
+    app.bubbles.push(Bubble::User {
+        text: "继续".into(),
+        files: vec![],
+    });
+    app.bubbles.push(Bubble::Assistant {
+        text: "可见结果".into(),
+        process: false,
+    });
     let size = Vec2::new(WIN_W, WIN_H);
     render(&mut app, &ctx, size, vec![]);
     let baseline = render(&mut app, &ctx, size, vec![])
-        .into_iter().find(|(label, _)| label == "可见结果").unwrap().1;
+        .into_iter()
+        .find(|(label, _)| label == "可见结果")
+        .unwrap()
+        .1;
     // 模拟多轮工具调用之间尚未产生正文的流式占位消息。
     for _ in 0..20 {
-        app.bubbles.insert(1, Bubble::Assistant { text: " \n\t".into(), process: false });
+        app.bubbles.insert(
+            1,
+            Bubble::Assistant {
+                text: " \n\t".into(),
+                process: false,
+            },
+        );
     }
     render(&mut app, &ctx, size, vec![]);
     let after = render(&mut app, &ctx, size, vec![])
-        .into_iter().find(|(label, _)| label == "可见结果").unwrap().1;
-    assert!((after.top() - baseline.top()).abs() < 1.0, "空占位消息不应占用对话区高度");
+        .into_iter()
+        .find(|(label, _)| label == "可见结果")
+        .unwrap()
+        .1;
+    assert!(
+        (after.top() - baseline.top()).abs() < 1.0,
+        "空占位消息不应占用对话区高度"
+    );
 }
 
 #[test]
@@ -700,8 +745,14 @@ fn process_can_be_collapsed_without_hiding_final_answer() {
     let (mut app, _rx, _events) = fixture();
     let ctx = context();
     let size = Vec2::new(WIN_W, WIN_H);
-    app.bubbles.push(Bubble::User { text: "跑一遍".into(), files: vec![] });
-    app.bubbles.push(Bubble::Assistant { text: "先建立几何".into(), process: true });
+    app.bubbles.push(Bubble::User {
+        text: "跑一遍".into(),
+        files: vec![],
+    });
+    app.bubbles.push(Bubble::Assistant {
+        text: "先建立几何".into(),
+        process: true,
+    });
     app.bubbles.push(Bubble::Tool(ToolCard {
         name: "run_mesh".into(),
         purpose: String::new(),
@@ -711,7 +762,10 @@ fn process_can_be_collapsed_without_hiding_final_answer() {
         summary: "网格已完成".into(),
         expanded: false,
     }));
-    app.bubbles.push(Bubble::Assistant { text: "最终结论".into(), process: false });
+    app.bubbles.push(Bubble::Assistant {
+        text: "最终结论".into(),
+        process: false,
+    });
 
     // 默认展开：过程内容与开关同时可见
     let labels = render(&mut app, &ctx, size, Vec::new());
@@ -1058,10 +1112,7 @@ fn kb_master_switch_toggles_draft_state_on_click() {
         .1
         .center();
     click(&mut app, &ctx, size, tab);
-    assert!(
-        app.ext_tab == ExtTab::Kb,
-        "点击后应切到知识库页签"
-    );
+    assert!(app.ext_tab == ExtTab::Kb, "点击后应切到知识库页签");
 
     // 2) 定位「启用本地知识库」同一行的自绘开关（固定 34×18）
     let shapes = frame_shapes(&mut app, &ctx, size, Vec::new());
@@ -1188,10 +1239,7 @@ fn results_jobs_panel_shows_empty_state_mode_hint_and_no_submit_entry() {
     );
     assert!(!labels.iter().any(|(text, _)| text == "提交任务"));
     for (text, rect) in &labels {
-        assert!(
-            rect.right() <= size.x + 1.0,
-            "文字 {text:?} 越界: {rect:?}"
-        );
+        assert!(rect.right() <= size.x + 1.0, "文字 {text:?} 越界: {rect:?}");
     }
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -1219,10 +1267,7 @@ fn results_jobs_panel_lists_status_pid_and_residual() {
     assert!(all.contains("最新残差"), "{all}");
     assert!(all.contains("1.000e-3"), "{all}");
     for (text, rect) in &labels {
-        assert!(
-            rect.right() <= size.x + 1.0,
-            "文字 {text:?} 越界: {rect:?}"
-        );
+        assert!(rect.right() <= size.x + 1.0, "文字 {text:?} 越界: {rect:?}");
     }
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -1248,10 +1293,7 @@ fn jobs_auto_refresh_stops_after_leaving_results_page() {
     let left = app.jobs_refresh_count;
     render(&mut app, &ctx, size, vec![]);
     render(&mut app, &ctx, size, vec![]);
-    assert_eq!(
-        app.jobs_refresh_count, left,
-        "离开结果页后不得继续自动刷新"
-    );
+    assert_eq!(app.jobs_refresh_count, left, "离开结果页后不得继续自动刷新");
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -1290,7 +1332,10 @@ fn abnormal_jobs_show_warning_inspect_detail_and_reason_validation() {
         .join("\n");
     assert!(detail.contains("监督进程"), "{detail}");
     assert!(detail.contains("stdout.log"), "{detail}");
-    assert!(!detail.contains("ui-secret-token"), "核查详情不得输出 token");
+    assert!(
+        !detail.contains("ui-secret-token"),
+        "核查详情不得输出 token"
+    );
 
     // 原因必填且限制 1-200 字。
     assert!(!super::jobs::resolve_reason_valid(""));
@@ -1337,10 +1382,7 @@ fn long_job_ids_are_truncated_and_fit_the_minimum_width() {
         "超长 job_id 应截断显示"
     );
     for (text, rect) in &labels {
-        assert!(
-            rect.right() <= size.x + 1.0,
-            "文字 {text:?} 越界: {rect:?}"
-        );
+        assert!(rect.right() <= size.x + 1.0, "文字 {text:?} 越界: {rect:?}");
     }
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -1378,7 +1420,11 @@ fn stop_dialog_shows_progress_while_abort_is_running() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(all.contains("正在中止…"), "{all}");
-    assert_eq!(app.jobs_pending_stop.as_deref(), Some("busy1"), "执行期间保留弹窗");
+    assert_eq!(
+        app.jobs_pending_stop.as_deref(),
+        Some("busy1"),
+        "执行期间保留弹窗"
+    );
     drop(tx);
     std::fs::remove_dir_all(root).unwrap();
 }

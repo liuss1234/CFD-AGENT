@@ -313,9 +313,7 @@ pub(super) fn chrome_button_ex(
 pub(super) enum NavIcon {
     Chat,
     Progress,
-    Plans,
     History,
-    Results,
     Settings,
 }
 
@@ -326,17 +324,9 @@ pub(super) fn nav_icon(p: &egui::Painter, rect: egui::Rect, color: Color32, icon
     let stroke = Stroke::new(1.2_f32, color);
     match icon {
         NavIcon::Progress => {
-            for (i, frac) in [0.32_f32, 0.60, 0.88].into_iter().enumerate() {
-                let x = rect.left() + s * (0.16 + i as f32 * 0.34);
-                p.vline(x, (rect.bottom() - frac * s)..=rect.bottom(), stroke);
-            }
-        }
-        NavIcon::Plans => {
-            for i in 0..3 {
-                let y = rect.top() + s * (0.18 + i as f32 * 0.32);
-                p.circle_filled(egui::pos2(rect.left() + 1.0, y), 1.0, color);
-                p.hline((rect.left() + s * 0.35)..=rect.right(), y, stroke);
-            }
+            p.rect_stroke(rect.shrink(1.),CornerRadius::same(2),stroke,egui::epaint::StrokeKind::Inside);
+            p.hline(rect.x_range(),rect.top()+s*0.35,stroke);
+            p.vline(rect.left()+s*0.65,(rect.top()+s*0.35)..=(rect.bottom()-1.),stroke);
         }
         NavIcon::Chat => {
             let bubble = egui::Rect::from_center_size(
@@ -361,29 +351,9 @@ pub(super) fn nav_icon(p: &egui::Painter, rect: egui::Rect, color: Color32, icon
             ));
         }
         NavIcon::History => {
-            p.circle_stroke(c, s * 0.40, stroke);
-            p.line_segment([c, egui::pos2(c.x, c.y - s * 0.24)], stroke);
-            p.line_segment([c, egui::pos2(c.x + s * 0.19, c.y + s * 0.07)], stroke);
-        }
-        NavIcon::Results => {
-            let page =
-                egui::Rect::from_center_size(c, Vec2::new(s * 0.64, s * 0.84));
-            p.rect_stroke(
-                page,
-                CornerRadius::same(2),
-                stroke,
-                egui::epaint::StrokeKind::Inside,
-            );
-            for i in 1..=2 {
-                let y = page.top() + page.height() * (0.36 + 0.24 * i as f32);
-                p.line_segment(
-                    [
-                        egui::pos2(page.left() + s * 0.13, y),
-                        egui::pos2(page.right() - s * 0.13, y),
-                    ],
-                    stroke,
-                );
-            }
+            let at=|x:f32,y:f32|egui::pos2(rect.left()+x*s,rect.top()+y*s);
+            p.add(egui::Shape::closed_line(vec![at(0.05,0.16),at(0.40,0.16),at(0.54,0.32),at(0.95,0.32),at(0.95,0.87),at(0.05,0.87)],stroke));
+            p.line_segment([at(0.05,0.45),at(0.95,0.45)],stroke);
         }
         NavIcon::Settings => {
             p.circle_stroke(c, s * 0.20, stroke);
@@ -464,9 +434,9 @@ pub(super) fn nav_seg(
         "对话" => "chat".to_string(),
         "进度" => "workbench".to_string(),
         "方案" => "plans".to_string(),
-        "历史案例" | "项目库" => "history".to_string(),
+        "历史案例" | "项目库" | "项目" => "history".to_string(),
         "结果文件" | "任务" | "任务中心" => "results".to_string(),
-        "工程" => "workbench".to_string(),
+        "工程" | "工作台" => "workbench".to_string(),
         "设置" => "settings".to_string(),
         other => id_slug(other),
     };

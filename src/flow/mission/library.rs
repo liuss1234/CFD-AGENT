@@ -17,6 +17,12 @@ fn key(root: &Path) -> String {
     )
 }
 fn entry(root: &Path) -> Result<Value> {
+    describe(root, None)
+}
+
+// Optional compact UI projection, kept out of the persisted index and CLI schema.
+// Always derived from the same independent verification as the index comparison.
+fn describe(root: &Path, details: Option<&mut Value>) -> Result<Value> {
     local(root)?;
     if present(&root.join("stopped.json"))? {
         let stopped = read(&root.join("stopped.json"))?;
@@ -54,6 +60,17 @@ fn entry(root: &Path) -> Result<Value> {
     let l = &v["lesson"];
     let mesh = &v["plan"]["mesh"];
     // This is an evidence ranking for mesh actions, not a CFD accuracy estimate.
+    if let Some(data) = details {
+        let p = &v["plan"];
+        *data = json!({
+            "request":p["request"],"cells":v["cells"],"iteration":v["iteration"],
+            "limit":p["intent"]["steps"],"balance":v["analysis"]["metrics"]["balance"]["relative_error"],
+            "warning":v["native_precheck_warning"],"convergence":v["convergence_verified"],
+            "remedy":p["remedy"],"local_mm":mesh["local_mm"],
+            "plan":{"kind":p["kind"],"intent":{"direction":p["intent"]["direction"]},
+                "artifacts":{"grid.cgns":p["artifacts"]["grid.cgns"]}}
+        });
+    }
     let warning = v["native_precheck_warning"] == true;
     let flux = v["analysis"]["metrics"]["balance"]["review_required"] == true;
     let volume = mesh["volume_relative_error"]
@@ -80,14 +97,31 @@ pub(super) fn record(root: &Path) -> Result<()> {
     publish(&p, &data)
 }
 fn validate(path: &Path) -> Result<Value> {
+    checked(path, false)
+}
+fn checked(path: &Path, for_display: bool) -> Result<Value> {
     let row = read(path)?;
     let root = Path::new(row["root"].as_str().context("缺少来源")?);
     ensure!(
         row["schema"] == INDEX && path.file_name() == Some(OsStr::new(&key(root))),
         "索引身份冲突"
     );
-    let verified = entry(root)?;
+    let mut details = Value::Null;
+    let mut verified = describe(root, for_display.then_some(&mut details))?;
     ensure!(row == verified, "索引与现场不一致");
+    if for_display {
+        verified["detail"] = details;
+        let path = root.join(match verified["outcome"].as_str() {
+            Some("verified") => PROOF,
+            Some("blocked") => "stopped.json",
+            _ => "execution-stop.json",
+        });
+        if let Ok(time) = fs::metadata(path).and_then(|meta| meta.modified()) {
+            let time: chrono::DateTime<chrono::Local> = time.into();
+            verified["modified"] = json!(time.timestamp_millis());
+            verified["stamp"] = json!(time.format("%m/%d %H:%M").to_string());
+        }
+    }
     Ok(verified)
 }
 fn files(dir: &Path) -> Result<Vec<PathBuf>> {
@@ -106,10 +140,16 @@ fn files(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 pub(crate) fn inventory(issue: Option<&str>) -> Result<Value> {
+    scan(issue, false)
+}
+pub(crate) fn project_inventory() -> Result<Value> {
+    scan(None, true)
+}
+fn scan(issue: Option<&str>, for_display: bool) -> Result<Value> {
     let mut items = vec![];
     let mut skipped = 0;
     for path in files(&directory()?)? {
-        match validate(&path) {
+        match checked(&path, for_display) {
             Ok(v) => {
                 if issue.is_none_or(|i| v["issue"] == i) {
                     items.push(v)
@@ -120,12 +160,21 @@ pub(crate) fn inventory(issue: Option<&str>) -> Result<Value> {
     }
     Ok(json!({"workflow_state":"completed","read_only":true,"entries":items,"rejected":skipped}))
 }
-fn usable(v: &Value, root: &Path, issue: &str, hash: &str, global: bool) -> bool {
+pub(crate) fn reusable(v: &Value) -> bool {
     v["outcome"] == "verified"
         && v["scope"] == "mesh_only"
+        && v["score"].as_i64().is_some_and(|s| s >= 70)
+        && intent::allowed(
+            v["issue"].as_str().unwrap_or_default(),
+            v["action"].as_str().unwrap_or_default(),
+            true,
+        )
+}
+
+fn usable(v: &Value, root: &Path, issue: &str, hash: &str, global: bool) -> bool {
+    reusable(v)
         && v["from_input"] != hash
         && v["issue"] == issue
-        && v["score"].as_i64().is_some_and(|s| s >= 70)
         && v["root"]
             .as_str()
             .is_some_and(|s| Path::new(s).parent() != root.parent())

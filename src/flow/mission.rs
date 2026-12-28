@@ -7,7 +7,7 @@ mod intent;
 mod library;
 mod planner;
 mod star_setup;
-pub(crate) use library::inventory;
+pub(crate) use library::{inventory, project_inventory, reusable};
 #[cfg(test)]
 mod tests;
 pub(crate) use evidence::verify;
@@ -391,8 +391,12 @@ pub(crate) fn plan_traced(
     );
     let hash = digest(input)?;
     ensure!(
-        !present(root)? && root.parent().is_some_and(Path::is_dir),
-        "请选择全新任务路径，不覆盖任何案例"
+        root.parent().is_some_and(Path::is_dir),
+        "上级目录不存在，请先创建上级目录，任务目录本身应留空由程序新建"
+    );
+    ensure!(
+        !present(root)?,
+        "任务目录已存在，请只读检查原目录，或选择新的任务路径"
     );
     fs::create_dir(root)?;
     copy(input, &root.join(source(fmt)?), &hash)?;

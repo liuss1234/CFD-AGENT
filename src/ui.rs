@@ -22,6 +22,7 @@ mod workbench;
 mod flow_panel;
 mod viewport;
 mod studio;
+mod projects;
 mod star_panel;
 use workbench::{panel, LayoutMode};
 mod history;

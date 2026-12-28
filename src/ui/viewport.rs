@@ -32,6 +32,15 @@ const COLORS: [[u8; 3]; 5] = [
     [164, 210, 248],
 ];
 impl Camera {
+    pub(super) fn surface() -> Self {
+        Self {
+            frame: 0,
+            ..Default::default()
+        }
+    }
+    pub(super) fn thumbnail(&mut self, ui: &mut Ui, pal: Palette, data: &Preview, h: f32) {
+        self.paint_view(ui, pal, data, h, true);
+    }
     pub fn draw(&mut self, ui: &mut Ui, pal: Palette, data: &Preview, h: f32) {
         if data.frames[0].is_empty() {
             ui.colored_label(pal.muted, &data.mesh_note);
@@ -74,11 +83,19 @@ impl Camera {
                 }
             });
         });
+        self.paint_view(ui, pal, data, h, false);
+    }
+    fn paint_view(&mut self, ui: &mut Ui, pal: Palette, data: &Preview, h: f32, thumbnail: bool) {
+        let narrow = ui.available_width() < 490.;
         let (rect, r) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         crate::harness::on(
-            "h:studio.viewport",
+            if thumbnail {
+                "h:projects.mesh"
+            } else {
+                "h:studio.viewport"
+            },
             crate::harness::Role::Label,
             &r,
             "CGNS 三维网格",

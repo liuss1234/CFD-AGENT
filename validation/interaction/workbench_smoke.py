@@ -102,6 +102,10 @@ def check_tasks(session: Path, pid, cycles, draft, state, click, call):
 
     before = evidence()
     click(NAV + "history")
+    state("history")
+    click("h:projects.tools")
+    state("history")
+    click("h:projects.cases")
     _, keys = state("history")
     opener, = [k for k in keys if k.startswith("h:chat.history.case.") and k.endswith(".open")]
     assert keys[opener]["label"] == case.name
@@ -234,6 +238,14 @@ def check_flow(session, state, click, call, result):
             click("h:studio.theme")
             expect("h:studio.decision.4")
             snap("dark")
+            click(NAV + "history")
+            _, project = state("history")
+            assert all("h:projects." + k in project for k in ["tools", "filter", "all", "attention", "running"])
+            assert NAV + "results" not in project and NAV + "library" not in project
+            click("h:projects.running")
+            state("history")
+            click("h:projects.all")
+            state("history")
             click("h:widgets.nav.library")
             _, entries = state("library")
             if "h:studio.filter.1" in entries:
@@ -242,7 +254,7 @@ def check_flow(session, state, click, call, result):
                 snap("library")
             click("h:widgets.nav.workbench")
             expect("h:mission.report")
-            print("PASS: Local08 navigation, graph truth, decisions, chat, theme, library")
+            print("PASS: Local09 navigation, graph truth, decisions, chat, theme, library")
         print("PASS: native case read-only", text)
         return
     assert "QFlux" in text and "待确认" in text and not nodes["h:flow.submit"]["enabled"], text
@@ -335,7 +347,7 @@ def check(exe: Path, output: Path, cycles=1, probe=False, scale=None, tasks_only
     if flow_only:
         env["QAGENT_QFLUX_HOME"] = str(session / "missing-qflux")
         env.pop("QAGENT_FLOW_EXAMPLE", None)
-    if tasks_only or star_only or fan_expect or flow_only:
+    if not probe:
         args.append("--hidden")
     if fan_expect:
         # A mock install path gives us a second guard against native execution.
@@ -383,6 +395,14 @@ def check(exe: Path, output: Path, cycles=1, probe=False, scale=None, tasks_only
             return s, keys
 
         def click(key):
+            if key in [NAV+"results", NAV+"library"]:
+                _, entries = state()
+                if "h:projects.tools" not in entries:
+                    click(NAV+"history")
+                    _, entries=state("history")
+                if key not in entries:
+                    click("h:projects.tools")
+                    state("history")
             hit = call("click", id=key)
             print("CLICK", key, hit.get("pos"), flush=True)
 

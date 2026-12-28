@@ -16,6 +16,7 @@ mod case_history;
 mod compare;
 mod config;
 mod diagnosis;
+mod desktop;
 mod diagnostics;
 
 #[cfg(test)]
@@ -150,6 +151,10 @@ fn main() -> eframe::Result<()> {
         }
         std::process::exit(if result.is_ok() { 0 } else { 1 });
     }
+    let desktop = std::env::args_os().skip(1).all(|a| a == "--float" || a == "--workbench");
+    if desktop {
+        desktop::prepare();
+    }
     let (mut cfg, warning) = config::Config::load_or_default();
     // 分发验收入口：走与 GUI 相同的启动读取路径，仅输出配置状态，不启动模型/CFD/MCP。
     // 不输出 Key 原文；旧配置的明文清理行为与正常启动保持一致。
@@ -251,10 +256,11 @@ fn main() -> eframe::Result<()> {
     );
     let always_on_top = cfg.always_on_top;
 
-    let open_workbench = std::env::args_os().any(|a| a == "--workbench");
+    let open_workbench = std::env::args_os().any(|a| a == "--workbench")
+        || (desktop && !std::env::args_os().any(|a| a == "--float"));
     let viewport = egui::ViewportBuilder::default()
         .with_title("仿真助手")
-        // 保留悬浮窗为启动默认值，显式入口可直接展开同一窗口。
+        // 双击进入原生工作台，--float 保留悬浮窗启动。
         .with_maximized(open_workbench && !harness_hidden)
         .with_inner_size(if open_workbench && harness_hidden {
             [1370., 780.]

@@ -158,11 +158,7 @@ impl App {
                         } else {
                             "仿真助手"
                         };
-                        let id = if mode == LayoutMode::Split {
-                            "h:widgets.window.advisor"
-                        } else {
-                            "h:widgets.nav.chat"
-                        };
+                        let id = "h:widgets.nav.chat";
                         if chrome_button_ex(ui, button, pal, Some(id)).clicked() {
                             set_view = Some(if self.view == View::Chat {
                                 View::Workbench
@@ -252,10 +248,8 @@ impl App {
                 let with_icon = width >= 510.0;
                 for (view, label, icon) in [
                     (View::Chat, "对话", NavIcon::Chat),
-                    (View::Workbench, "工程", NavIcon::Progress),
-                    (View::History, "项目库", NavIcon::History),
-                    (View::Results, "任务", NavIcon::Results),
-                    (View::Plans, "方案", NavIcon::Plans),
+                    (View::Workbench, "工作台", NavIcon::Progress),
+                    (View::History, "项目", NavIcon::History),
                     (View::Settings, "设置", NavIcon::Settings),
                 ] {
                     if nav_seg(ui, label, icon, self.view == view, with_icon, pal) {
@@ -264,7 +258,7 @@ impl App {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(6.0);
-                    if chrome_button_ex(ui, "工作台", pal, Some("h:widgets.window.workbench"))
+                    if chrome_button_ex(ui, "展开", pal, Some("h:widgets.window.workbench"))
                         .on_hover_text("展开多求解器工作台")
                         .clicked()
                     {

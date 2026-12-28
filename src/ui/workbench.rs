@@ -36,7 +36,8 @@ pub(super) struct Board {
     pub(super) flow: super::flow_panel::Panel,
     catalog: studio::Catalogue,
     pub(super) page: usize,
-    projects: bool,
+    pub(super) browser: projects::Browser,
+    chat_cases: bool,
     initial_read: bool,
     star: super::star_panel::Panel,
     pub reader: Reader,
@@ -67,9 +68,7 @@ fn nav(ui: &mut Ui, pal: Palette, label: &str, id: &str, selected: bool, primary
     use widgets::NavIcon;
     let icon = match label {
         "对话" => NavIcon::Chat,
-        "项目库" => NavIcon::History,
-        "任务中心" => NavIcon::Results,
-        "经验库" => NavIcon::Plans,
+        "项目" => NavIcon::History,
         "设置" => NavIcon::Settings,
         _ => NavIcon::Progress,
     };
@@ -133,6 +132,12 @@ impl App {
 
     /// 统一处理入口副作用。切换布局不触发 resume，不改未发送文本。
     pub(super) fn navigate(&mut self, target: View) {
+        if target == View::History {
+            self.board.chat_cases = false;
+            self.board
+                .browser
+                .enter(self.board.flow.plan["plan"]["root"].as_str());
+        }
         if target == self.view {
             return;
         }
@@ -196,6 +201,7 @@ impl App {
         self.board.star.poll(ui);
         if std::mem::take(&mut self.board.flow.dirty_index) {
             self.board.catalog.refresh();
+            self.board.browser.reset_preview();
         }
         if mode != LayoutMode::Floating
             || matches!(self.view, View::History | View::Library | View::Results)
@@ -366,7 +372,12 @@ impl App {
             View::Library => {
                 egui::Frame::NONE
                     .inner_margin(Margin::symmetric(20, 16))
-                    .show(ui, |ui| self.browse(ui, mode, true));
+                    .show(ui, |ui| {
+                        if ui.button("‹ 返回项目").clicked() {
+                            self.navigate(View::History);
+                        }
+                        self.browse(ui, mode, true);
+                    });
             }
             View::Plans => {
                 egui::Frame::NONE
@@ -374,38 +385,22 @@ impl App {
                     .show(ui, |ui| self.plans_ui(ui));
             }
             View::History => {
-                egui::Frame::NONE
-                    .inner_margin(Margin::symmetric(12, 6))
-                    .show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.heading("项目库");
-                            ui.selectable_value(&mut self.board.projects, false, "对话案例");
-                            ui.selectable_value(&mut self.board.projects, true, "仿真工程");
-                            // 浮窗顶栏已有「方案」，宽窗侧栏已有「经验库」。
-                            if mode == LayoutMode::Floating {
-                                if ui.button("经验库").clicked() {
-                                    self.navigate(View::Library);
+                if self.board.chat_cases {
+                    egui::Frame::NONE
+                        .inner_margin(Margin::symmetric(12, 6))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                if ui.button("‹ 项目").clicked() {
+                                    self.board.chat_cases = false;
                                 }
-                            } else {
-                                let r = ui.button("方案草稿");
-                                crate::harness::on(
-                                    "h:widgets.nav.plans",
-                                    crate::harness::Role::Button,
-                                    &r,
-                                    "方案草稿",
-                                );
-                                if r.clicked() {
-                                    self.navigate(View::Plans);
-                                }
-                            }
-                        });
-                        ui.separator();
-                        if self.board.projects {
-                            self.browse(ui, mode, false);
-                        } else {
+                                ui.heading("对话案例");
+                            });
+                            ui.separator();
                             self.history_ui(ui);
-                        }
-                    });
+                        });
+                } else {
+                    self.project_browser(ui, mode);
+                }
             }
             View::Results => {
                 if self.prev_view != View::Results {
@@ -415,12 +410,12 @@ impl App {
                     .inner_margin(Margin::symmetric(16, 8))
                     .show(ui, |ui| {
                         ui.horizontal_wrapped(|ui| {
-                            ui.heading("任务中心");
+                            ui.heading("作业管理");
                             if ui
                                 .button(if self.board.flow.busy() {
                                     "查看运行中的智能任务"
                                 } else {
-                                    "查看智能工程"
+                                    "返回项目"
                                 })
                                 .clicked()
                             {
@@ -431,7 +426,6 @@ impl App {
                                         View::Workbench
                                     });
                                 } else {
-                                    self.board.projects = true;
                                     self.navigate(View::History);
                                 }
                             }
@@ -559,44 +553,31 @@ impl App {
             self.board.flow.new_task();
         }
         ui.add_space(14.);
-        let desktop = mode == LayoutMode::Desktop;
         if nav(
             ui,
             pal,
             "工作台",
             "h:widgets.nav.workbench",
-            self.view == View::Workbench || (desktop && self.view == View::Chat),
+            matches!(self.view, View::Chat | View::Workbench),
             false,
         ) {
             self.navigate(home);
         }
-        if !desktop
-            && nav(
-                ui,
-                pal,
-                "对话",
-                "h:widgets.nav.chat",
-                self.view == View::Chat,
-                false,
-            )
-        {
-            self.navigate(View::Chat);
+        if nav(
+            ui,
+            pal,
+            "项目",
+            "h:widgets.nav.history",
+            matches!(
+                self.view,
+                View::History | View::Plans | View::Results | View::Library
+            ),
+            false,
+        ) {
+            self.navigate(View::History);
         }
-        for (view, label, id) in [
-            (View::History, "项目库", "h:widgets.nav.history"),
-            (View::Results, "任务中心", "h:widgets.nav.results"),
-            (View::Library, "经验库", "h:widgets.nav.library"),
-        ] {
-            if nav(
-                ui,
-                pal,
-                label,
-                id,
-                self.view == view || (self.view == View::Plans && view == View::History),
-                false,
-            ) {
-                self.navigate(view);
-            }
+        if !matches!(self.view, View::Chat | View::Workbench) {
+            return;
         }
         ui.add_space(12.);
         ui.separator();
@@ -724,6 +705,54 @@ impl App {
             );
         }
     }
+    fn project_browser(&mut self, ui: &mut Ui, mode: LayoutMode) {
+        use projects::Action;
+        let home = if mode == LayoutMode::Desktop {
+            View::Chat
+        } else {
+            View::Workbench
+        };
+        let enabled = !self.busy && !self.board.flow.busy() && !self.board.star.busy();
+        let flow = &self.board.flow;
+        let activity = flow
+            .activity
+            .map(|fallback| flow.steps.last().copied().unwrap_or(fallback))
+            .or_else(|| self.board.star.busy().then_some("STAR-CCM+ 正在处理"))
+            .or_else(|| self.busy.then_some("对话任务正在处理"));
+        let next = self
+            .board
+            .browser
+            .show(ui, self.pal, &self.board.catalog, activity, enabled);
+        match next {
+            Some(Action::Open(path)) => self.open_project(home, path),
+            Some(Action::Navigate(v)) => self.navigate(v),
+            Some(Action::ChatCases) => {
+                self.refresh_history();
+                self.board.chat_cases = true;
+            }
+            Some(Action::Refresh) => {
+                self.board.browser.reset_preview();
+                self.board.catalog.refresh();
+            }
+            Some(Action::Current) => {
+                if self.board.star.busy() {
+                    self.board.page = 0;
+                }
+                self.navigate(if self.busy && !self.board.flow.busy() {
+                    View::Chat
+                } else {
+                    home
+                });
+            }
+            Some(Action::Revise(hint)) if enabled => {
+                self.board.flow.correction(hint);
+                self.board.page = 0;
+                self.navigate(home);
+            }
+            _ => {}
+        }
+    }
+
     fn dashboard(&mut self, ui: &mut Ui) {
         let pal = self.pal;
         let active = self.board.flow.active();
@@ -933,7 +962,7 @@ impl App {
             let (title,note)=match self.board.page{
                 1=>("还没有网格","打开已核验的任务，查看表面、剖切和中截面。"),
                 2=>("从需求生成工况","选取源文件并描述流体、方向、边界与迭代预算。确认方案后才会提交。"),
-                3=>("暂无监控数据","从项目库打开计算回执，查看残差采样与守恒检查。"),
+                3=>("暂无监控数据","从项目打开计算回执，查看残差采样与守恒检查。"),
                 4=>("暂无已核验结果","打开工程目录核验末场、诊断记录与中文报告。"),
                 _=>("从一项仿真需求开始","选择 STEP、QFX 或 SIM 文件。Agent 先检查输入和求解器能力，再生成供你确认的方案。"),
             };
@@ -951,8 +980,7 @@ impl App {
                 {
                     self.board.flow.new_task();
                 }
-                if ui.button("浏览项目库").clicked() {
-                    self.board.projects = true;
+                if ui.button("浏览项目").clicked() {
                     self.navigate(View::History);
                 }
                 if ui.button("打开对话").clicked() {

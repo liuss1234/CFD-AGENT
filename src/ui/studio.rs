@@ -47,10 +47,13 @@ fn pct(v: &Value) -> String {
         .map(|a| format!("{:.3}%", a * 100.))
         .unwrap_or_else(|| "—".into())
 }
-fn issue(v: &Value) -> &str {
+pub(super) fn issue(v: &Value) -> &str {
     match v.as_str() {
         Some("narrow_gap") => "窄缝分辨率不足",
         Some("volume_mismatch") => "离散体积偏差",
+        Some("check_units") => "核对几何单位",
+        Some("single_fluid_only") => "检查多区域几何",
+        Some("plan_blocked") => "规划未通过",
         Some("execution_incomplete") => "执行未完成",
         Some("survey") => "几何勘查",
         Some("baseline") => "基础网格",
@@ -802,26 +805,20 @@ pub(super) fn project(
 // 经验是本机索引指针；进入项目时仍须重新核验，不能把列表缓存当作提交依据。
 #[derive(Default)]
 pub(super) struct Catalogue {
-    rows: Vec<Value>,
-    rejected: u64,
+    pub(super) rows: Vec<Value>,
+    pub(super) rejected: u64,
     selection: usize,
     search: String,
-    error: Option<String>,
+    pub(super) error: Option<String>,
     started: bool,
     again: bool,
     rx: Option<Receiver<anyhow::Result<Value>>>,
 }
-fn candidate(v: &Value) -> bool {
-    v["outcome"] == "verified"
-        && v["scope"] == "mesh_only"
-        && v["score"].as_i64().is_some_and(|s| s >= 70)
-        && matches!(
-            (v["issue"].as_str(), v["action"].as_str()),
-            (Some("narrow_gap"), Some("local_refine" | "global_refine"))
-                | (Some("volume_mismatch"), Some("curve_refine"))
-        )
-}
+use crate::flow::mission::reusable as candidate;
 impl Catalogue {
+    pub(super) fn loading(&self) -> bool {
+        !self.started || self.rx.is_some()
+    }
     pub(super) fn refresh(&mut self) {
         if self.rx.is_some() {
             self.again = true;
@@ -842,16 +839,10 @@ impl Catalogue {
             let (tx, rx) = mpsc::channel();
             self.rx = Some(rx);
             std::thread::spawn(move || {
-                let mut out = crate::flow::mission::inventory(None);
+                let mut out = crate::flow::mission::project_inventory();
                 if let Ok(data) = &mut out {
                     if let Some(entries) = data["entries"].as_array_mut() {
-                        entries.sort_by_cached_key(|v| {
-                            std::cmp::Reverse(
-                                std::fs::metadata(text(&v["root"]))
-                                    .and_then(|m| m.modified())
-                                    .ok(),
-                            )
-                        });
+                        entries.sort_by_key(|v| std::cmp::Reverse(v["modified"].as_i64()));
                     }
                 }
                 let _ = tx.send(out);
@@ -964,7 +955,7 @@ impl Catalogue {
     ) -> Option<String> {
         ui.horizontal_wrapped(|ui| {
             if library {
-                ui.heading("经验库");
+                ui.heading("核验记录");
             }
             ui.weak(format!(
                 "已核对 {} 条   ·   排除 {} 条失效记录",
@@ -1062,12 +1053,14 @@ impl Catalogue {
                                 open = Some(path.to_owned());
                             }
                         });
-                        if library {
+                        if library && v["action"].is_string() {
                             ui.label(format!(
-                                "{problem}  ·  {}  ·  {} 分",
+                                "{problem}  ·  {}  ·  方法筛选分 {}",
                                 action(&v["action"]),
                                 v["score"]
                             ));
+                        } else if library && !ok {
+                            ui.weak(problem);
                         }
                         ui.add(egui::Label::new(RichText::new(path).color(pal.muted)).truncate())
                             .on_hover_text(path);
@@ -1128,7 +1121,7 @@ mod tests {
     }
 }
 
-fn grouped(n: u64) -> String {
+pub(super) fn grouped(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, ch) in digits.chars().enumerate() {

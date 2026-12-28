@@ -36,14 +36,24 @@ pub(super) struct Panel {
     status: String,
     pending: Option<Receiver<(Reply, flow::preview::Preview)>>,
     stale: bool,
+    pub(super) activity: Option<&'static str>,
 }
 impl Panel {
     pub(super) fn busy(&self) -> bool {
         self.pending.is_some()
     }
+    pub(super) fn correction(&mut self, hint: &str) {
+        if self.busy() {
+            return;
+        }
+        self.changed_case();
+        self.new_task();
+        self.status = format!("请重新选择输入，填写需求和新的任务路径。{hint}");
+    }
     pub(super) fn changed_case(&mut self) {
         self.invalidate();
         self.stale = self.busy();
+        self.activity = None;
         self.intake = false;
         self.entry = false;
         self.source.clear();
@@ -191,6 +201,9 @@ impl Panel {
             return;
         };
         let reply = rx.try_recv();
+        if !matches!(reply, Err(TryRecvError::Empty)) {
+            self.activity = None;
+        }
         if self.stale && !matches!(reply, Err(TryRecvError::Empty)) {
             self.stale = false;
             self.pending = None;
@@ -229,7 +242,7 @@ impl Panel {
                 self.status = format!("{e}。先核查原目录，不重复提交。")
             }
             Ok(Reply::Result(Ok(v), result_dir)) => {
-                self.dirty_index = result_dir.is_some();
+                self.dirty_index |= result_dir.is_some() || v["workflow_state"] == "blocked";
                 if let Some(dir) = result_dir {
                     self.source = dir;
                 }
@@ -295,6 +308,7 @@ impl Panel {
                 self.output.clone(),
                 self.demand.clone(),
             );
+            self.activity = Some("正在规划智能任务");
             self.traced(false, move |notify| {
                 Reply::Result(
                     flow::mission::plan_traced(
@@ -502,6 +516,11 @@ impl Panel {
                     .as_str()
                     .unwrap_or_default()
                     .to_string();
+                    self.activity = Some(if resume {
+                        "正在回读工程"
+                    } else {
+                        "正在执行本机任务"
+                    });
                     self.traced(planned, move |notify| {
                         if planned {
                             let res = flow::mission::execute_traced(
