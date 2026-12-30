@@ -853,3 +853,78 @@ fn pm71_full_cancel_range_and_no_legacy_fallback() {
         assert!(!slot(17).exists());
     }
 }
+
+#[test]
+fn conversion_hint_is_read_only_and_requires_the_original_dispatch() {
+    let (root, mut j) = fixture();
+    let local = Local {
+        root: &root.0,
+        host: &j.host,
+    };
+    let setup = root.0.join("03_project/pipe.setup.json");
+    fs::write(&setup, b"setup").unwrap();
+    j.setup_sha256 = sha256(&setup).unwrap();
+    local
+        .submit(&j, || {
+            receipt(&root.0, &j);
+            reply(json!({"submitted":true}))
+        })
+        .unwrap();
+    let out = root.0.join("03_project/pipe_data");
+    fs::create_dir_all(&out).unwrap();
+    let file = out.join("solver.log");
+    let project = path(&root.0, &j.qfx).unwrap();
+    let log = format!(
+        "qsolver: start run h5!\nsecret-not-for-ui\nuiToCore cmd: \"bin/uiToCore\" \"{}\" -c memory\nqsolver: ui2Core error!\nqsolver: finish run h5!\nsolver finished, code = 3\n",
+        project.display()
+    );
+    fs::write(&file, log).unwrap();
+    let msg = local
+        .status(&j, || bail!("transport disconnected"))
+        .unwrap_err()
+        .to_string();
+    assert!(msg.contains("输入转换失败") && msg.contains("勿重投"));
+    let before = fs::read(root.0.join(STATUS)).unwrap();
+    let inspected = inspect_submission(&root.0).unwrap();
+    assert_eq!(inspected["submission"], "bound");
+    assert_eq!(inspected["failure_hint"]["exit_code"], 3);
+    let task = serde_json::to_value(tasks::project(&root.0).unwrap()).unwrap();
+    assert_eq!(task["failure_hint"], inspected["failure_hint"]);
+    assert_eq!(task["execution"], "review_required");
+    assert_eq!(task["acceptance"], "unverified");
+    assert_eq!(task["next"], "inspect_evidence");
+    assert!(!task.to_string().contains("secret-not-for-ui"));
+    assert_eq!(fs::read(root.0.join(STATUS)).unwrap(), before);
+    let no_hint = || {
+        assert!(inspect_submission(&root.0)
+            .unwrap()
+            .get("failure_hint")
+            .is_none())
+    };
+    fs::write(&setup, b"changed").unwrap();
+    no_hint();
+    fs::write(&setup, b"setup").unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    no_hint();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now())
+        .unwrap();
+    assert!(inspect_submission(&root.0).unwrap()["failure_hint"].is_object());
+    local
+        .status(&j, || {
+            reply(json!({"task":1,"project":j.qfx,"state":"running"}))
+        })
+        .unwrap();
+    no_hint();
+    fs::write(root.0.join(STATUS), &before).unwrap();
+    fs::write(root.0.join(recovery::SEND), b"{}").unwrap();
+    no_hint();
+}

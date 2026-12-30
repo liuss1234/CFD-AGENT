@@ -74,6 +74,10 @@ fn observe(local: &Local<'_>, j: &Job, row: &mut Task) -> Result<()> {
     if let Some((file, reason)) = restored.issue {
         row.review(file, reason);
     }
+    if let Some(hint) = restored.failure_hint {
+        row.record(&hint.log);
+        row.failure_hint = Some(hint);
+    }
     let bound = row.submission.as_deref() == Some("bound");
     if !bound {
         if row.submission.as_deref() == Some("not_sent") {

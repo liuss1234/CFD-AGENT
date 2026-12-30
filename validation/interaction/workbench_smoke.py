@@ -446,7 +446,18 @@ def check(exe: Path, output: Path, cycles=1, probe=False, scale=None, tasks_only
             _, keys = state("chat")
             assert keys[COMPOSER]["value"] == typed
             assert "h:plans.new" in keys
+            # A rejected capture must clear the pending reply and leave the next frame usable.
+            invalid = session / "outside.png"
+            try:
+                call("screenshot", path=str(invalid), crop=[0, 0, 100000, 100000])
+            except RuntimeError as exc:
+                if "裁剪区域越界" not in str(exc):
+                    raise
+            else:
+                raise AssertionError("越界截图应被拒绝")
+            assert not invalid.exists()
             shot("native-home")
+            print("PASS: rejected out-of-bounds capture, next screenshot succeeded", flush=True)
             click("h:workbench.hide_advisor")
             _, keys = state("workbench")
             assert COMPOSER not in keys

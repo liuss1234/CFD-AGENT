@@ -142,3 +142,43 @@ fn read_only_job_details_never_return_arbitrary_config_or_log_fields() {
     assert!(!v.to_string().contains("secret-") && v.get("nested").is_none());
     assert!(v["ended"].is_null() && v["pid"].is_null() && v["readonly"] == true);
 }
+
+#[test]
+fn interrupted_conversion_is_visible_only_on_the_matching_task() {
+    let c = Case(job_workspace("1", "running", false));
+    add_gui(&c.0, "running", false);
+    let dir = c.0.join("00_agent/pipeline");
+    let setup = c.0.join("03_project/test.setup.json");
+    save(&setup, json!({}));
+    let ticket = dir.join("solve.json");
+    let mut job: serde_json::Value = serde_json::from_slice(&fs::read(&ticket).unwrap()).unwrap();
+    job["setup_sha256"] = json!(crate::validation::sha256(&setup).unwrap());
+    save(&ticket, job);
+    save(
+        &dir.join("status.json"),
+        json!({"run_id":"one","phase":"unknown"}),
+    );
+    let output = c.0.join("03_project/test_data");
+    fs::create_dir_all(&output).unwrap();
+    let log = output.join("solver.log");
+    let qfx = crate::tools::common::paths::real_path(&c.0.join("03_project/test.qfx"));
+    fs::write(&log,format!(
+        "qsolver: start run h5!\nuiToCore cmd: \"secret-path/uiToCore\" \"{}\" -c memory\nqsolver: ui2Core error!\nqsolver: finish run h5!\nsolver finished, code = 3\n",
+        qfx.display()
+    )).unwrap();
+    let (mut app, _, _) = fixture();
+    let ctx = context();
+    show(&mut app, &c.0);
+    read_only(&mut app, &ctx, "status.json");
+    let text = page(&mut app, &ctx, SIZE);
+    assert!(
+        text.contains("输入转换失败") && text.contains("退出码 3"),
+        "{text}"
+    );
+    choose(&mut app, &ctx, "本机后台 · 1");
+    assert!(!page(&mut app, &ctx, SIZE).contains("输入转换失败"));
+    fs::write(log, "new run").unwrap();
+    show(&mut app, &c.0);
+    choose(&mut app, &ctx, "原生窗口 · 1");
+    assert!(!page(&mut app, &ctx, SIZE).contains("输入转换失败"));
+}

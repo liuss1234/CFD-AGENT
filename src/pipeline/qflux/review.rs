@@ -9,6 +9,7 @@ const INVALID_TICKET: &str = "提交票据缺失、损坏或身份无效，不�
 pub(super) struct Restored {
     pub binding: Value,
     pub status: Option<Value>,
+    pub failure_hint: Option<FailureHint>,
     pub submitted_state: Option<String>,
     pub issue: Option<(String, &'static str)>,
 }
@@ -108,6 +109,7 @@ pub(super) fn read(local: &Local<'_>, j: &Job) -> Restored {
         return Restored {
             binding: damaged_ticket(root),
             status: None,
+            failure_hint: None,
             submitted_state: None,
             issue: Some((TICKET.into(), INVALID_TICKET)),
         };
@@ -117,6 +119,7 @@ pub(super) fn read(local: &Local<'_>, j: &Job) -> Restored {
     });
     let mut result = Restored {
         binding: project(original),
+        failure_hint: None,
         status: None,
         submitted_state: None,
         issue: None,
@@ -213,6 +216,9 @@ pub(super) fn read(local: &Local<'_>, j: &Job) -> Restored {
         // 断连时即使缓存携带上一次“成功”也不是新的终态。只保留原任务身份。
         if result.issue.is_none() {
             result.explain(STATUS, "原宿主断连或未返回状态，不能认定已完成或已停止");
+            if result.binding["submission"] == "bound" && native.is_null() && s["phase"] == "unknown" {
+                result.failure_hint = failure::conversion(root, j);
+            }
         }
         result.status = Some(json!({"phase":"unknown"}));
     } else if local.same_task(j, native).ok() != Some(id) {

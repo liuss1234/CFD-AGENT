@@ -172,6 +172,8 @@ pub(crate) struct Task {
     pub ended_at: Option<String>,
     pub submission: Option<String>,
     pub verified_native_task: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure_hint: Option<qflux::FailureHint>,
     pub iteration: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_residual: Option<f64>,
@@ -211,6 +213,7 @@ impl Task {
             ended_at: None,
             submission: None,
             verified_native_task: None,
+            failure_hint: None,
             iteration: None,
             max_residual: None,
             verified_metrics: None,

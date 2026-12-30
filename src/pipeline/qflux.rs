@@ -16,6 +16,8 @@ use std::{
 };
 
 pub(crate) const MESH: &str = "file:mesh.cgns.single_hex8_m.v1";
+mod failure;
+pub(crate) use failure::FailureHint;
 mod inputs;
 mod recovery;
 mod review;
@@ -343,7 +345,14 @@ impl ExecutionAdapter for Local<'_> {
                 &json!({"run_id":j.run_id,"phase":Phase::Unknown}),
             )?;
         }
-        let response = query()?;
+        let response = query().map_err(|err| {
+            if !frozen && binding["submission"] == "bound" {
+                if let Some(hint) = review::read(self, j).failure_hint {
+                    return err.context(hint.message());
+                }
+            }
+            err
+        })?;
         let s = output(&response.0)?;
         // 查询期间回执也可能发生变化；有过绑定的任务须再次核验才能更新状态。
         if binding["submission"] == "bound" {
@@ -682,5 +691,9 @@ pub(crate) fn inspect_submission(root: &Path) -> Result<Value> {
         root,
         host: &j.host,
     };
-    Ok(review::read(&local, &j).binding)
+    let mut restored = review::read(&local, &j);
+    if let Some(hint) = restored.failure_hint {
+        restored.binding["failure_hint"] = json!(hint);
+    }
+    Ok(restored.binding)
 }

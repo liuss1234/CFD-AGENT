@@ -14,6 +14,7 @@ use std::sync::{mpsc, Mutex, OnceLock};
 use eframe::egui;
 use serde_json::{json, Value};
 
+mod capture;
 pub mod mcp;
 pub mod mock;
 
@@ -247,6 +248,19 @@ fn handle_shot(ctx: &egui::Context) {
         return;
     }
     if !SHOT_SENT.with(|s| s.get()) {
+        let ppp = ctx.pixels_per_point();
+        let size = ctx.screen_rect().size() * ppp;
+        let pixels = [size.x.round() as u32, size.y.round() as u32];
+        let denied = SHOT.with(|slot| {
+            let mut pending = slot.borrow_mut();
+            let request = pending.as_ref()?;
+            let err = capture::check(pixels, request.scale, request.crop, ppp, capture::available()).err()?;
+            Some((pending.take()?, err))
+        });
+        if let Some((request, error)) = denied {
+            let _ = request.reply.send(Err(error));
+            return;
+        }
         ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::new(())));
         SHOT_SENT.with(|s| s.set(true));
         ctx.request_repaint();
@@ -276,7 +290,10 @@ fn save_shot(
 ) -> Result<Value, String> {
     let ppp = ctx.pixels_per_point();
     let (full_w, full_h) = (image.size[0], image.size[1]);
-    let mut rgba: Vec<u8> = Vec::with_capacity(full_w * full_h * 4);
+    capture::check([full_w as u32, full_h as u32], req.scale, req.crop, ppp, capture::available())?;
+    let mut rgba = Vec::new();
+    rgba.try_reserve_exact(image.pixels.len() * 4)
+        .map_err(|_| "截图内存不足，请缩小窗口后重试".to_owned())?;
     for px in &image.pixels {
         rgba.extend_from_slice(&[px.r(), px.g(), px.b(), px.a()]);
     }
@@ -424,7 +441,7 @@ pub fn raw_input_hook(ctx: &egui::Context, raw: &mut egui::RawInput) {
                 SHOT.with(|s| {
                     *s.borrow_mut() = Some(ShotReq {
                         path,
-                        scale: if scale > 0.0 { scale } else { 1.0 },
+                        scale,
                         crop,
                         reply: req.reply,
                     })

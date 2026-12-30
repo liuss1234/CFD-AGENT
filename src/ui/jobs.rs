@@ -444,6 +444,9 @@ impl App {
             format!("{} · {}", review.file.display(), review.reason),
             pal.warn,
         );
+        if let Some(hint) = &task.failure_hint {
+            view::line(ui, hint.message(), pal.warn);
+        }
         if self.task_panel.review_open {
             view::line(ui, review.next, pal.text);
             view::line(

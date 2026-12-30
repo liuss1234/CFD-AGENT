@@ -73,6 +73,7 @@ fn summary(task: &Task) -> String {
         None if task.residual_issue == Some(task_view::ResidualIssue::DifferentSteps) => {
             "末步不一致".into()
         }
+        None if task.failure_hint.is_some() => "输入转换异常".into(),
         None if task.execution == Execution::ReviewRequired => "步号待核查".into(),
         None => "未提供步号".into(),
     };
@@ -177,7 +178,7 @@ pub(super) fn review_summary(task: &Task, review: &task_view::ManualReview) -> S
     let step = task
         .iteration
         .map_or_else(|| "未知".into(), |v| v.to_string());
-    format!(
+    let mut summary = format!(
         "CFD Agent {} · {} · 本地快照\n执行：{}；验收：{}；步号：{}\n问题：{}\n{}",
         crate::VERSION,
         source(&task.key).0,
@@ -186,7 +187,12 @@ pub(super) fn review_summary(task: &Task, review: &task_view::ManualReview) -> S
         step,
         review.reason,
         review.next
-    )
+    );
+    if let Some(hint) = &task.failure_hint {
+        summary.push('\n');
+        summary.push_str(&hint.message());
+    }
+    summary
 }
 
 impl App {
